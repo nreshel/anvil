@@ -35,6 +35,7 @@ pub struct Config {
     pub profile: String,
     pub server: ServerConfig,
     pub context: ContextConfig,
+    pub tools: ToolsConfig,
     /// All model profiles by name. A `BTreeMap` keeps them sorted, so listings are stable.
     pub profiles: BTreeMap<String, Profile>,
 }
@@ -58,6 +59,26 @@ pub struct ServerConfig {
 #[serde(deny_unknown_fields)]
 pub struct ContextConfig {
     pub budget_tokens: u32,
+}
+
+/// `[tools]`: limits for the five tools (Milestone 3). The limits keep one tool
+/// result from eating the context budget; the model asks again for more.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolsConfig {
+    /// read_file shows at most this many lines per call.
+    pub read_max_lines: usize,
+    /// Longer lines are cut, in every tool's output.
+    pub max_line_chars: usize,
+    pub list_max_entries: usize,
+    pub search_max_matches: usize,
+    /// edit's last fallback: how similar (0.5 to 1.0) a fuzzy match must be.
+    pub fuzzy_min_similarity: f64,
+    /// The words that run a command line; the command is added as one more argument.
+    pub shell: Vec<String>,
+    pub command_timeout_secs: u64,
+    /// Output kept per stream (stdout and stderr): its first and last half.
+    pub command_max_output_bytes: usize,
 }
 
 /// Which kind of server a profile talks to. In the file: `"llama-server"` or `"ollama"`.
@@ -181,6 +202,44 @@ pub fn sampling_problems(
     problems
 }
 
+impl ToolsConfig {
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let limits = [
+            ("read_max_lines", self.read_max_lines),
+            ("max_line_chars", self.max_line_chars),
+            ("list_max_entries", self.list_max_entries),
+            ("search_max_matches", self.search_max_matches),
+            ("command_max_output_bytes", self.command_max_output_bytes),
+        ];
+        for (key, value) in limits {
+            if value == 0 {
+                problems.push(format!("[tools] {key} must be more than 0"));
+            }
+        }
+        if self.command_timeout_secs == 0 {
+            problems.push("[tools] command_timeout_secs must be more than 0".to_string());
+        }
+        // Below 0.5, "similar" means almost anything. NaN is in no range, so it's caught too.
+        let similarity = self.fuzzy_min_similarity;
+        if !(0.5..=1.0).contains(&similarity) {
+            problems.push(format!(
+                "[tools] fuzzy_min_similarity = {similarity} must be between 0.5 and 1.0"
+            ));
+        }
+        // `first()` is `None` for an empty list, so an empty list counts as blank too.
+        if self
+            .shell
+            .first()
+            .is_none_or(|program| program.trim().is_empty())
+        {
+            problems
+                .push("[tools] shell must name a program, e.g. [\"bash\", \"-lc\"]".to_string());
+        }
+        problems
+    }
+}
+
 fn bullets(lines: &[String]) -> String {
     lines
         .iter()
@@ -259,6 +318,7 @@ impl Config {
         if self.context.budget_tokens == 0 {
             problems.push("[context] budget_tokens must be more than 0".to_string());
         }
+        problems.extend(self.tools.problems());
 
         for (name, p) in &self.profiles {
             let at = format!("[profiles.{name}]");
@@ -351,6 +411,16 @@ parallel = 1
 
 [context]
 budget_tokens = 16384
+
+[tools]
+read_max_lines = 300
+max_line_chars = 300
+list_max_entries = 200
+search_max_matches = 50
+fuzzy_min_similarity = 0.9
+shell = ["bash", "-lc"]
+command_timeout_secs = 300
+command_max_output_bytes = 16000
 
 [profiles.local]
 backend = "llama-server"
@@ -453,6 +523,29 @@ model = "m:20b"
             problems
                 .iter()
                 .any(|p| p.contains("gpu_layers only applies"))
+        );
+    }
+
+    #[test]
+    fn tool_limits_are_checked() {
+        let text = VALID
+            .replace("read_max_lines = 300", "read_max_lines = 0")
+            .replace("fuzzy_min_similarity = 0.9", "fuzzy_min_similarity = 0.2")
+            .replace("shell = [\"bash\", \"-lc\"]", "shell = []");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&text) else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 3, "{problems:#?}");
+        assert!(problems.iter().any(|p| p.contains("read_max_lines")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("fuzzy_min_similarity = 0.2"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("shell must name a program"))
         );
     }
 

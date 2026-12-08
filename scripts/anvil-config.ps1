@@ -5,6 +5,7 @@
 #   key = "basic string"   (no escape sequences)
 #   key = 'literal string' (use this for Windows paths)
 #   key = 123 / 1.5 / true / false
+#   key = ["one-line", 'array', "of strings"]   (Milestone 3: [tools] shell)
 #   # comments
 # The Rust code (Milestone 1+) will use the real `toml` crate with serde instead.
 
@@ -36,6 +37,13 @@ function Read-AnvilConfig {
 
         if ($rest -match '^"([^"]*)"') { $value = $Matches[1] }
         elseif ($rest -match "^'([^']*)'") { $value = $Matches[1] }
+        elseif ($rest -match '^\[(.*)\]\s*(#.*)?$') {
+            # A one-line array of strings. Each item is "basic" or 'literal'.
+            $items = [regex]::Matches($Matches[1], '"([^"]*)"|''([^'']*)''')
+            $value = @($items | ForEach-Object {
+                if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value }
+            })
+        }
         else {
             $bare = ($rest -replace '\s+#.*$', '').Trim()
             if ($bare -eq 'true') { $value = $true }

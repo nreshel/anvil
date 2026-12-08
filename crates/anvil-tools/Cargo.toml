@@ -7,9 +7,22 @@ edition.workspace = true
 [dependencies]
 serde.workspace = true
 schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ignore.workspace = true
+grep-searcher.workspace = true
+grep-regex.workspace = true
+similar.workspace = true
+# process: run_command's child process. time: its timeout. io-util: reading its
+# output pipes. macros: tokio::select! (wait for exit, timeout or Ctrl+C at once).
+# rt: tokio::spawn for the pipe readers.
+tokio = { workspace = true, features = ["process", "time", "io-util", "macros", "rt"] }
+tokio-util.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "time", "io-util", "macros", "rt"] }
 
 [lints]
 workspace = true

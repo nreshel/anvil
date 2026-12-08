@@ -4,6 +4,7 @@
 //! profile, and `anvil profiles` lists the profiles in anvil.toml.
 //! Milestone 2: `anvil act` turns a request into a typed tool call, and
 //! `anvil probe` measures how reliably that works on hard prompts.
+//! Milestone 3: `anvil act --run` runs the tool call in a project folder.
 
 mod act;
 mod chat;
@@ -18,6 +19,7 @@ use clap::{Args, Parser, Subcommand};
 
 use anvil_config::{Config, ConfigError, REASONING_EFFORTS};
 use anvil_llm::{LlmError, StructuredError};
+use anvil_tools::ToolError;
 
 /// clap turns this struct into the command-line parser: field names become
 /// flags, and the `///` doc comments become the `--help` text.
@@ -44,7 +46,7 @@ struct Cli {
 enum Command {
     /// Chat with the model. Without a prompt, starts an interactive chat.
     Chat(ChatArgs),
-    /// Ask the model for the single next tool call (shown, not run)
+    /// Ask the model for the single next tool call; --run runs it
     Act(act::ActArgs),
     /// Measure structured output on hard prompts
     Probe(probe::ProbeArgs),
@@ -112,7 +114,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Act(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
-            act::run(profile, args).await
+            act::run(profile, &config.tools, args).await
         }
         Command::Probe(args) => {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
@@ -181,6 +183,12 @@ fn hint(err: &anyhow::Error) -> Option<&'static str> {
                 ),
                 _ => None,
             };
+        }
+        if let Some(ToolError::Shell { .. }) = cause.downcast_ref::<ToolError>() {
+            return Some(
+                "check [tools] shell in anvil.toml. For WSL: does `wsl -l -v` list a \
+                 distribution? For Git Bash: is the path to bash.exe right?",
+            );
         }
         if let Some(ConfigError::NotFound { .. }) = cause.downcast_ref::<ConfigError>() {
             return Some(

@@ -42,6 +42,15 @@ tracing-subscriber = "0.3.23"
 # JSON schemas generated from the same Rust types serde parses replies into, so the
 # schema we send and the parser we use can never disagree (design rule 1).
 schemars = "1.2.3"
+# ripgrep's directory walker: list_dir and search skip what .gitignore hides.
+ignore = "0.4.35"
+# ripgrep's search engine as a library: line-by-line regex search, binary detection.
+grep-searcher = "0.1.18"
+grep-regex = "0.1.15"
+# Text diffs: what an edit changed, and how similar two texts are (fuzzy edits).
+similar = "3.2.1"
+# Tests only: throwaway fixture repos in temporary folders that delete themselves.
+tempfile = "3.27.0"
 
 # Our own crates, so members can depend on each other by name.
 anvil-config = { path = "crates/anvil-config" }

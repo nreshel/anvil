@@ -29,6 +29,32 @@ extra_args = "--metrics"
 # Separate from a profile's ctx_size, which is how much the *server* can hold.
 budget_tokens = 16384
 
+[tools]
+# Limits keep one tool result from eating the budget above. When a result is cut,
+# it says so and tells the model how to get the rest.
+# A line of code is roughly 10 tokens, so 300 lines is about 3K of the 16K budget.
+read_max_lines = 300
+# Longer lines are cut in every tool's output (minified files, data blobs).
+max_line_chars = 300
+list_max_entries = 200
+search_max_matches = 50
+# edit tries an exact match first, then one that ignores whitespace differences,
+# then a fuzzy one. A fuzzy match must be at least this similar (0.5 to 1.0) and
+# the only place that is.
+fuzzy_min_similarity = 0.9
+# How run_command runs a command line: these words, plus the command as one more
+# argument. WSL's Ubuntu (your choice in Milestone 3), with a login shell (-l), so
+# ~/.profile puts Rust's cargo on the PATH. CARGO_TARGET_DIR keeps Linux builds out of
+# the project: Linux cargo misreads .cargo/config.toml's Windows path as a folder name.
+shell = ["wsl.exe", "-e", "env", "CARGO_TARGET_DIR=/home/rod/.cache/anvil/target", "bash", "-lc"]
+# Git Bash instead (runs your Windows tools):
+# shell = ['C:\Program Files\Git\bin\bash.exe', "-lc"]
+# A command still running after this long is stopped, with everything it started.
+command_timeout_secs = 300
+# Output kept per stream (stdout, stderr): the first and last half of this many bytes,
+# since errors are usually at the end. About 4K tokens.
+command_max_output_bytes = 16000
+
 # ---------------------------------------------------------------------------
 # Model profiles: one per model + backend combination. Every setting is yours
 # to edit; `anvil chat` also takes --temperature, --top-p and --reasoning-effort

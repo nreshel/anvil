@@ -1,0 +1,6 @@
+# Line endings. Git stores text files with "\n"; each checkout gets the endings its
+# system expects. Without this, git inside WSL (which the run_command tool uses)
+# reports every file with Windows "\r\n" endings as changed.
+* text=auto
+# Batch files misbehave with "\n" endings, so they always get "\r\n".
+*.cmd text eol=crlf

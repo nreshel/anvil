@@ -1,227 +1,177 @@
 //! The agent's tools.
 //!
-//! Milestone 2 defines only the *calls*: what the model may ask for, as Rust
-//! types. schemars derives a JSON schema from them; the server uses that schema
-//! to force the model's reply into this exact shape (design rule 1), and serde
-//! reads the reply back into the same type. Milestone 3 makes the tools work.
+//! - [`ToolCall`] (Milestone 2): what the model may ask for, as Rust types with a
+//!   JSON schema.
+//! - [`Toolbox`] (Milestone 3): runs a call inside one project folder. It gives
+//!   back a [`ToolOutput`] for the model, or a [`ToolError`] whose message is
+//!   written for the model too, so it can correct itself.
 //!
-//! The `///` doc comments are not just for us: schemars copies them into the
-//! schema as `description`s, and those are what the model reads to pick a tool.
-//! Design rule 2: few tools, short and plain descriptions.
+//! Every path goes through [`ProjectRoot::resolve`] first, so no tool can touch
+//! a file outside the project or inside `.git`.
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+mod call;
+mod command;
+mod edit;
+mod error;
+mod list;
+mod paths;
+mod read;
+mod search;
+mod text;
 
-/// One tool call: the single next step the model wants to take.
-//
-// How this looks as JSON:
-// - `tag = "tool"` puts the variant's name *inside* the object, next to its
-//   fields: `{"tool": "read_file", "path": "src/main.rs"}`. schemars turns the
-//   enum into a `oneOf` schema: one object shape per variant.
-// - `rename_all = "snake_case"`: the variant `ReadFile` becomes "read_file".
-// - `deny_unknown_fields`: an extra field is an error, not silently ignored.
-//   schemars turns it into `"additionalProperties": false`, so the grammar
-//   forbids extra fields too.
-// (Plain `//` comments like these stay out of the schema.)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ToolCall {
-    /// Show the contents of a file, or only some of its lines.
-    ReadFile {
-        /// File path, relative to the project folder.
-        path: String,
-        /// First line to show, counting from 1. Leave out to start at the top.
-        // `skip_serializing_if`: when we turn a call back into JSON, leave
-        // `None` out instead of writing `null`. (Reading accepts both.)
-        // `range(min = 1)` becomes `"minimum": 1` in the schema.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(range(min = 1))]
-        start_line: Option<u32>,
-        /// Last line to show. Leave out to read to the end.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(range(min = 1))]
-        end_line: Option<u32>,
-    },
-    /// Find text in the project's files.
-    Search {
-        /// The text or regular expression to look for.
-        pattern: String,
-        /// Folder or file to search in. Leave out to search the whole project.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        path: Option<String>,
-    },
-    /// List the files and folders inside a folder.
-    ListDir {
-        /// Folder path, relative to the project folder. "." is the project folder.
-        path: String,
-    },
-    /// Change a file: replace one exact piece of its text with new text.
-    Edit {
-        /// File path, relative to the project folder.
-        path: String,
-        /// The exact text to replace, copied from the file, including indentation.
-        search: String,
-        /// The new text that takes its place.
-        replace: String,
-    },
-    /// Run a command in the project folder, e.g. to build or test.
-    RunCommand {
-        /// The command line to run.
-        command: String,
-    },
+// Test-only helpers: a fake project in a temporary folder. `#[cfg(test)]` leaves
+// this module out of normal builds entirely.
+#[cfg(test)]
+mod fixture;
+
+use std::path::Path;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+
+pub use call::ToolCall;
+pub use error::ToolError;
+pub use paths::{ProjectPath, ProjectRoot};
+
+/// Limits and settings from anvil.toml's `[tools]` section.
+///
+/// The CLI fills this in from the config. Like anvil-llm, this crate doesn't
+/// read config files itself, so it stays easy to test and reuse.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// read_file shows at most this many lines per call.
+    pub read_max_lines: usize,
+    /// Longer lines are cut, in every tool's output.
+    pub max_line_chars: usize,
+    pub list_max_entries: usize,
+    pub search_max_matches: usize,
+    /// edit's last fallback: how similar (0.5 to 1.0) a fuzzy match must be.
+    pub fuzzy_min_similarity: f64,
+    /// The program and its first arguments; the command line is added as the
+    /// last argument. E.g. `["bash", "-lc"]`.
+    pub shell: Vec<String>,
+    pub command_timeout: Duration,
+    /// Output kept per stream (stdout and stderr): its first and last half.
+    pub command_max_output_bytes: usize,
 }
 
-impl ToolCall {
-    /// The tool's name as the model sees it, e.g. "read_file".
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::ReadFile { .. } => "read_file",
-            Self::Search { .. } => "search",
-            Self::ListDir { .. } => "list_dir",
-            Self::Edit { .. } => "edit",
-            Self::RunCommand { .. } => "run_command",
-        }
+/// What a tool did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolOutput {
+    /// One line for people, e.g. "Read src/main.rs, lines 1-40 of 120". The CLI
+    /// prints it; the GUI's tool cards (Milestone 9) will show it.
+    pub summary: String,
+    /// The whole result, for the model.
+    pub text: String,
+}
+
+/// Runs tool calls inside one project folder.
+#[derive(Debug, Clone)]
+pub struct Toolbox {
+    root: ProjectRoot,
+    settings: Settings,
+}
+
+impl Toolbox {
+    pub fn new(project: &Path, settings: Settings) -> Result<Self, ToolError> {
+        Ok(Self {
+            root: ProjectRoot::new(project)?,
+            settings,
+        })
     }
 
-    /// Rules a JSON schema can't express, checked after the reply is parsed.
+    /// The project folder.
+    pub fn project(&self) -> &Path {
+        self.root.dir()
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Runs one call. `cancel` stops a running command (Ctrl+C).
     ///
-    /// The schema guarantees the *shape* ("start_line is a whole number"); this
-    /// checks the *meaning* ("start_line comes before end_line"). The error is
-    /// written for the model: it says what's wrong and what to do instead, so
-    /// the agent (Milestone 4) can send it back and let the model correct itself.
-    pub fn check(&self) -> Result<(), String> {
-        match self {
-            Self::ReadFile {
+    /// The file tools are plain (blocking) functions: on small files they take
+    /// microseconds. Only `run_command` is truly `async`, because it waits on a
+    /// process, a timer and `cancel` at the same time. (The GUI may later move the
+    /// file tools onto a background thread with `tokio::task::spawn_blocking`.)
+    pub async fn run(
+        &self,
+        call: &ToolCall,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        // The same meaning checks as after parsing the model's reply, in case a
+        // call arrives from somewhere else.
+        call.check().map_err(ToolError::Rejected)?;
+        tracing::debug!(tool = call.name(), "running tool");
+        let (root, settings) = (&self.root, &self.settings);
+        match call {
+            ToolCall::ReadFile {
                 path,
                 start_line,
                 end_line,
-            } => {
-                require_text("path", path)?;
-                if *start_line == Some(0) || *end_line == Some(0) {
-                    return Err("line numbers start at 1, not 0".into());
-                }
-                // `if let` with two patterns at once: both must be `Some`.
-                if let (Some(start), Some(end)) = (start_line, end_line)
-                    && start > end
-                {
-                    return Err(format!(
-                        "start_line {start} is after end_line {end}; \
-                         did you mean start_line {end}, end_line {start}?"
-                    ));
-                }
-                Ok(())
+            } => read::read_file(root, settings, path, *start_line, *end_line),
+            ToolCall::ListDir { path } => list::list_dir(root, settings, path),
+            ToolCall::Search { pattern, path } => {
+                search::search(root, settings, pattern, path.as_deref())
             }
-            Self::Search { pattern, path } => {
-                require_text("pattern", pattern)?;
-                // `Option::map_or`: no path is fine; a given path must not be blank.
-                path.as_deref()
-                    .map_or(Ok(()), |path| require_text("path", path))
-            }
-            Self::ListDir { path } => require_text("path", path),
-            Self::Edit {
+            ToolCall::Edit {
                 path,
                 search,
                 replace,
-            } => {
-                require_text("path", path)?;
-                require_text("search", search)?;
-                if search == replace {
-                    return Err("search and replace are the same, so nothing would change".into());
-                }
-                Ok(())
+            } => edit::edit(root, settings, path, search, replace),
+            ToolCall::RunCommand { command } => {
+                command::run_command(root, settings, command, cancel).await
             }
-            Self::RunCommand { command } => require_text("command", command),
         }
-    }
-}
-
-/// Errors if `value` is empty or only spaces.
-fn require_text(field: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty() {
-        Err(format!("{field} must not be empty"))
-    } else {
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use crate::fixture::Fixture;
 
-    #[test]
-    fn json_round_trip_uses_the_tool_tag() {
+    #[tokio::test]
+    async fn run_checks_the_call_before_running_it() {
+        let fx = Fixture::new();
         let call = ToolCall::ReadFile {
             path: "src/main.rs".into(),
-            start_line: Some(1),
+            start_line: Some(0),
             end_line: None,
         };
-        let value = serde_json::to_value(&call).unwrap();
+        let error = fx.toolbox.run(&call, &CancellationToken::new()).await;
         assert_eq!(
-            value,
-            json!({"tool": "read_file", "path": "src/main.rs", "start_line": 1})
+            error,
+            Err(ToolError::Rejected("line numbers start at 1, not 0".into()))
         );
-        assert_eq!(serde_json::from_value::<ToolCall>(value).unwrap(), call);
     }
 
-    #[test]
-    fn null_and_missing_optional_fields_both_mean_none() {
-        let missing: ToolCall =
-            serde_json::from_value(json!({"tool": "search", "pattern": "x"})).unwrap();
-        let null: ToolCall =
-            serde_json::from_value(json!({"tool": "search", "pattern": "x", "path": null}))
-                .unwrap();
-        assert_eq!(missing, null);
-    }
-
-    #[test]
-    fn unknown_fields_and_tools_are_rejected() {
-        let extra = json!({"tool": "list_dir", "path": ".", "depth": 2});
-        assert!(serde_json::from_value::<ToolCall>(extra).is_err());
-        let unknown = json!({"tool": "delete_everything", "path": "."});
-        assert!(serde_json::from_value::<ToolCall>(unknown).is_err());
-    }
-
-    #[test]
-    fn check_catches_what_the_schema_cannot() {
-        let backwards = ToolCall::ReadFile {
-            path: "a.rs".into(),
-            start_line: Some(90),
-            end_line: Some(70),
+    #[tokio::test]
+    async fn run_sends_each_call_to_its_tool() {
+        let fx = Fixture::new();
+        let cancel = CancellationToken::new();
+        let calls = [
+            ToolCall::ListDir { path: ".".into() },
+            ToolCall::ReadFile {
+                path: "README.md".into(),
+                start_line: None,
+                end_line: None,
+            },
+            ToolCall::Search {
+                pattern: "double".into(),
+                path: None,
+            },
+        ];
+        let summaries: Vec<String> = {
+            let mut out = Vec::new();
+            for call in &calls {
+                out.push(fx.toolbox.run(call, &cancel).await.unwrap().summary);
+            }
+            out
         };
-        let error = backwards.check().unwrap_err();
-        assert!(error.contains("start_line 70, end_line 90"), "{error}");
-
-        let blank = ToolCall::RunCommand {
-            command: "  ".into(),
-        };
-        assert!(blank.check().is_err());
-
-        let no_change = ToolCall::Edit {
-            path: "a.rs".into(),
-            search: "x".into(),
-            replace: "x".into(),
-        };
-        assert!(no_change.check().is_err());
-
-        let fine = ToolCall::Search {
-            pattern: "parse_config".into(),
-            path: None,
-        };
-        assert_eq!(fine.check(), Ok(()));
-    }
-
-    #[test]
-    fn the_schema_has_one_shape_per_tool_with_descriptions() {
-        let schema = serde_json::to_value(schemars::schema_for!(ToolCall)).unwrap();
-        let variants = schema["oneOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 5);
-        // The doc comment became the description the model will read.
-        assert_eq!(
-            variants[0]["description"],
-            "Show the contents of a file, or only some of its lines."
-        );
-        assert_eq!(variants[0]["properties"]["tool"]["const"], "read_file");
-        assert_eq!(variants[0]["additionalProperties"], false);
+        assert!(summaries[0].starts_with("Listed ."), "{summaries:?}");
+        assert!(summaries[1].starts_with("Read README.md"), "{summaries:?}");
+        assert!(summaries[2].starts_with("Searched"), "{summaries:?}");
     }
 }

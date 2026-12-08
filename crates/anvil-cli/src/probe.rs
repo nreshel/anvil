@@ -380,13 +380,7 @@ pub async fn run(name: &str, profile: &Profile, args: ProbeArgs) -> Result<()> {
     }
 
     // Ctrl+C stops the probe after the current run and still prints the totals.
-    let cancel = CancellationToken::new();
-    let watcher = cancel.clone();
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            watcher.cancel();
-        }
-    });
+    let cancel = crate::act::cancel_on_ctrl_c();
 
     println!(
         "Probe: {} cases x {} runs x {} strategies, profile {name}, model {}, \

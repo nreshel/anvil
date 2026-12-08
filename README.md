@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 2 (constrained output) done. See [LEARNING.md](LEARNING.md) for
+**Status:** Milestone 3 (the five tools) done. See [LEARNING.md](LEARNING.md) for
 what we learned and decided.
 
 ## Requirements (Windows)
@@ -51,10 +51,9 @@ saves just the answer.
 cargo run -p anvil-cli -- act "Show me lines 40 to 60 of src/config.rs"
 ```
 
-prints the single next tool call the model chose, as checked JSON. Nothing is run yet
-(the tools themselves come in Milestone 3). The reply is forced into the tool-call schema
-in one of two ways, set per profile with `structured_output` (`"schema"` or `"tools"`)
-or for one run with `--strategy`.
+prints the single next tool call the model chose, as checked JSON. The reply is forced
+into the tool-call schema in one of two ways, set per profile with `structured_output`
+(`"schema"` or `"tools"`) or for one run with `--strategy`.
 
 ```powershell
 cargo run -p anvil-cli -- probe --repeat 10
@@ -64,6 +63,29 @@ runs 12 deliberately hard prompts with both ways and prints how often each one w
 right, wrong, unfinished or invalid. Use it to choose `structured_output` for a new model.
 `--case <part of a name>` runs only some cases; `cargo run -p anvil-tools --example schema`
 prints the tool-call schema itself.
+
+## Run the tools
+
+```powershell
+cargo run -p anvil-cli -- act --run --project C:\path\to\a\project "run the tests"
+```
+
+runs the tool call too, inside the `--project` folder (default: the current folder).
+Reading, listing and searching just run; an edit or a command asks first (`[y/N]`, and
+no answer means no). The five tools:
+
+| Tool | What it does |
+|------|--------------|
+| `read_file` | a file's lines, numbered; at most `read_max_lines` per call |
+| `list_dir` | a folder's entries, without what `.gitignore` hides |
+| `search` | ripgrep's engine; lowercase ignores case; an invalid regex is searched as plain text |
+| `edit` | replaces one piece of text: exact match, then ignoring whitespace, then fuzzy; an empty `search` creates a new file |
+| `run_command` | runs the command line through `[tools] shell`, with a time and output limit |
+
+No tool goes outside the project folder or into `.git`. The limits and the shell are in
+the `[tools]` section of [anvil.toml](anvil.toml). Commands run in WSL's Ubuntu by default,
+which needs its own Rust for `cargo` commands (`rustup` inside Ubuntu); a Git Bash line is
+there to switch to.
 
 ## Check the server
 
@@ -81,13 +103,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+`cargo test -p anvil-tools -- --ignored` also runs the test that needs WSL.
+
 ## Layout
 
 ```
 anvil.toml             all configuration: server, budgets, one profile per model
 crates/anvil-config    reads and checks anvil.toml
 crates/anvil-llm       streaming chat client for OpenAI-compatible servers, structured replies
-crates/anvil-tools     the agent's tools (Milestone 2: the calls and their schema)
+crates/anvil-tools     the agent's five tools: the calls and their schema, and what each one does
 crates/anvil-cli       the `anvil` command: chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test

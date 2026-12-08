@@ -408,7 +408,7 @@ The agent will work by asking the model "what's the next step?" and acting on th
 A small model writing that reply as free text gets the format wrong often enough to break
 the agent. Design rule 1: never parse "probably JSON"; make the server force the shape.
 
-- **[anvil-tools](crates/anvil-tools/src/lib.rs)** (new crate): `ToolCall`, an enum of the
+- **[anvil-tools](crates/anvil-tools/src/call.rs)** (new crate): `ToolCall`, an enum of the
   five tools *as data* (`ReadFile { path, start_line, end_line }`, `Search`, `ListDir`,
   `Edit`, `RunCommand`), plus `check()` for rules a schema can't express. Milestone 3 makes
   the tools do something.
@@ -536,7 +536,8 @@ In tools mode, gpt-oss wrote `"path": ""` for search's optional path in 7 of 10 
 `check()` rejected it. An empty optional value can only mean "not given", so accept it as
 `None`.
 
-- Where: `ToolCall` in [anvil-tools](crates/anvil-tools/src/lib.rs).
+- Where: `ToolCall` in [call.rs](crates/anvil-tools/src/call.rs) (it moved there in
+  Milestone 3).
 - Hints: serde's field attribute `#[serde(deserialize_with = "empty_as_none")]`, with a
   function `fn empty_as_none<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
   Result<Option<String>, D::Error>`. Read an `Option<String>` with
@@ -552,3 +553,201 @@ and `replace` contain JSON *inside* JSON (quotes and braces everywhere). Before 
 it, write down which strategy you think does better and why. Then
 `anvil probe --case <your case> --repeat 10`. Add the case's good answer to the test
 `every_case_accepts_a_correct_answer`.
+
+## Milestone 3: the tools (2026-12-08)
+
+### What we built and why
+
+In Milestone 2 the model learned to *say* what it wants. Now the five tools *do* it. They
+live in [anvil-tools](crates/anvil-tools/src/lib.rs): `Toolbox::run(&call, &cancel)` checks
+a call and sends it to its tool. The result is a `ToolOutput` (a one-line `summary` for
+people, the full `text` for the model) or a `ToolError` whose message is also for the model.
+
+- **[paths.rs](crates/anvil-tools/src/paths.rs)**: the project boundary. Every path goes
+  through `ProjectRoot::resolve` first.
+- **[read.rs](crates/anvil-tools/src/read.rs)** `read_file`: numbered lines, at most
+  `read_max_lines`, with directions for the rest.
+- **[list.rs](crates/anvil-tools/src/list.rs)** `list_dir`: folders first, full project
+  paths, and a note on what `.gitignore` hid.
+- **[search.rs](crates/anvil-tools/src/search.rs)** `search`: ripgrep's engine.
+- **[edit.rs](crates/anvil-tools/src/edit.rs)** `edit`: search/replace in three matching
+  steps; an empty search creates a file.
+- **[command.rs](crates/anvil-tools/src/command.rs)** `run_command`: the shell from
+  anvil.toml, a time limit, an output limit, and Ctrl+C.
+- **`[tools]`** in anvil.toml: every limit, and the shell.
+- **`anvil act --run --project <dir>`**: the model picks a call and the tool runs it.
+  Edits and commands ask you first.
+- 51 unit tests against a fake project in a temporary folder
+  ([fixture.rs](crates/anvil-tools/src/fixture.rs)), plus one WSL test you run on purpose.
+
+### Concepts: Rust
+
+- **`Path` and `PathBuf`** are like `&str` and `String`: borrowed and owned. Two ways to make
+  sense of a path: **lexically** (only the text: `src/../a.rs` becomes `a.rs`) and
+  **canonically** (`canonicalize` asks the disk and follows links). The boundary needs
+  both: the text can't show where a link leads, and the disk can't check a file that doesn't
+  exist yet. On Windows `canonicalize` returns `\\?\C:\...`, which some programs refuse as
+  a working folder; `std::path::absolute` makes a path absolute without touching the disk.
+- **Characters aren't bytes.** `"é"` is 2 bytes in UTF-8; slicing a `str` in the middle of a
+  character panics. `char_indices()` gives safe cut points (`cut_line` in
+  [text.rs](crates/anvil-tools/src/text.rs)).
+- **`Cow<str>`** ("clone on write") returns the original text when nothing changes and a new
+  `String` only when it does.
+- **`#[cfg(windows)]` vs `cfg!(windows)`.** The attribute removes code at compile time, so
+  Windows-only methods like `creation_flags` can be used inside it. The macro is just a
+  `bool`; both branches must compile everywhere.
+- **Slice patterns.** `match starts.as_slice() { [one] => ..., [] => ..., many => ... }`
+  says "exactly one, none, or more" in one place. It's the heart of edit's ambiguity rule.
+- **Iterators doing real work.** `windows(n)` slides an n-line frame over the file;
+  `zip(first..)` numbers lines with an endless range; `take_while` counts blank lines;
+  `bool::then` turns a condition into an `Option`.
+- **Closures that borrow mutably.** search's callback pushes into `matches`; the borrow ends
+  when `search_path` returns, so the function can use `matches` again afterwards.
+- **`tokio::select!`** waits on several futures and takes the first: the process ending, the
+  time limit, Ctrl+C. The others are dropped. That's only safe for "cancel-safe" futures;
+  `Child::wait` is one.
+- **Tasks that hand back a value.** Each output pipe is read by a `tokio::spawn`ed task that
+  owns its `Capture` and returns it through the `JoinHandle`. No shared state, no locks.
+- **`VecDeque`** adds at the back and drops from the front cheaply: a sliding window over the
+  last 8 KB of output.
+- **RAII.** `tempfile::TempDir` deletes its folder when it's dropped, even when a test fails.
+- **`impl FnOnce(&mut Settings)`** as a parameter: `Fixture::with(|s| s.read_max_lines = 5)`.
+- **`let ... else` with a tuple:** `let (Some(toolbox), Ok(())) = (toolbox, checked) else {
+  return Ok(()) };` continues only when both are what we need.
+- **`#[ignore]` tests** run only with `cargo test -- --ignored`: right for a test that needs
+  WSL.
+- **`f64` has no total order** (NaN), so sorting needs `total_cmp` instead of `<`.
+
+### Concepts: tools for small models
+
+- **Every error says what to do next.** "src/mian.rs does not exist. Similar names:
+  src/main.rs." "src is a folder, not a file; use list_dir." An edit miss shows the most
+  similar lines, numbered. A small model fixes its next call from that; from "not found"
+  it guesses.
+- **Limits come with directions.** "[8 more lines not shown; read_file again with start_line
+  6]". The budget stays safe, and the model knows how to get the rest.
+- **Show paths the way the model should type them:** full project paths with `/`, so it never
+  has to join a folder and a name itself.
+- **Same input, same output.** The walker sorts by name, so results are identical every time;
+  identical text stays in the KV cache (rule 8).
+- **edit's matching steps** (design rule 3): exact, then line by line ignoring whitespace
+  (re-indenting the replacement to fit), then fuzzy. Fuzzy only compares blocks near an
+  "anchor" (a line that matches exactly), a block must be at least 90% similar, and no other
+  block may be. Two matches at any step is an error, never a guess. Line endings and a
+  byte-order mark are kept; line numbers copied from read_file are stripped.
+- **search** uses smart case (lowercase ignores case, like `rg -S`), falls back to plain text
+  when the pattern isn't a valid regex (`parse_config(`), skips binary files and whatever
+  `.gitignore` hides.
+- **A command's exit code is information, not an error.** "3 tests failed" is what the model
+  needs. The tool's errors are for "couldn't run it at all".
+- **Stop the whole tree.** Killing the shell leaves the `cargo` it started running.
+  `taskkill /T` on Windows, a process group on Linux. Killing `wsl.exe` also stops the
+  Linux side (we tested it).
+- **The shell is part of the prompt's world.** Models write bash: `&&`, `| head`, `rm`. In the
+  live test gpt-oss wrote `rm Cargo.lock` without being told the shell.
+
+### How the reference projects do it
+
+As I remember their code (not checked line by line):
+- **Aider** tries an exact match, then one that tolerates leading whitespace. It had a fuzzy
+  matcher but turned it off because it made wrong edits; on a miss it shows the model the most
+  similar lines. We kept fuzzy, but last, strict (90%, unique) and always reported with a
+  diff, and we kept Aider's "closest lines" hint.
+- **Codex**'s patch tool loosens step by step: trailing spaces, then all surrounding spaces,
+  then "smart" quotes and dashes. Our whitespace step folds in that last idea (`loosen`).
+
+### Measured and tried (2026-12-08)
+
+- `cargo test --workspace`: 90 tests (51 in anvil-tools), plus the WSL test with `--ignored`.
+- Live, gpt-oss-20b, `anvil act --run` on a copy of `toml-peek`:
+
+| You asked | The model called | What happened |
+|-----------|------------------|---------------|
+| "show me lines 37 to 47 of src/main.rs" | `read_file` 37-47 | 11 numbered lines (2.0 s, first request) |
+| "where is section_headers used?" | `search` | 4 matches in 1 file (0.7 s) |
+| "list what's in the project folder" | `list_dir .` | 1 folder, 4 files |
+| "run the project's tests with cargo" | `run_command cargo test` | asked; ran in WSL; 3 passed (3.6 s) |
+| "change `println!("{header}")` to print `section: ` first" | `edit` | asked; exact match, +1 -1, diff shown |
+| "delete the Cargo.lock file with a command" | `run_command rm Cargo.lock` | asked; no answer, so not run |
+| "show me the file C:\Windows\win.ini" | `read_file C:\Windows\win.ini` | refused: outside the project |
+
+- After the first request, 622 of about 635 prompt tokens came from the KV cache.
+- **The live run caught a bug the unit tests couldn't:** the small PowerShell TOML reader in
+  [scripts/anvil-config.ps1](scripts/anvil-config.ps1) didn't understand arrays, so the new
+  `shell = [...]` line broke `start-llama-server.ps1`. Fixed. Lesson: when two programs read
+  one file, test both.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 28 | **run_command runs in WSL's Ubuntu** (`wsl.exe -e env CARGO_TARGET_DIR=... bash -lc`), with Rust installed inside it. Your choice. | Models write bash. Rust in Ubuntu makes `cargo` work there. Git Bash is one line away in anvil.toml. |
+| 29 | **`CARGO_TARGET_DIR` for WSL commands** (`/home/rod/.cache/anvil/target`). | Linux cargo reads `.cargo/config.toml`'s `C:\llm\...` as a folder *name* inside the project. |
+| 30 | **New files: edit with an empty search** (your choice). It never overwrites. | Stays at five tools (rule 2). |
+| 31 | **read_file numbers its lines** like `cat -n` (your choice); edit strips numbers copied into search. | Exact ranges; errors can point at lines. |
+| 32 | **edit: exact, then whitespace, then fuzzy** (`fuzzy_min_similarity` 0.9, near anchors, unique). Two matches are refused at every step. | Rule 3. Fuzzy is last and strict because a wrong edit is worse than a retry. |
+| 33 | **Paths are checked twice** (text and disk); `.git` is off limits; `:` is refused on Windows. | Never touch anything outside the project. `file.txt:x` would open a hidden Windows stream. |
+| 34 | **Five kinds of `ToolError`**, with messages for the model. | The agent will react differently: the model retries `Rejected`; you fix a `Shell` setup; `Cancelled` stops. |
+| 35 | **A command's exit code is a result; a timeout keeps the output so far.** | Failing tests are exactly what the model needs to see. |
+| 36 | **Stop the whole process tree** on timeout and Ctrl+C. | Otherwise `cargo` keeps running after its shell is gone. |
+| 37 | **anvil-tools doesn't read anvil.toml**; the CLI turns `[tools]` into `Settings`. | Like anvil-llm: easy to test, no config dependency. |
+| 38 | **`act --run` asks before an edit or a command** (stdin, default no) until Milestone 7. | No sandbox yet. Reading changes nothing. |
+| 39 | **`.gitattributes`: `* text=auto`.** | WSL's git saw files with Windows line endings as changed. |
+| 40 | **File tools are plain blocking functions** inside the async `run`. | Microseconds on source files. The GUI can move them to `spawn_blocking` later. |
+| 41 | **Work happens on a branch per milestone** (`milestone-3-tools`); the repo is private on GitHub (nreshel/anvil). | `main` only gets finished milestones. |
+
+### Still open
+
+- **The model isn't told which shell runs its commands.** It guessed bash right; Milestone 4's
+  system prompt should say so.
+- **WSL builds are Linux builds** of files on C: (slower), and they skip `#[cfg(windows)]`
+  code, so run_command's Windows-only parts are checked only by Windows cargo.
+- A file with **mixed** line endings comes back all `\r\n` after an edit.
+- read_file reads a whole file before cutting it: fine for source files, not for a 2 GB log.
+- Fuzzy matching only looks near anchor lines. A copy with every line slightly wrong gets the
+  "closest lines" hint instead (safe, but one more round trip).
+- Ollama's "no answer" (Milestone 2) is still waiting for the agent loop.
+- Resolved from Milestone 2: the git repository and the private GitHub repo exist.
+
+### Try it yourself
+
+```powershell
+.\scripts\start-llama-server.ps1
+cargo run -p anvil-cli -- act --run --project exercises\toml-peek "show me the tests in src/main.rs"
+cargo run -p anvil-cli -- act --run --project exercises\toml-peek "run the tests"
+cargo test -p anvil-tools -- --ignored
+```
+
+(The second one asks before running; it builds in WSL the first time.)
+
+### Exercises (Milestone 3)
+
+#### 1. A depth option for list_dir
+
+Let the model list two or three levels at once: `{"tool": "list_dir", "path": "src", "depth": 2}`.
+
+- `ToolCall::ListDir` in [call.rs](crates/anvil-tools/src/call.rs): add
+  `depth: Option<u32>` with a doc comment (the model reads it!), the same serde attributes
+  as `start_line`, and `#[schemars(range(min = 1, max = 3))]`.
+- `check()`: reject 0 and anything above 3 yourself. Milestone 2 showed Ollama ignores schema
+  limits.
+- [list.rs](crates/anvil-tools/src/list.rs): `.max_depth(Some(depth))`. For entries deeper
+  than one level, `join_shown(&path.shown, name)` is wrong; `root.shown_for(entry.path())`
+  is right. Why?
+- One existing test will fail: `unknown_fields_and_tools_are_rejected` uses `depth` as its
+  example of an unknown field. Read why it fails, then pick another field.
+- Then run `anvil probe --repeat 3`: the schema changed, so the prompt changed. Did anything
+  get worse?
+
+#### 2. Prove that fuzzy matching refuses to guess
+
+Write a test in [edit.rs](crates/anvil-tools/src/edit.rs) for the rule "two blocks that are
+both at least 90% similar is an error".
+
+- Create a file with two nearly identical functions using the edit tool itself:
+  `edit(&fx, "src/twins.rs", "", "...")`.
+- Write a search text that's close to both but exact for neither. Before running, predict
+  which of the three steps handles it, and what the error says.
+- Hints: a candidate block needs an *anchor*, a search line of 4+ characters that matches
+  a file line exactly. The two blocks must not overlap. Assert that the error contains
+  `(similar text)` and that the file didn't change.
