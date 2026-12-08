@@ -101,10 +101,14 @@ $schema = @{
 # the model only picks well if it knows what each tool does.
 $tools = 'Tools: read_file(path) shows the contents of a file. list_dir(path) lists a folder. ' +
          'search(path) finds text in files under path. edit(path) changes a file. run_command(path) runs a program.'
+# The grammar alone doesn't tell the model what's expected, so it can stall while
+# thinking about the format. Milestone 2 found that showing the schema in the
+# prompt fixes most of that (LEARNING.md, Milestone 2), as `anvil act` does.
+$tools += "`n`nReply with one JSON object that matches this JSON schema, and nothing else:`n" +
+          ($schema | ConvertTo-Json -Depth 10 -Compress)
 #
-# Known issue (see LEARNING.md, "Open issues for Milestone 2"): with gpt-oss, some
-# constrained requests never leave the thinking phase and stop at max_tokens with
-# an empty answer. So we try several times and report each outcome separately.
+# Rarely, a constrained request still runs out of tokens while thinking, so we try
+# several times and report each outcome. For a thorough test: `anvil probe`.
 $attempts = 5
 $valid = 0; $invalid = 0; $unfinished = 0; $sensible = 0
 for ($i = 1; $i -le $attempts; $i++) {
@@ -130,7 +134,7 @@ for ($i = 1; $i -le $attempts; $i++) {
 Write-Check 'JSON-schema output always valid' ($invalid -eq 0 -and $valid -gt 0) ("{0}/{1} valid, {2} invalid" -f $valid, $attempts, $invalid)
 Write-Host ("       picked read_file (the sensible tool): {0}/{1}" -f $sensible, $valid)
 if ($unfinished) {
-    Write-Host ("[WARN] {0,-34} {1}/{2} requests ended with no answer (known issue, Milestone 2)" -f 'constrained reply finished', $unfinished, $attempts) -ForegroundColor Yellow
+    Write-Host ("[WARN] {0,-34} {1}/{2} requests ended with no answer (rare; see anvil probe)" -f 'constrained reply finished', $unfinished, $attempts) -ForegroundColor Yellow
 }
 
 Write-Host ''

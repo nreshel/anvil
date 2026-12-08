@@ -9,8 +9,12 @@ use tracing::debug;
 
 use crate::sse::SseParser;
 use crate::{
-    Backend, ChatRequest, ChatResponse, FinishReason, LlmError, Message, Stats, StreamEvent,
+    Backend, ChatRequest, ChatResponse, FinishReason, LlmError, Message, Output, Stats,
+    StreamEvent, ToolCallReply, ToolSpec,
 };
+
+/// More parallel tool calls than this in one reply means something is wrong.
+const MAX_TOOL_CALLS: usize = 16;
 
 /// Small differences between servers that speak "the same" API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +78,33 @@ impl OpenAiClient {
             } else {
                 None
             },
+            response_format: match &request.output {
+                Output::Json { name, schema } => Some(WireResponseFormat {
+                    kind: "json_schema",
+                    json_schema: WireJsonSchema {
+                        name,
+                        schema,
+                        strict: true,
+                    },
+                }),
+                _ => None,
+            },
+            tools: match &request.output {
+                Output::ToolCall(tools) => Some(
+                    tools
+                        .iter()
+                        .map(|function| WireTool {
+                            kind: "function",
+                            function,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            },
+            // "required": the model must call a tool; it can't answer in text.
+            // One call per reply: the agent does one step at a time (design rule 6).
+            tool_choice: matches!(request.output, Output::ToolCall(_)).then_some("required"),
+            parallel_tool_calls: matches!(request.output, Output::ToolCall(_)).then_some(false),
         }
     }
 
@@ -190,6 +221,7 @@ impl Backend for OpenAiClient {
 struct ReplyBuilder {
     content: String,
     reasoning: String,
+    tool_calls: Vec<ToolCallReply>,
     finish_reason: Option<FinishReason>,
     stats: Stats,
 }
@@ -218,11 +250,19 @@ impl ReplyBuilder {
                     self.content.push_str(&text);
                     on_event(StreamEvent::Content(text));
                 }
+                // A tool call arrives in pieces: the first piece has the name,
+                // later pieces add a few characters of the arguments each. `index`
+                // says which call a piece belongs to (there could be several).
+                for piece in delta.tool_calls.unwrap_or_default() {
+                    self.mark_first_token(started);
+                    self.add_tool_call_piece(piece)?;
+                }
             }
             if let Some(reason) = choice.finish_reason {
                 self.finish_reason = Some(match reason.as_str() {
                     "stop" => FinishReason::Stop,
                     "length" => FinishReason::Length,
+                    "tool_calls" => FinishReason::ToolCalls,
                     other => FinishReason::Other(other.to_string()),
                 });
             }
@@ -248,6 +288,31 @@ impl ReplyBuilder {
         Ok(())
     }
 
+    fn add_tool_call_piece(&mut self, piece: WireToolCallPiece) -> Result<(), LlmError> {
+        let index = piece.index.unwrap_or(0);
+        if index >= MAX_TOOL_CALLS {
+            return Err(LlmError::BadResponse(format!(
+                "tool call number {index} in one reply"
+            )));
+        }
+        // Grow the list if this is a new call. `resize_with` fills the gap with
+        // `ToolCallReply::default()` values.
+        if self.tool_calls.len() <= index {
+            self.tool_calls
+                .resize_with(index + 1, ToolCallReply::default);
+        }
+        let call = &mut self.tool_calls[index];
+        if let Some(function) = piece.function {
+            if let Some(name) = function.name {
+                call.name.push_str(&name);
+            }
+            if let Some(arguments) = function.arguments {
+                call.arguments.push_str(&arguments);
+            }
+        }
+        Ok(())
+    }
+
     fn mark_first_token(&mut self, started: Instant) {
         if self.stats.time_to_first_token.is_none() {
             self.stats.time_to_first_token = Some(started.elapsed());
@@ -261,6 +326,7 @@ impl ReplyBuilder {
         ChatResponse {
             content: self.content,
             reasoning: self.reasoning,
+            tool_calls: self.tool_calls,
             finish,
             stats,
         }
@@ -308,6 +374,40 @@ struct WireRequest<'a> {
     /// llama-server: extra variables for the model's chat template.
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_template_kwargs: Option<TemplateKwargs<'a>>,
+    /// [`Output::Json`]: force a reply that matches a JSON schema.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<WireResponseFormat<'a>>,
+    /// [`Output::ToolCall`]: the tools the model may call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<WireTool<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parallel_tool_calls: Option<bool>,
+}
+
+/// `{"type": "json_schema", "json_schema": {...}}`
+#[derive(Serialize)]
+struct WireResponseFormat<'a> {
+    // `type` is a Rust keyword, so the field has another name and serde renames it.
+    #[serde(rename = "type")]
+    kind: &'static str,
+    json_schema: WireJsonSchema<'a>,
+}
+
+#[derive(Serialize)]
+struct WireJsonSchema<'a> {
+    name: &'a str,
+    schema: &'a serde_json::Value,
+    strict: bool,
+}
+
+/// `{"type": "function", "function": {"name", "description", "parameters"}}`
+#[derive(Serialize)]
+struct WireTool<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: &'a ToolSpec,
 }
 
 #[derive(Serialize)]
@@ -342,6 +442,20 @@ struct WireDelta {
     content: Option<String>,
     reasoning_content: Option<String>,
     reasoning: Option<String>,
+    tool_calls: Option<Vec<WireToolCallPiece>>,
+}
+
+/// One piece of a streamed tool call. Only the first piece has the name.
+#[derive(Debug, Deserialize)]
+struct WireToolCallPiece {
+    index: Option<usize>,
+    function: Option<WireFunctionPiece>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WireFunctionPiece {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -440,6 +554,7 @@ mod tests {
                 reasoning_effort: Some("low".into()),
                 ..Sampling::default()
             },
+            ..ChatRequest::default()
         }
     }
 
@@ -497,6 +612,200 @@ mod tests {
         assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], "low");
         assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["messages"][0]["role"], "user");
+        // Plain text: no output constraints in the body at all.
+        assert!(body.get("response_format").is_none());
+        assert!(body.get("tools").is_none());
+    }
+
+    /// The pieces of one tool call, exactly as llama-server streamed them for
+    /// gpt-oss (captured 2026-12-08, other fields left out).
+    fn tool_call_stream() -> Vec<Step> {
+        let piece = |json: &'static str| Step::Send(json);
+        vec![
+            piece(
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n",
+            ),
+            piece("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Need run.\"}}]}\n\n"),
+            piece(concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"x1\",",
+                "\"type\":\"function\",\"function\":{\"name\":\"run\",\"arguments\":\"{\"}}]}}]}\n\n"
+            )),
+            piece(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"command\\\":\"}}]}}]}\n\n",
+            ),
+            piece(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"cargo test\\\"\"}}]}}]}\n\n",
+            ),
+            piece(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n",
+            ),
+            piece("data: {\"choices\":[{\"finish_reason\":\"tool_calls\",\"delta\":{}}]}\n\n"),
+            piece("data: [DONE]\n\n"),
+        ]
+    }
+
+    #[tokio::test]
+    async fn tool_call_pieces_are_joined() {
+        let (url, server) = fake_server("200 OK", tool_call_stream()).await;
+        let client = OpenAiClient::new(&url, "m", Dialect::LlamaServer).unwrap();
+        let tool = ToolSpec {
+            name: "run".into(),
+            description: "Run a command.".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        };
+        let request = ChatRequest {
+            output: Output::ToolCall(vec![tool]),
+            ..request()
+        };
+
+        let reply = client
+            .chat(&request, &CancellationToken::new(), &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(reply.finish, FinishReason::ToolCalls);
+        assert_eq!(
+            reply.tool_calls,
+            vec![ToolCallReply {
+                name: "run".into(),
+                arguments: r#"{"command":"cargo test"}"#.into(),
+            }]
+        );
+
+        let body: serde_json::Value = serde_json::from_str(&server.await.unwrap()).unwrap();
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["function"]["name"], "run");
+        assert_eq!(body["tool_choice"], "required");
+        assert_eq!(body["parallel_tool_calls"], false);
+    }
+
+    /// For the `chat_json` tests: a two-tool enum, like anvil-tools' `ToolCall`.
+    #[derive(Debug, PartialEq, serde::Deserialize, schemars::JsonSchema)]
+    #[serde(tag = "tool", rename_all = "snake_case")]
+    enum Action {
+        /// Read a file.
+        Read { path: String },
+        /// Run a command.
+        Run { command: String },
+    }
+
+    #[tokio::test]
+    async fn chat_json_with_tools_gives_back_the_enum() {
+        let (url, server) = fake_server("200 OK", tool_call_stream()).await;
+        let client = OpenAiClient::new(&url, "m", Dialect::LlamaServer).unwrap();
+
+        let reply = crate::chat_json::<Action, _>(
+            &client,
+            &request(),
+            crate::Strategy::Tools,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reply.value,
+            Action::Run {
+                command: "cargo test".into()
+            }
+        );
+
+        // One tool per variant went out, named after the variants.
+        let body: serde_json::Value = serde_json::from_str(&server.await.unwrap()).unwrap();
+        assert_eq!(body["tools"][0]["function"]["name"], "read");
+        assert_eq!(body["tools"][1]["function"]["name"], "run");
+    }
+
+    #[tokio::test]
+    async fn chat_json_with_a_schema_parses_the_content() {
+        let (url, server) = fake_server("200 OK", vec![
+            Step::Send("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"tool\\\":\\\"read\\\",\"}}]}\n\n"),
+            Step::Send("data: {\"choices\":[{\"delta\":{\"content\":\"\\\"path\\\":\\\"a.rs\\\"}\"},\"finish_reason\":\"stop\"}]}\n\n"),
+            Step::Send("data: [DONE]\n\n"),
+        ])
+        .await;
+        let client = OpenAiClient::new(&url, "m", Dialect::LlamaServer).unwrap();
+
+        let reply = crate::chat_json::<Action, _>(
+            &client,
+            &request(),
+            crate::Strategy::Schema,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            reply.value,
+            Action::Read {
+                path: "a.rs".into()
+            }
+        );
+
+        let body: serde_json::Value = serde_json::from_str(&server.await.unwrap()).unwrap();
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert!(body["response_format"]["json_schema"]["schema"]["oneOf"].is_array());
+        // The schema was also put into a system prompt for the model to read.
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert!(
+            body["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("\"oneOf\"")
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_json_reports_an_unfinished_reply() {
+        let (url, _server) = fake_server("200 OK", vec![
+            Step::Send("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Hmm\"},\"finish_reason\":\"length\"}]}\n\n"),
+            Step::Send("data: [DONE]\n\n"),
+        ])
+        .await;
+        let client = OpenAiClient::new(&url, "m", Dialect::LlamaServer).unwrap();
+
+        let result = crate::chat_json::<Action, _>(
+            &client,
+            &request(),
+            crate::Strategy::Schema,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, crate::StructuredError::Unfinished(_)),
+            "{error:?}"
+        );
+        // The failed reply is still there, e.g. to show the reasoning.
+        assert_eq!(error.response().unwrap().reasoning, "Hmm");
+    }
+
+    #[tokio::test]
+    async fn a_tool_call_instead_of_json_is_no_answer() {
+        // What gpt-oss on Ollama sometimes does: asked for JSON, it calls a tool.
+        let (url, _server) = fake_server("200 OK", tool_call_stream()).await;
+        let client = OpenAiClient::new(&url, "m", Dialect::LlamaServer).unwrap();
+
+        let result = crate::chat_json::<Action, _>(
+            &client,
+            &request(),
+            crate::Strategy::Schema,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::StructuredError::NoAnswer {
+                    expected: "a JSON object",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.response().unwrap().tool_calls[0].name, "run");
     }
 
     #[tokio::test]

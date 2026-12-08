@@ -107,6 +107,10 @@ Measured 2026-12-08, RTX 5060 Ti 16 GB, llama.cpp b13056, gpt-oss-20b MXFP4, 32K
      `final` channel header), and apply the grammar only to the answer. Full control, and it
      fits the "Anvil owns the prompt" idea behind design rule 8.
 
+  **Resolved in Milestone 2:** the main cause was that the model never *saw* the schema;
+  it only felt the grammar's effects. With the schema written into the system prompt:
+  0 unfinished in 120 runs. None of the three options was needed.
+
 ### Exercises (Milestone 0)
 
 You asked me to run both, so they're worked examples rather than your own attempts.
@@ -393,3 +397,158 @@ the conversation; `/system` alone should print the current one.
 - Extend the test `streams_text_and_reports_stats` so it checks the new field.
 - Then the experiment: ask one coding question 3 times each with `--reasoning-effort low`,
   `medium` and `high`. Write the numbers here. Is the slower answer a better one?
+
+---
+
+## Milestone 2: constrained output (2026-12-08)
+
+### What we built and why
+
+The agent will work by asking the model "what's the next step?" and acting on the reply.
+A small model writing that reply as free text gets the format wrong often enough to break
+the agent. Design rule 1: never parse "probably JSON"; make the server force the shape.
+
+- **[anvil-tools](crates/anvil-tools/src/lib.rs)** (new crate): `ToolCall`, an enum of the
+  five tools *as data* (`ReadFile { path, start_line, end_line }`, `Search`, `ListDir`,
+  `Edit`, `RunCommand`), plus `check()` for rules a schema can't express. Milestone 3 makes
+  the tools do something.
+- **[anvil-llm](crates/anvil-llm/src/structured.rs)**: `chat_json::<T>()`. It turns any
+  type into a JSON schema, has the server force the reply into it, and parses the reply
+  back into `T`. It supports two strategies (below) and has its own error type.
+- **`anvil act "..."`** prints the next tool call for a request.
+- **`anvil probe`** runs 12 deliberately hard prompts many times with each strategy and
+  counts the outcomes.
+- **`structured_output`** in each profile picks the strategy (your settings idea again).
+
+### Concepts: Rust
+
+- **Generics with bounds.** `chat_json<T: JsonSchema + DeserializeOwned, B: Backend>` works
+  for any type that can describe itself as a schema and be built from JSON.
+  `chat_json::<ToolCall, _>(...)` is the "turbofish": we name `T`; `_` lets the compiler
+  work out `B`. `DeserializeOwned` means the value owns its data, so it can outlive the
+  JSON text it came from.
+- **Derive macros write code for you.** `#[derive(JsonSchema)]` generates the schema at
+  compile time. `///` doc comments become `description`s, which is the text the model reads.
+  `//` comments stay private. `cargo run -p anvil-tools --example schema` prints the result.
+- **serde's enum shapes.** `#[serde(tag = "tool")]` writes the variant name *inside* the
+  object: `{"tool": "read_file", "path": "..."}`. schemars turns that into a `oneOf` with one
+  shape per variant. `deny_unknown_fields` becomes `"additionalProperties": false`. A
+  missing `Option` field and an explicit `null` both read as `None`.
+- **Cargo features are shared by the whole build.** Turning on serde_json's
+  `preserve_order` changes `serde_json::Map` for every crate. That's why
+  `Map::remove` became `shift_remove`: plain `remove` may now move the last key into the gap.
+- **Function pointers.** `fn(&ToolCall) -> Result<(), String>` is a plain function type.
+  A closure that captures nothing can be stored as one, which is how each probe case
+  carries its own "what's a good answer" test.
+- **Labeled loops.** `'cases: for ...` and `break 'cases` leave two nested loops at once
+  (the probe's Ctrl+C).
+- **`#[error(transparent)]` hides the inner error from `chain()`.** It forwards the inner
+  error's message *and* causes, so the wrapped `LlmError` never appears in the chain on its
+  own. The "is the server running?" hint had to look inside `StructuredError` explicitly.
+- **Boxing large error variants.** `Unfinished(Box<ChatResponse>)`: a `Result` is as big as
+  its largest variant, so a large error makes every `Ok` big too. The box keeps it to one
+  pointer.
+- **Keep libraries free of UI crates.** `StrategyArg` (with clap's `ValueEnum`) lives in the
+  CLI; `Strategy` lives in anvil-llm; `From` converts between them.
+
+### Concepts: structured output
+
+- **JSON Schema** describes valid JSON. **Constrained decoding:** the server converts the
+  schema into a grammar and, at every token, blocks the tokens that would break it. Result:
+  a finished reply always parses. It guarantees the **shape**, never the **choice**; and a
+  reply cut off at `max_tokens` is still broken, so check `finish_reason` first.
+- **The model doesn't see the grammar.** This was the Milestone 0 bug: without the schema in
+  the prompt, gpt-oss kept thinking about what format was wanted until it ran out of tokens.
+  `Strategy::Schema` now writes the schema (with its descriptions) into the system prompt.
+- **Field order matters.** The grammar makes the model write fields in schema order. serde_json
+  sorted them alphabetically (`end_line, path, start_line, tool`), so the model would have
+  had to write the path before saying which tool. `preserve_order` keeps `tool` first:
+  decide, then fill in.
+- **Native tool calling** (`Strategy::Tools`): the chat template shows the tools in the format
+  the model was trained on. The call streams back in pieces (name first, then the arguments a
+  few characters at a time, each with an `index`). `tool_choice: "required"` forces a call;
+  `parallel_tool_calls: false` keeps it to one step at a time (design rule 6).
+- **The grammar's guarantee is only as good as the server's converter.** Ollama ignored
+  `maxItems` (15 plan steps where 8 are allowed) and didn't constrain native tool arguments at
+  all. So Anvil always checks twice: serde (shape) and `check()` (meaning).
+- **Grammars don't bound strings.** One stalled reply held 7,437 characters of plan steps.
+  `maxLength` in the schema, plus `max_tokens`, are the backstops.
+- **Errors written for the model.** `check()` says what's wrong *and* what to do:
+  "start_line 90 is after end_line 70; did you mean start_line 70, end_line 90?". The agent
+  (Milestone 4) will send these back so the model can correct itself.
+
+### Measured (2026-12-08, gpt-oss-20b, reasoning low, max 2048 tokens)
+
+llama-server, 12 cases x 10 runs per strategy:
+
+| strategy | good | wrong | rejected | unfinished | no answer | invalid | avg time |
+|----------|------|-------|----------|------------|-----------|---------|----------|
+| schema   | **113 (94%)** | 7 | 0 | **0** | 0 | **0** | **0.8 s** |
+| tools    | 91 (76%) | 21 | 7 | 1 | 0 | 0 | 1.1 s |
+
+- Tools mode was more cautious in the edit cases: it often read or listed first, although the
+  prompt contained the exact text. It also filled optional fields with `""` (7 of 10 in one
+  case), and twice dropped the trailing comment from a replacement.
+- `run_tests` was wrong in both: `cargo test` without `-p anvil-llm`. The model doesn't know
+  this is a workspace; that's the repo map's job (Milestone 5).
+- With only 3 runs per case, schema led 89% to 75%; my first one-line experiment even
+  pointed the other way, because it didn't give both strategies the same information.
+  **Measure fairly, and measure enough.**
+
+Ollama, 12 cases x 3 runs per strategy:
+
+| strategy | good | wrong | rejected | no answer | invalid | error |
+|----------|------|-------|----------|-----------|---------|-------|
+| schema   | 24 (67%) | 3 | 1 | 8 | **0** | 0 |
+| tools    | 26 (72%) | 5 | 1 | 0 | **3** | 1 |
+
+"No answer" here means gpt-oss called a tool it made up (`repo_browser.list_dir`,
+`developer.run_command`) instead of writing the JSON. Safe (nothing parses into a wrong
+action) and retryable. The tools "invalid" replies had extra fields (`depth`, `max_tokens`,
+`commentary`), and the "error" was Ollama failing to parse its own tool call.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 18 | **Tool calls are one internally tagged enum** in a new `anvil-tools` crate. | One type gives the schema, the parser, and `check()`. The crate is where the tools will live (Milestone 3). |
+| 19 | **schemars** for schemas; serde_json **`preserve_order`**. | Schema and parser can't drift apart; the model writes `tool` first. |
+| 20 | **Default strategy: `schema`**, set per profile (`structured_output`); `--strategy` overrides. | Measured: best on both backends; 0 unfinished and 0 invalid. Another model may differ; the probe tells. |
+| 21 | **`Strategy::Schema` always writes the schema into the system prompt.** | It's what fixed the Milestone 0 stalls. Identical text every time, so it stays in the KV cache (rule 8). |
+| 22 | **Not built: "think first, then answer" (option B).** | Not needed at 0 unfinished in 120 runs. Revisit if a model stalls. |
+| 23 | **One tool call per reply** (`tool_choice: required`, `parallel_tool_calls: false`). | Design rule 6: one step per loop. |
+| 24 | **"Unfinished" and "no answer" are different errors.** | Out of tokens vs. answered in the wrong form: the agent may react differently (more tokens vs. a retry). |
+| 25 | **Empty optional values (`"path": ""`) are rejected for now.** | Exercise 1 below. |
+| 26 | **Project moved to `Documents\Anvil`; build output stays in `C:\llm\target\anvil`.** | The path is short now, so decision 8's workaround isn't needed, but gigabytes of build files don't belong in Documents. |
+| 27 | **GitHub CLI from GitHub's official zip** in `C:\llm\tools\gh` (on your user PATH). | The installer needed an administrator prompt that got stuck; the zip needs no admin rights. Checksum verified. |
+
+### Still open
+
+- **Ollama "no answer" (8 of 36).** Options for the agent loop (Milestone 4): retry, or
+  accept a made-up tool call when its arguments parse into `ToolCall` and pass `check()`.
+- **The first git commit** waits for the GitHub sign-in (`gh auth login`).
+
+### Exercises (Milestone 2)
+
+#### 1. Empty means "not given"
+
+In tools mode, gpt-oss wrote `"path": ""` for search's optional path in 7 of 10 runs, and
+`check()` rejected it. An empty optional value can only mean "not given", so accept it as
+`None`.
+
+- Where: `ToolCall` in [anvil-tools](crates/anvil-tools/src/lib.rs).
+- Hints: serde's field attribute `#[serde(deserialize_with = "empty_as_none")]`, with a
+  function `fn empty_as_none<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
+  Result<Option<String>, D::Error>`. Read an `Option<String>` with
+  `Option::<String>::deserialize(deserializer)?`, then turn `Some("")` into `None`.
+  Which other fields should get it?
+- Test it, then run `anvil probe --case chatty --strategy tools --repeat 10` and watch
+  "rejected" turn into "good".
+
+#### 2. Write your own hard case
+
+Add a case to [probe.rs](crates/anvil-cli/src/probe.rs) that edits a JSON file, so `search`
+and `replace` contain JSON *inside* JSON (quotes and braces everywhere). Before running
+it, write down which strategy you think does better and why. Then
+`anvil probe --case <your case> --repeat 10`. Add the case's good answer to the test
+`every_case_accepts_a_correct_answer`.

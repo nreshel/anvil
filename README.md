@@ -3,8 +3,8 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 1 (streaming chat from the command line) done. See
-[LEARNING.md](LEARNING.md) for what we learned and decided.
+**Status:** Milestone 2 (constrained output) done. See [LEARNING.md](LEARNING.md) for
+what we learned and decided.
 
 ## Requirements (Windows)
 
@@ -45,6 +45,26 @@ cargo run -p anvil-cli -- chat "Explain Rust lifetimes in two sentences."
 The answer goes to stdout and everything else to stderr, so `anvil chat "..." > answer.md`
 saves just the answer.
 
+## Structured replies (tool calls)
+
+```powershell
+cargo run -p anvil-cli -- act "Show me lines 40 to 60 of src/config.rs"
+```
+
+prints the single next tool call the model chose, as checked JSON. Nothing is run yet
+(the tools themselves come in Milestone 3). The reply is forced into the tool-call schema
+in one of two ways, set per profile with `structured_output` (`"schema"` or `"tools"`)
+or for one run with `--strategy`.
+
+```powershell
+cargo run -p anvil-cli -- probe --repeat 10
+```
+
+runs 12 deliberately hard prompts with both ways and prints how often each one was
+right, wrong, unfinished or invalid. Use it to choose `structured_output` for a new model.
+`--case <part of a name>` runs only some cases; `cargo run -p anvil-tools --example schema`
+prints the tool-call schema itself.
+
 ## Check the server
 
 ```powershell
@@ -66,12 +86,13 @@ cargo test --workspace
 ```
 anvil.toml             all configuration: server, budgets, one profile per model
 crates/anvil-config    reads and checks anvil.toml
-crates/anvil-llm       streaming chat client for OpenAI-compatible servers
-crates/anvil-cli       the `anvil` command
+crates/anvil-llm       streaming chat client for OpenAI-compatible servers, structured replies
+crates/anvil-tools     the agent's tools (Milestone 2: the calls and their schema)
+crates/anvil-cli       the `anvil` command: chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone
 ```
 
-Still to come: `anvil-tools`, `anvil-context`, `anvil-agent`, `anvil-sandbox`, `anvil-gui`.
+Still to come: `anvil-context`, `anvil-agent`, `anvil-sandbox`, `anvil-gui`.

@@ -7,12 +7,14 @@
 
 pub mod openai;
 pub mod sse;
+pub mod structured;
 
 use std::time::Duration;
 
 use serde::Serialize;
 
 pub use openai::{Dialect, OpenAiClient};
+pub use structured::{Strategy, Structured, StructuredError, chat_json};
 // Re-exported so callers can use cancellation without depending on tokio-util themselves.
 pub use tokio_util::sync::CancellationToken;
 
@@ -72,6 +74,43 @@ pub struct ChatRequest {
     pub messages: Vec<Message>,
     pub max_tokens: Option<u32>,
     pub sampling: Sampling,
+    /// The shape the reply must have. Usually set by [`chat_json`], not by hand.
+    pub output: Output,
+}
+
+/// The shape a reply must have (design rule 1: never parse "probably JSON").
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Output {
+    /// Free text.
+    #[default]
+    Text,
+    /// One JSON object matching `schema`. The server turns the schema into a
+    /// grammar and only lets the model pick tokens that fit it
+    /// (`response_format: json_schema` in the API).
+    Json {
+        name: String,
+        schema: serde_json::Value,
+    },
+    /// A call to exactly one of these tools, through the server's native tool
+    /// calling: the chat template shows the tools to the model in the format it
+    /// was trained on, and the grammar applies to the arguments.
+    ToolCall(Vec<ToolSpec>),
+}
+
+/// A tool the model can call, as the API describes it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON schema of the arguments object.
+    pub parameters: serde_json::Value,
+}
+
+/// A tool call in the reply. `arguments` is JSON text, exactly as the model wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCallReply {
+    pub name: String,
+    pub arguments: String,
 }
 
 /// A piece of the reply, delivered while it streams in.
@@ -90,9 +129,11 @@ pub enum FinishReason {
     Stop,
     /// It hit `max_tokens`.
     Length,
+    /// It called a tool (see [`ChatResponse::tool_calls`]).
+    ToolCalls,
     /// We stopped it (Ctrl+C). Not an error: the partial reply is kept.
     Cancelled,
-    /// Anything else the server reported, e.g. "tool_calls".
+    /// Anything else the server reported, e.g. "content_filter".
     Other(String),
 }
 
@@ -118,6 +159,8 @@ pub struct Stats {
 pub struct ChatResponse {
     pub content: String,
     pub reasoning: String,
+    /// Empty unless the request offered tools ([`Output::ToolCall`]).
+    pub tool_calls: Vec<ToolCallReply>,
     pub finish: FinishReason,
     pub stats: Stats,
 }

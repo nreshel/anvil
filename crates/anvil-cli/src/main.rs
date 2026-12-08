@@ -2,8 +2,12 @@
 //!
 //! Milestone 1: `anvil chat` streams answers from the model in the chosen
 //! profile, and `anvil profiles` lists the profiles in anvil.toml.
+//! Milestone 2: `anvil act` turns a request into a typed tool call, and
+//! `anvil probe` measures how reliably that works on hard prompts.
 
+mod act;
 mod chat;
+mod probe;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -13,7 +17,7 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
 use anvil_config::{Config, ConfigError, REASONING_EFFORTS};
-use anvil_llm::LlmError;
+use anvil_llm::{LlmError, StructuredError};
 
 /// clap turns this struct into the command-line parser: field names become
 /// flags, and the `///` doc comments become the `--help` text.
@@ -40,6 +44,10 @@ struct Cli {
 enum Command {
     /// Chat with the model. Without a prompt, starts an interactive chat.
     Chat(ChatArgs),
+    /// Ask the model for the single next tool call (shown, not run)
+    Act(act::ActArgs),
+    /// Measure structured output on hard prompts
+    Probe(probe::ProbeArgs),
     /// List the model profiles in anvil.toml
     Profiles,
 }
@@ -102,6 +110,14 @@ async fn run(cli: Cli) -> Result<()> {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
             chat::run(name, profile, args).await
         }
+        Command::Act(args) => {
+            let (_, profile) = config.profile(cli.profile.as_deref())?;
+            act::run(profile, args).await
+        }
+        Command::Probe(args) => {
+            let (name, profile) = config.profile(cli.profile.as_deref())?;
+            probe::run(name, profile, args).await
+        }
     }
 }
 
@@ -148,16 +164,20 @@ pub fn report(err: &anyhow::Error) {
 fn hint(err: &anyhow::Error) -> Option<&'static str> {
     for cause in err.chain() {
         if let Some(llm) = cause.downcast_ref::<LlmError>() {
-            return match llm {
-                LlmError::Connect { .. } => Some(
-                    "is the server running? llama-server: .\\scripts\\start-llama-server.ps1; \
-                     Ollama: start the Ollama app. Or pick another profile with --profile.",
+            return llm_hint(llm);
+        }
+        if let Some(structured) = cause.downcast_ref::<StructuredError>() {
+            return match structured {
+                // `#[error(transparent)]` hides the inner error from `chain()`,
+                // so we look inside ourselves.
+                StructuredError::Llm(llm) => llm_hint(llm),
+                StructuredError::Unfinished(_) => Some(
+                    "the model ran out of tokens before answering; try again, a higher \
+                     --max-tokens, or the other --strategy",
                 ),
-                LlmError::Http { status: 404, .. } => {
-                    Some("check base_url (it should end in /v1) and model in anvil.toml")
-                }
-                LlmError::Stream(_) | LlmError::EndedEarly => Some(
-                    "the server stopped in the middle of the reply; check its window for errors",
+                StructuredError::NoAnswer { .. } => Some(
+                    "the model answered in another form than asked; try again, or the other \
+                     --strategy",
                 ),
                 _ => None,
             };
@@ -169,4 +189,24 @@ fn hint(err: &anyhow::Error) -> Option<&'static str> {
         }
     }
     None
+}
+
+fn llm_hint(error: &LlmError) -> Option<&'static str> {
+    match error {
+        LlmError::Connect { .. } => Some(
+            "is the server running? llama-server: .\\scripts\\start-llama-server.ps1; \
+             Ollama: start the Ollama app. Or pick another profile with --profile.",
+        ),
+        LlmError::Http { status: 404, .. } => {
+            Some("check base_url (it should end in /v1) and model in anvil.toml")
+        }
+        LlmError::Http { status: 400, .. } => Some(
+            "the server refused the request; with --strategy schema or tools, the server \
+             may not support part of the schema",
+        ),
+        LlmError::Stream(_) | LlmError::EndedEarly => {
+            Some("the server stopped in the middle of the reply; check its window for errors")
+        }
+        _ => None,
+    }
 }

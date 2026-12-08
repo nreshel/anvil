@@ -17,32 +17,13 @@ use anvil_llm::{
 use crate::{ChatArgs, report};
 
 pub async fn run(name: &str, profile: &Profile, args: ChatArgs) -> Result<()> {
-    // Command-line overrides follow the same rules as the config file.
-    let problems = sampling_problems(
+    let client = client_for(profile)?;
+    let sampling = sampling_for(
+        profile,
         args.temperature,
         args.top_p,
         args.reasoning_effort.as_deref(),
-    );
-    if !problems.is_empty() {
-        bail!("invalid option: {}", problems.join("; "));
-    }
-
-    let dialect = match profile.backend {
-        BackendKind::LlamaServer => Dialect::LlamaServer,
-        BackendKind::Ollama => Dialect::Ollama,
-    };
-    let client = OpenAiClient::new(&profile.base_url, &profile.model, dialect)?;
-
-    // Your "editable settings" idea: a flag wins over the profile for this run.
-    // `Option::or` keeps the first `Some`.
-    let sampling = Sampling {
-        temperature: args.temperature.or(profile.temperature),
-        top_p: args.top_p.or(profile.top_p),
-        reasoning_effort: args
-            .reasoning_effort
-            .clone()
-            .or_else(|| profile.reasoning_effort.clone()),
-    };
+    )?;
 
     let mut messages = Vec::new();
     if let Some(system) = &args.system {
@@ -52,6 +33,7 @@ pub async fn run(name: &str, profile: &Profile, args: ChatArgs) -> Result<()> {
         messages,
         max_tokens: Some(args.max_tokens),
         sampling,
+        ..ChatRequest::default()
     };
     let style = Style::detect();
     tracing::debug!(profile = name, backend = %profile.backend, model = %profile.model, "chat");
@@ -64,6 +46,42 @@ pub async fn run(name: &str, profile: &Profile, args: ChatArgs) -> Result<()> {
         turn(&client, &request, &args, style).await?;
         Ok(())
     }
+}
+
+/// A client for the profile's server and model.
+pub fn client_for(profile: &Profile) -> Result<OpenAiClient> {
+    let dialect = match profile.backend {
+        BackendKind::LlamaServer => Dialect::LlamaServer,
+        BackendKind::Ollama => Dialect::Ollama,
+    };
+    Ok(OpenAiClient::new(
+        &profile.base_url,
+        &profile.model,
+        dialect,
+    )?)
+}
+
+/// The profile's sampling settings, with command-line overrides applied.
+pub fn sampling_for(
+    profile: &Profile,
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    reasoning_effort: Option<&str>,
+) -> Result<Sampling> {
+    // Command-line overrides follow the same rules as the config file.
+    let problems = sampling_problems(temperature, top_p, reasoning_effort);
+    if !problems.is_empty() {
+        bail!("invalid option: {}", problems.join("; "));
+    }
+    // Your "editable settings" idea: a flag wins over the profile for this run.
+    // `Option::or` keeps the first `Some`.
+    Ok(Sampling {
+        temperature: temperature.or(profile.temperature),
+        top_p: top_p.or(profile.top_p),
+        reasoning_effort: reasoning_effort
+            .map(str::to_string)
+            .or_else(|| profile.reasoning_effort.clone()),
+    })
 }
 
 /// Sends one request, prints the answer as it streams in, and stops cleanly on Ctrl+C.
@@ -231,9 +249,10 @@ impl Printer {
 
 /// One dim line of numbers after each answer, e.g.
 /// `[done · 162 tokens · 93.8 tok/s · prompt 104 (99 cached) · first token 0.21 s · 2.0 s]`
-fn print_stats(reply: &ChatResponse, max_tokens: u32, style: Style) {
+pub fn print_stats(reply: &ChatResponse, max_tokens: u32, style: Style) {
     let mut parts = vec![match &reply.finish {
         FinishReason::Stop => "done".to_string(),
+        FinishReason::ToolCalls => "called a tool".to_string(),
         FinishReason::Length => format!("stopped at --max-tokens {max_tokens}"),
         FinishReason::Cancelled => "stopped (Ctrl+C)".to_string(),
         FinishReason::Other(reason) => format!("finished: {reason}"),
@@ -260,26 +279,26 @@ fn print_stats(reply: &ChatResponse, max_tokens: u32, style: Style) {
 /// Terminal colors (ANSI escape codes), only when stderr is a terminal and
 /// the NO_COLOR convention isn't set. Piped output stays plain text.
 #[derive(Clone, Copy)]
-struct Style {
+pub struct Style {
     color: bool,
 }
 
 impl Style {
-    fn detect() -> Self {
+    pub fn detect() -> Self {
         Self {
             color: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
         }
     }
 
-    fn dim(self) -> &'static str {
+    pub fn dim(self) -> &'static str {
         if self.color { "\x1b[2m" } else { "" }
     }
 
-    fn bold(self) -> &'static str {
+    pub fn bold(self) -> &'static str {
         if self.color { "\x1b[1m" } else { "" }
     }
 
-    fn reset(self) -> &'static str {
+    pub fn reset(self) -> &'static str {
         if self.color { "\x1b[0m" } else { "" }
     }
 }

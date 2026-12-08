@@ -77,6 +77,18 @@ impl fmt::Display for BackendKind {
     }
 }
 
+/// How a profile's model is made to give structured replies (Milestone 2).
+/// In the file: `"schema"` or `"tools"`. `anvil probe` measures which is better.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StructuredOutput {
+    /// A JSON-schema grammar over the whole reply, with the schema in the prompt.
+    #[default]
+    Schema,
+    /// The server's native tool calling.
+    Tools,
+}
+
 /// `[profiles.<name>]`: one model on one backend, with its settings.
 ///
 /// `Option<T>` fields may be left out of the file; serde then fills in `None`.
@@ -97,6 +109,9 @@ pub struct Profile {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub reasoning_effort: Option<String>,
+    /// Left out: `Schema`. `#[serde(default)]` fills in `StructuredOutput::default()`.
+    #[serde(default)]
+    pub structured_output: StructuredOutput,
 }
 
 /// Everything that can go wrong while finding, reading or checking the file.
@@ -373,6 +388,32 @@ model = "m:20b"
         let (_, other) = config.profile(Some("other")).unwrap();
         assert_eq!(other.backend, BackendKind::Ollama);
         assert_eq!(other.temperature, None);
+        // Left out, so the default.
+        assert_eq!(other.structured_output, StructuredOutput::Schema);
+    }
+
+    #[test]
+    fn structured_output_is_checked_by_name() {
+        let tools = VALID.replace(
+            "[profiles.other]",
+            "[profiles.other]\nstructured_output = \"tools\"",
+        );
+        let config = parse(&tools).unwrap();
+        let (_, other) = config.profile(Some("other")).unwrap();
+        assert_eq!(other.structured_output, StructuredOutput::Tools);
+
+        let typo = VALID.replace(
+            "[profiles.other]",
+            "[profiles.other]\nstructured_output = \"schemas\"",
+        );
+        let source = std::error::Error::source(&parse(&typo).unwrap_err())
+            .unwrap()
+            .to_string();
+        // serde lists the allowed values for us.
+        assert!(
+            source.contains("schema") && source.contains("tools"),
+            "{source}"
+        );
     }
 
     #[test]

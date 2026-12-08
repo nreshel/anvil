@@ -16,8 +16,11 @@ edition = "2024"
 [workspace.dependencies]
 # Reads/writes Rust structs as TOML and JSON (derive macros).
 serde = { version = "1.0.229", features = ["derive"] }
-# JSON: request bodies and streamed reply chunks.
-serde_json = "1.0.157"
+# JSON: request bodies and streamed reply chunks. `preserve_order` keeps object keys
+# in the order they were added instead of sorting them. That matters for schemas:
+# the grammar makes the model write fields in schema order, and the model should
+# write "tool" first, then the arguments (decide, then fill in).
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # Parses anvil.toml.
 toml = "1.2.3"
 # Precise error enums for the library crates.
@@ -36,10 +39,14 @@ clap = { version = "4.6.10", features = ["derive"] }
 # Structured logging (`--verbose`).
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+# JSON schemas generated from the same Rust types serde parses replies into, so the
+# schema we send and the parser we use can never disagree (design rule 1).
+schemars = "1.2.3"
 
 # Our own crates, so members can depend on each other by name.
 anvil-config = { path = "crates/anvil-config" }
 anvil-llm = { path = "crates/anvil-llm" }
+anvil-tools = { path = "crates/anvil-tools" }
 
 # Lints every crate opts into with `[lints] workspace = true`.
 [workspace.lints.clippy]

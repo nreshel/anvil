@@ -67,6 +67,12 @@ top_p = 1.0
 # How long gpt-oss thinks before answering: "low", "medium" or "high".
 reasoning_effort = "low"
 
+# How tool calls and other structured replies are forced into shape (Milestone 2):
+# "schema" (a JSON-schema grammar, with the schema shown in the prompt) or "tools"
+# (the server's native tool calling). Measure with `anvil probe`. 2026-12-08,
+# 120 runs each: schema 94% good and 0 unfinished; tools 76% good.
+structured_output = "schema"
+
 [profiles.gpt-oss-ollama]
 # The same model served by Ollama, the secondary backend. Stop llama-server and
 # make sure Ollama is running, then: anvil --profile gpt-oss-ollama chat "..."
@@ -76,3 +82,6 @@ model = "gpt-oss:20b"
 temperature = 1.0
 top_p = 1.0
 reasoning_effort = "low"
+# Measured 2026-12-08: with "tools", Ollama does not constrain the arguments
+# (a reply had an extra field, a plan had 14 of max 8 steps). "schema" holds.
+structured_output = "schema"

@@ -1,0 +1,15 @@
+[package]
+name = "anvil-tools"
+description = "The agent's tools: what the model may call (Milestone 2), and what each call does (Milestone 3)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+schemars.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
