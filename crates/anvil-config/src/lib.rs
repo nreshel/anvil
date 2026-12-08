@@ -1,0 +1,444 @@
+//! Loads and checks `anvil.toml`, Anvil's single configuration file.
+//!
+//! The file is parsed straight into the structs below by serde. Two layers of
+//! checking keep bad settings out:
+//! 1. **Types.** `port: u16` rejects `port = "eighty"`, and `#[serde(deny_unknown_fields)]`
+//!    turns a typo such as `temprature` into an error naming the line, instead of a
+//!    setting that is silently ignored.
+//! 2. **Rules** the types can't express (ranges, settings that depend on each other)
+//!    live in [`Config::problems`], which reports every problem at once.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The file name Anvil looks for.
+pub const FILE_NAME: &str = "anvil.toml";
+
+/// Allowed values for `reasoning_effort`.
+pub const REASONING_EFFORTS: [&str; 3] = ["low", "medium", "high"];
+
+/// KV-cache types llama-server accepts (from `llama-server --help`, build b13056).
+const CACHE_TYPES: [&str; 10] = [
+    "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
+];
+/// Cache types that work without flash attention.
+const FULL_PRECISION: [&str; 3] = ["f32", "f16", "bf16"];
+
+/// The whole `anvil.toml`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Name of the profile used when none is chosen on the command line.
+    pub profile: String,
+    pub server: ServerConfig,
+    pub context: ContextConfig,
+    /// All model profiles by name. A `BTreeMap` keeps them sorted, so listings are stable.
+    pub profiles: BTreeMap<String, Profile>,
+}
+
+/// `[server]`: how to launch llama-server. Shared by every llama-server profile.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    pub binary: PathBuf,
+    pub host: String,
+    pub port: u16,
+    pub flash_attn: bool,
+    pub parallel: u32,
+    /// `#[serde(default)]`: may be left out; then it's an empty string.
+    #[serde(default)]
+    pub extra_args: String,
+}
+
+/// `[context]`: how Anvil spends its token budget.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextConfig {
+    pub budget_tokens: u32,
+}
+
+/// Which kind of server a profile talks to. In the file: `"llama-server"` or `"ollama"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackendKind {
+    LlamaServer,
+    Ollama,
+}
+
+impl fmt::Display for BackendKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            BackendKind::LlamaServer => "llama-server",
+            BackendKind::Ollama => "ollama",
+        })
+    }
+}
+
+/// `[profiles.<name>]`: one model on one backend, with its settings.
+///
+/// `Option<T>` fields may be left out of the file; serde then fills in `None`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub backend: BackendKind,
+    pub base_url: String,
+    pub model: String,
+    // llama-server only: what the start script loads.
+    pub model_path: Option<PathBuf>,
+    pub chat_template_file: Option<PathBuf>,
+    pub gpu_layers: Option<u32>,
+    pub ctx_size: Option<u32>,
+    pub cache_type_k: Option<String>,
+    pub cache_type_v: Option<String>,
+    // Sampling.
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    pub reasoning_effort: Option<String>,
+}
+
+/// Everything that can go wrong while finding, reading or checking the file.
+///
+/// The `#[source]` errors are not repeated in the message: printing the whole
+/// chain (anyhow's `{:#}`) shows them once, after a colon.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("no {FILE_NAME} found in {} or any folder above it", .start.display())]
+    NotFound { start: PathBuf },
+
+    #[error("cannot read {}", .path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("{} is not valid", .path.display())]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    #[error("{} has {} problem(s):\n{}", .path.display(), .problems.len(), bullets(.problems))]
+    Invalid {
+        path: PathBuf,
+        problems: Vec<String>,
+    },
+
+    #[error("there is no profile named '{name}' (available: {})", .available.join(", "))]
+    UnknownProfile {
+        name: String,
+        available: Vec<String>,
+    },
+}
+
+/// Checks sampling settings. Shared by the config file and the command-line
+/// overrides (`anvil chat --temperature ...`), so both follow the same rules.
+pub fn sampling_problems(
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    reasoning_effort: Option<&str>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(t) = temperature
+        && !(0.0..=2.0).contains(&t)
+    {
+        problems.push(format!("temperature = {t} must be between 0.0 and 2.0"));
+    }
+    if let Some(t) = top_p {
+        // Written this way so NaN also counts as invalid.
+        let valid = t > 0.0 && t <= 1.0;
+        if !valid {
+            problems.push(format!("top_p = {t} must be above 0.0 and at most 1.0"));
+        }
+    }
+    if let Some(effort) = reasoning_effort
+        && !REASONING_EFFORTS.contains(&effort)
+    {
+        problems.push(format!(
+            "reasoning_effort = \"{effort}\" must be one of: {}",
+            REASONING_EFFORTS.join(", ")
+        ));
+    }
+    problems
+}
+
+fn bullets(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("  - {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Config {
+    /// Finds the config file: `explicit` if given, otherwise the nearest
+    /// `anvil.toml` in `start` or any folder above it (like git finds `.git`).
+    pub fn find(explicit: Option<&Path>, start: &Path) -> Result<PathBuf, ConfigError> {
+        if let Some(path) = explicit {
+            return Ok(path.to_path_buf());
+        }
+        // `ancestors()` yields start, its parent, the parent's parent, ... up to the root.
+        start
+            .ancestors()
+            .map(|dir| dir.join(FILE_NAME))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| ConfigError::NotFound {
+                start: start.to_path_buf(),
+            })
+    }
+
+    /// Reads, parses and checks the file at `path`.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Self::from_toml(&text, path)
+    }
+
+    /// Parses and checks TOML text. `path` is only used in error messages.
+    pub fn from_toml(text: &str, path: &Path) -> Result<Self, ConfigError> {
+        let config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let problems = config.problems();
+        if problems.is_empty() {
+            Ok(config)
+        } else {
+            Err(ConfigError::Invalid {
+                path: path.to_path_buf(),
+                problems,
+            })
+        }
+    }
+
+    /// The profile called `name`, or the default profile when `name` is `None`.
+    /// Returns the name too, because the caller usually wants to show it.
+    pub fn profile(&self, name: Option<&str>) -> Result<(&str, &Profile), ConfigError> {
+        let name = name.unwrap_or(&self.profile);
+        self.profiles
+            .get_key_value(name)
+            .map(|(key, profile)| (key.as_str(), profile))
+            .ok_or_else(|| ConfigError::UnknownProfile {
+                name: name.to_string(),
+                available: self.profiles.keys().cloned().collect(),
+            })
+    }
+
+    /// Every rule the types can't express. Collects all problems instead of
+    /// stopping at the first, so you can fix them in one go.
+    pub fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+
+        if !self.profiles.contains_key(&self.profile) {
+            problems.push(format!(
+                "profile = \"{}\" but there is no [profiles.{}] section",
+                self.profile, self.profile
+            ));
+        }
+        if self.context.budget_tokens == 0 {
+            problems.push("[context] budget_tokens must be more than 0".to_string());
+        }
+
+        for (name, p) in &self.profiles {
+            let at = format!("[profiles.{name}]");
+
+            if !(p.base_url.starts_with("http://") || p.base_url.starts_with("https://")) {
+                problems.push(format!("{at} base_url must start with http:// or https://"));
+            }
+            for problem in sampling_problems(p.temperature, p.top_p, p.reasoning_effort.as_deref())
+            {
+                problems.push(format!("{at} {problem}"));
+            }
+            if let Some(ctx) = p.ctx_size {
+                if ctx == 0 {
+                    problems.push(format!("{at} ctx_size must be more than 0"));
+                } else if self.context.budget_tokens > ctx {
+                    problems.push(format!(
+                        "[context] budget_tokens ({}) is larger than {at} ctx_size ({ctx})",
+                        self.context.budget_tokens
+                    ));
+                }
+            }
+
+            match p.backend {
+                BackendKind::LlamaServer => {
+                    let expected = format!("{}:{}", self.server.host, self.server.port);
+                    if !p.base_url.contains(&expected) {
+                        problems.push(format!(
+                            "{at} base_url {} does not point at [server] {expected}",
+                            p.base_url
+                        ));
+                    }
+                    for (key, value) in [
+                        ("cache_type_k", &p.cache_type_k),
+                        ("cache_type_v", &p.cache_type_v),
+                    ] {
+                        if let Some(v) = value
+                            && !CACHE_TYPES.contains(&v.as_str())
+                        {
+                            problems.push(format!(
+                                "{at} {key} = \"{v}\" must be one of: {}",
+                                CACHE_TYPES.join(", ")
+                            ));
+                        }
+                    }
+                    if let Some(v) = &p.cache_type_v
+                        && !FULL_PRECISION.contains(&v.as_str())
+                        && !self.server.flash_attn
+                    {
+                        problems.push(format!(
+                            "{at} cache_type_v = \"{v}\" needs [server] flash_attn = true"
+                        ));
+                    }
+                }
+                BackendKind::Ollama => {
+                    let llama_only = [
+                        ("model_path", p.model_path.is_some()),
+                        ("chat_template_file", p.chat_template_file.is_some()),
+                        ("gpu_layers", p.gpu_layers.is_some()),
+                        ("cache_type_k", p.cache_type_k.is_some()),
+                        ("cache_type_v", p.cache_type_v.is_some()),
+                    ];
+                    for (key, is_set) in llama_only {
+                        if is_set {
+                            problems.push(format!(
+                                "{at} {key} only applies to llama-server; for Ollama, set it in Ollama"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        problems
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small, valid config that tests modify with `.replace()`.
+    const VALID: &str = r#"
+profile = "local"
+
+[server]
+binary = 'C:\llm\llama-server.exe'
+host = "127.0.0.1"
+port = 8080
+flash_attn = true
+parallel = 1
+
+[context]
+budget_tokens = 16384
+
+[profiles.local]
+backend = "llama-server"
+base_url = "http://127.0.0.1:8080/v1"
+model = "m"
+ctx_size = 32768
+cache_type_v = "q8_0"
+temperature = 1.0
+
+[profiles.other]
+backend = "ollama"
+base_url = "http://127.0.0.1:11434/v1"
+model = "m:20b"
+"#;
+
+    fn parse(text: &str) -> Result<Config, ConfigError> {
+        Config::from_toml(text, Path::new("test.toml"))
+    }
+
+    /// The anvil.toml in this repository must always load. If someone breaks it,
+    /// this test fails before the app does.
+    #[test]
+    fn the_real_anvil_toml_is_valid() {
+        let config = parse(include_str!("../../../anvil.toml")).unwrap();
+        let (name, profile) = config.profile(None).unwrap();
+        assert_eq!(name, "gpt-oss-20b");
+        assert_eq!(profile.backend, BackendKind::LlamaServer);
+    }
+
+    #[test]
+    fn valid_config_loads() {
+        let config = parse(VALID).unwrap();
+        assert_eq!(config.server.port, 8080);
+        assert_eq!(config.server.extra_args, ""); // left out, so the default
+        let (_, other) = config.profile(Some("other")).unwrap();
+        assert_eq!(other.backend, BackendKind::Ollama);
+        assert_eq!(other.temperature, None);
+    }
+
+    #[test]
+    fn a_typo_is_an_error_not_silently_ignored() {
+        let err = parse(&VALID.replace("temperature", "temprature")).unwrap_err();
+        assert!(matches!(err, ConfigError::Parse { .. }));
+        // The toml error names the bad key; anyhow would print it after our message.
+        let source = std::error::Error::source(&err).unwrap().to_string();
+        assert!(source.contains("temprature"), "{source}");
+    }
+
+    #[test]
+    fn unknown_profile_lists_the_available_ones() {
+        let config = parse(VALID).unwrap();
+        let err = config.profile(Some("nope")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "there is no profile named 'nope' (available: local, other)"
+        );
+    }
+
+    #[test]
+    fn all_problems_are_reported_together() {
+        let text = VALID
+            .replace("temperature = 1.0", "temperature = 5.0")
+            .replace("budget_tokens = 16384", "budget_tokens = 65536")
+            .replace("flash_attn = true", "flash_attn = false")
+            .replace("model = \"m:20b\"", "model = \"m:20b\"\ngpu_layers = 99");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&text) else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 4, "{problems:#?}");
+        assert!(problems.iter().any(|p| p.contains("temperature = 5")));
+        assert!(problems.iter().any(|p| p.contains("budget_tokens (65536)")));
+        assert!(problems.iter().any(|p| p.contains("flash_attn = true")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("gpu_layers only applies"))
+        );
+    }
+
+    #[test]
+    fn missing_default_profile_is_a_problem() {
+        let err = parse(&VALID.replace("profile = \"local\"", "profile = \"gone\"")).unwrap_err();
+        assert!(
+            err.to_string().contains("no [profiles.gone] section"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn find_walks_up_to_the_nearest_config() {
+        let root = std::env::temp_dir().join(format!("anvil-config-test-{}", std::process::id()));
+        let deep = root.join("a").join("b");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(root.join(FILE_NAME), VALID).unwrap();
+
+        let found = Config::find(None, &deep);
+        std::fs::remove_dir_all(&root).unwrap(); // clean up before asserting
+        assert_eq!(found.unwrap(), root.join(FILE_NAME));
+    }
+
+    #[test]
+    fn an_explicit_path_wins() {
+        let path = Path::new("somewhere/else.toml");
+        assert_eq!(Config::find(Some(path), Path::new(".")).unwrap(), path);
+    }
+}

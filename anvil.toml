@@ -1,0 +1,78 @@
+# Anvil configuration: the one place for paths, model names and limits.
+# Code never hard-codes these. Later milestones add sections ([agent], [sandbox], ...).
+#
+# TOML tip: Windows paths use single quotes ('C:\x'). Single-quoted strings are
+# "literal", so backslashes are not escape characters. In "double quotes" you
+# would have to write C:\\x.
+
+# Which [profiles.<name>] to use. Override for one run with `anvil --profile <name>`.
+profile = "gpt-oss-20b"
+
+[server]
+# How scripts/start-llama-server.ps1 (and later `anvil server start`) launches
+# llama-server. Shared by every profile with backend = "llama-server"; the model
+# file, context size and cache settings come from the profile.
+binary = 'C:\llm\llama.cpp\llama-server.exe'
+host = "127.0.0.1"
+port = 8080
+# Flash attention: faster and uses less VRAM for the KV cache. Required for an
+# 8-bit V cache.
+flash_attn = true
+# One request at a time, so the single slot gets the whole context and the
+# prompt (KV) cache is always reused by the next turn.
+parallel = 1
+# Extra flags passed through unchanged (space separated).
+extra_args = "--metrics"
+
+[context]
+# Token budget for one prompt: system + repo map + pinned files + history (design rule 4).
+# Separate from a profile's ctx_size, which is how much the *server* can hold.
+budget_tokens = 16384
+
+# ---------------------------------------------------------------------------
+# Model profiles: one per model + backend combination. Every setting is yours
+# to edit; `anvil chat` also takes --temperature, --top-p and --reasoning-effort
+# to override them for one run. `anvil profiles` lists them.
+
+[profiles.gpt-oss-20b]
+backend = "llama-server"             # "llama-server" or "ollama"
+base_url = "http://127.0.0.1:8080/v1"
+# Name sent in the "model" field. llama-server ignores it (it serves one model);
+# Ollama uses it to pick the model.
+model = "gpt-oss-20b"
+
+# llama-server only: what start-llama-server.ps1 loads.
+# gpt-oss-20b, MXFP4 (4-bit) weights, 12.8 GB. A hard link to the file Ollama
+# already downloaded, so it costs no extra disk space.
+model_path = 'C:\llm\models\gpt-oss-20b-MXFP4.gguf'
+# Ollama's copy has no chat template inside, so we pass the official one
+# (llama.cpp repo, models/templates/openai-gpt-oss-120b.jinja at tag b13056).
+chat_template_file = 'C:\llm\templates\openai-gpt-oss.jinja'
+# Layers on the GPU. 99 = all of them. Pinned rather than "auto": llama.cpp's
+# automatic fitting wants 1 GB spare, which 128K doesn't leave (untested).
+gpu_layers = 99
+# Context size in tokens: how much the server can hold. 131072 (128K) is
+# gpt-oss-20b's trained maximum. Measured 2026-12-08: fits in 16 GB only with the
+# 8-bit cache below (15.5 to 15.9 GB used, ~0.4 GB spare).
+ctx_size = 131072
+# KV-cache precision. "q8_0" (8-bit) halves the cache's memory with very little
+# quality loss; "f16" is full precision (llama.cpp's default).
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"
+
+# Sampling: OpenAI's recommended settings for gpt-oss. Do not use temperature 0
+# with it: in testing, greedy decoding made it repeat one sentence until max_tokens.
+temperature = 1.0
+top_p = 1.0
+# How long gpt-oss thinks before answering: "low", "medium" or "high".
+reasoning_effort = "low"
+
+[profiles.gpt-oss-ollama]
+# The same model served by Ollama, the secondary backend. Stop llama-server and
+# make sure Ollama is running, then: anvil --profile gpt-oss-ollama chat "..."
+backend = "ollama"
+base_url = "http://127.0.0.1:11434/v1"
+model = "gpt-oss:20b"
+temperature = 1.0
+top_p = 1.0
+reasoning_effort = "low"

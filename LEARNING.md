@@ -1,0 +1,395 @@
+# Anvil learning log
+
+One entry per milestone: concepts covered, decisions made and why, measured numbers, open issues.
+
+---
+
+## Milestone 0: setup (2026-12-08)
+
+### What we built and why
+
+Before writing any Rust we need three things working:
+
+1. **A Rust toolchain that can produce `.exe` files.** `rustup` installs and updates
+   `rustc` (the compiler) and `cargo` (the build tool and package manager). On Windows the
+   default target is `x86_64-pc-windows-msvc`, which compiles our code to object files and then
+   calls **Microsoft's linker** (`link.exe`) to join them into an `.exe`. That linker comes from
+   *Visual Studio Build Tools* (C++ workload), which is why we installed it first.
+2. **An inference server.** `llama-server` (from llama.cpp) loads a model onto the GPU and
+   exposes an HTTP API that looks like OpenAI's. Anvil talks to it over HTTP instead of
+   loading the model itself. Reasons: a crash in the model can't crash Anvil, we can swap
+   engines (Ollama speaks the same API), and the GUI and CLI can share one server.
+3. **A model that fits in 16 GB of VRAM** with room left for context.
+
+The deliverable is two scripts you can run: `scripts/start-llama-server.ps1` and
+`scripts/smoke-test.ps1`, both driven by `anvil.toml`.
+
+### Concepts
+
+- **rustup / rustc / cargo.** `rustup` manages toolchains (stable, nightly, components like
+  `clippy` and `rustfmt`). `cargo new`, `cargo build`, `cargo run`, `cargo test` are what you
+  use every day.
+- **GGUF and quantization.** GGUF is llama.cpp's model file format. *Quantization* stores
+  weights in fewer bits: gpt-oss-20b ships in MXFP4 (about 4 bits per weight), so ~21B weights
+  take 12.8 GB instead of ~42 GB at 16 bits.
+- **Mixture of Experts (MoE).** gpt-oss-20b has 21B parameters but only ~3.6B are *active* for
+  each token (a router picks a few "expert" sub-networks). Fewer weights read per token means
+  more tokens per second.
+- **VRAM budget = weights + KV cache.** The KV cache stores the attention keys/values of every
+  token already in the context, so the model doesn't recompute them. It grows with context
+  length: 32K tokens of context cost a few hundred MB on top of the weights for this model.
+- **Chat templates.** A model is trained on one exact text layout for conversations. gpt-oss
+  uses the **Harmony** format (`<|start|>assistant<|channel|>analysis<|message|>...`), with
+  separate channels for thinking and for the final answer. The template (Jinja code) turns a
+  list of messages into that text. **Lesson learned the hard way:** Ollama's copy of the model
+  has no template inside, so llama-server silently fell back to a generic ChatML template and
+  the model's private reasoning leaked into the answer. Always check `/props` → `chat_template`.
+- **Reasoning models.** gpt-oss thinks before answering. With the right template, llama-server
+  returns the thinking in `reasoning_content` and the answer in `content`.
+  `reasoning_effort` (`low`/`medium`/`high`) sets how long it thinks.
+- **Prompt (KV) caching.** If a new request starts with the same tokens as the previous one,
+  llama-server reuses the KV cache for that prefix and only processes the new part. The smoke
+  test shows it: *99 prompt tokens reused, 5 processed again*. That's why design rule 8 says
+  the start of every prompt (system prompt + repo map) must stay byte-identical.
+- **Sampling and temperature.** The model outputs a probability for every possible next token;
+  *sampling* picks one. Temperature 0 = always the most likely token ("greedy"). With gpt-oss,
+  greedy decoding got stuck repeating one sentence until it hit `max_tokens`. OpenAI recommends
+  temperature 1.0, top_p 1.0 for it.
+- **Constrained decoding.** With `response_format: json_schema`, llama-server converts the
+  schema into a grammar and, at every step, forbids tokens that would break it. So the output
+  *shape* is guaranteed. It does **not** guarantee a *good* answer: without tool descriptions
+  the model picked `list_dir` and `run_command` to read a file; with one line of description it
+  picked `read_file` every time.
+- **CUDA and Blackwell.** The RTX 5060 Ti is "compute capability 12.0" (Blackwell, `sm_120`).
+  Its kernels need CUDA 12.8 or newer. We use llama.cpp's official CUDA 13.5 build; the
+  separate `cudart` zip contains the CUDA runtime DLLs so no CUDA Toolkit install is needed.
+- **Checksums.** We compared each download's SHA-256 with the digest GitHub publishes for the
+  release asset, so we know the files weren't corrupted or swapped.
+- **Hard links.** `C:\llm\models\gpt-oss-20b-MXFP4.gguf` is a second *name* for the same bytes
+  as Ollama's blob file. No copy, no extra disk space, and it keeps working if Ollama deletes
+  its own name for the file. (Disk space is only freed when *both* names are deleted.)
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 1 | **GUI: egui (eframe) instead of Tauri 2 + Svelte.** Your choice, 2026-12-08. | Pure Rust, easiest for a Rust beginner, built-in accessibility (AccessKit). Reading agent events once per frame batches token updates for free. Consequences: no Node.js; `app/` becomes `crates/anvil-gui`; CodeMirror / bits-ui / Lucide are replaced by Rust crates (syntax highlighting, markdown, icons) that we'll pick and justify in Milestone 9; the diff view we draw ourselves on top of `similar`. |
+| 2 | **Main model: gpt-oss-20b (MXFP4).** Your choice. | Fits fully in 16 GB with a 32K context, fast (~80 tok/s here), strong tool-calling record at this size. Reuses the copy Ollama already had, so no download. Alternative for later (Milestone 10 planner experiments): Qwen4-35B-A3B Q4_K_M, 30.7 GB, needs about half its weights in system RAM. |
+| 3 | **llama.cpp: official prebuilt release b13056, CUDA 13.5.** Default; you didn't pick. | Minutes instead of an hour, no CUDA Toolkit. Switch to a source build if we ever need a patch or a missing kernel. |
+| 4 | **Languages to support first: Rust, TypeScript/JavaScript, Python.** Default; you didn't say. | The original plan's starting set. Tell me if your projects use something else. |
+| 5 | **Tools and models live in `C:\llm`, outside the repo.** | Big binaries don't belong in git; other tools can share them. Paths are set in `anvil.toml`. |
+| 6 | **Server: `--parallel 1`, flash attention on** (context first 32K; see 9). | One slot gets the whole context and the KV cache is always reused by the next turn. Anvil's own prompt budget stays 16K (`[context].budget_tokens`); the rest is headroom. |
+| 7 | **Sampling in `anvil.toml`: temperature 1.0, top_p 1.0, reasoning_effort low.** | Temperature 0 made gpt-oss loop (see Concepts). |
+| 8 | **Cargo build output in `C:\llm\target\anvil`** (`.cargo/config.toml`). | Works around Windows' 260-character path limit; see the exercise 2 notes below. |
+| 9 | **Server context 128K (131,072) with an 8-bit KV cache.** Your choice, 2026-12-08. | The model's full trained context, measured to fit (15.5 to 15.9 GB of 16.3) and to stay fast (125K-token prompt in 52 s, hidden word found). Cost: only ~0.4 GB of GPU memory spare, so other GPU-heavy apps can push it into slow mode. New `[server]` keys `cache_type_k` / `cache_type_v`; the start script refuses an 8-bit V cache without flash attention. Anvil's prompt budget stays 16K. |
+
+### Baseline numbers (for Milestone 10 comparisons)
+
+Measured 2026-12-08, RTX 5060 Ti 16 GB, llama.cpp b13056, gpt-oss-20b MXFP4, 32K context:
+
+- Generation: **74 to 85 tokens/s** (short replies).
+- VRAM: **14.6 GB of 16.3 GB** in use with the server loaded (about 1.4 GB of that is Windows
+  and other apps).
+- Prompt cache: 99 of 104 prompt tokens reused on a repeated request.
+- Constrained (JSON-schema) requests that produced an answer: 3/6 and 4/5 in two runs.
+  Every answer that came back was valid.
+
+### Open issues for Milestone 2
+
+- **gpt-oss + `json_schema` sometimes never answers.** In 3 of 6 runs the model stayed in
+  its thinking phase ("Let's output the tool call...") until `max_tokens`, with an empty
+  `content`. Only about 100 of the 600 tokens were visible as reasoning. Likely cause: the
+  grammar and the Harmony channel switch (thinking → final answer) interfere. Options to
+  test in Milestone 2:
+  1. llama-server's native `tools` parameter, whose grammar is built for the Harmony format.
+  2. Two steps: think freely without a grammar, then ask for the JSON.
+  3. Use the raw `/completion` endpoint, write the Harmony prompt ourselves (including the
+     `final` channel header), and apply the grammar only to the answer. Full control, and it
+     fits the "Anvil owns the prompt" idea behind design rule 8.
+
+### Exercises (Milestone 0)
+
+You asked me to run both, so they're worked examples rather than your own attempts.
+
+#### 1. What does context cost? (measured 2026-12-08)
+
+Same model and settings, only `ctx_size` changed. The 64K run used a temporary copy of
+`anvil.toml`, so the real file stayed at 32K. Speed is the average of 3 replies of
+~200 tokens each.
+
+| | GPU memory in use | llama-server's share | Generation speed |
+|---|---|---|---|
+| No server (Windows + apps) | 1,672 MiB | n/a | n/a |
+| `ctx_size = 32768` | 14,721 MiB | ~13.0 GB | 91.4 tok/s |
+| `ctx_size = 65536` | 15,399 MiB | ~13.7 GB | 90.5 tok/s |
+
+What it shows:
+
+- **32,768 extra tokens of context cost 678 MiB, about 21 KB per token.** That's cheap
+  because gpt-oss uses *sliding-window attention* in half its layers: those layers only
+  look at the last 128 tokens, so their KV cache doesn't grow with the context.
+- **Speed didn't change.** The cache is *reserved* up front, but generation only gets slower
+  as the context actually *fills up*, because each new token attends to every token already
+  in it. Short prompts in an empty 64K cache run as fast as in an empty 32K one.
+- **64K leaves only ~0.9 GB free.** 128K would need ~1.4 GB more and wouldn't fit next to
+  Windows' own 1.7 GB. We keep 32K: Anvil's prompt budget is 16K anyway.
+
+#### 1b. Can we use the full 128K? (your question; measured 2026-12-08)
+
+gpt-oss-20b was trained for up to **131,072 tokens** (`n_ctx_train`, from `/v1/models`),
+so 128K is its ceiling and 256K isn't possible with this model. Test: a short prompt, then
+"needle in a haystack" prompts: filler lines with one secret word hidden exactly in the
+middle. ~83K tokens (4,000 lines, word on line 2000) and ~125K tokens (6,000 lines, word on
+line 3000, 95% of the context). All at `ctx_size = 131072`.
+
+| | 16-bit KV cache (default) | 8-bit KV cache (`q8_0`) |
+|---|---|---|
+| GPU memory in use | 16,026 of 16,311 MiB, **overflowing** | 15,643 of 16,311 MiB, fits |
+| Short prompt speed | 43 tok/s (half speed) | 92.7 tok/s (full speed) |
+| 83K-token prompt | stopped by hand at 52% after 7 min 50 s; still slowing (621 → 91 tok/s), on track for 20+ min | **27.9 s** (2,971 tok/s) |
+| Generation with 83K in context | n/a | 48.8 tok/s |
+| Found the secret word (83K)? | n/a | yes, "TANGERINE, line 2000" |
+| 125K-token prompt (95% full) | not run | **52.5 s** (2,380 tok/s) |
+| Generation with 125K in context | not run | 39.5 tok/s |
+| Found the secret word (125K)? | n/a | yes, "TANGERINE, line 3000" |
+| GPU memory after the 125K prompt | n/a | 15,888 MiB, still fits |
+
+What it shows:
+
+- **When memory doesn't fit, nothing errors at startup.** Windows quietly moves the
+  overflow into system RAM, which the GPU reaches over the much slower PCIe link. Everything
+  runs at half speed and gets slower as the context fills: the 83K-token prompt would have
+  taken 20+ minutes instead of 28 seconds. (We stopped it by hand at 52%; it did not crash.)
+- **llama.cpp tried to warn us.** Its log said `failed to fit params to free device memory:
+  n_gpu_layers already set by user to 99, abort`. With `--n-gpu-layers auto` (the default) and
+  `--fit on`, it would have adjusted settings to fit instead. Our config pinned 99, which
+  turns that off.
+- **An 8-bit KV cache halves the memory per token** with very little quality loss, and makes
+  128K fit with 0.4 to 0.7 GB to spare. That margin is thin: a browser or game using the GPU
+  could push it over.
+- **A full context is slower.** Every new token attends to every token already in the context,
+  so generation went from 92.7 tok/s (empty) to 48.8 (83K loaded) to 39.5 (125K loaded).
+  Reading the prompt also takes 28 s (83K) to 52 s (125K) every time its start changes. That's why Anvil keeps a
+  strict budget (design rule 4) and a stable prompt prefix (rule 8).
+- **Finding one fact is the easy case.** A needle-in-a-haystack test is much easier than
+  understanding 80K tokens of real code; small models get noticeably worse at that long
+  before their context is full. We'll measure that with the eval harness (Milestone 8).
+
+#### Your idea: let the user edit context and other settings
+
+Agreed, and the test above shows it needs a safety net. Proposed design (details to settle
+in Milestone 1):
+
+- **Everything is editable**: context size, KV-cache precision, GPU layers, sampling.
+  `anvil.toml` is the source of truth; command-line flags override it for one run; the egui
+  settings panel (Milestone 9e) writes back to it.
+- **One profile per model**, since each model has its own trained maximum and recommended
+  sampling. Anvil reads the maximum from the server and refuses settings above it.
+- **A fit check before starting the server**: estimate GPU memory (weights + KV cache per
+  token × context) and warn with a concrete fix, e.g. "128K won't fit; use the 8-bit cache or
+  64K". The status bar's memory meter shows the live numbers.
+- **`gpu_layers = "auto"` by default**, so llama.cpp's own fit logic stays on. Pinning a number
+  is still allowed.
+- **Two separate numbers, both editable:** the server's `ctx_size` (how much *fits*) and
+  Anvil's `budget_tokens` (how much Anvil chooses to *send*; default 16K).
+
+#### 2. First Rust program: `toml-peek`
+
+Code: [exercises/toml-peek/src/main.rs](exercises/toml-peek/src/main.rs). It passes
+`cargo fmt --check`, `cargo clippy -- -D warnings` and 3 unit tests. Run it from
+`exercises\toml-peek` with `cargo run -- ..\..\anvil.toml`; a missing file prints
+`toml-peek: cannot read 'missing.toml': The system cannot find the file specified.`
+and exits with code 1.
+
+Rust ideas in it:
+
+- **`Option` and `Result`** instead of null and exceptions. `unwrap_or_else` gives a default
+  for `None` and can never panic. `unwrap()` panics (crashes) on `None`/`Err`, which is why
+  our rules ban it outside tests.
+- **`?` and `map_err`.** `?` returns the error to the caller right away. `map_err` first turns
+  the raw `io::Error` into a message that names the file.
+- **Why `main` returns `ExitCode`, not the hinted `Result<(), Box<dyn Error>>`.** When `main`
+  returns an `Err`, Rust prints its *debug* form:
+  `Error: Os { code: 2, kind: NotFound, message: "..." }`. That's accurate but not friendly.
+  So `run()` returns the `Result`, and `main` decides what to print and which exit code to use.
+- **`&str` vs `String`.** `String` owns its text; `&str` borrows a view of text someone else
+  owns. `section_headers` returns `Vec<&str>` that point into the file's text, so nothing is
+  copied. The compiler checks the text lives long enough: that's a *lifetime*.
+- **Iterators.** `lines().map(str::trim).filter(...).collect()` is lazy: nothing runs until
+  `collect()` gathers the results into a `Vec`.
+- **Unit tests** sit next to the code in `#[cfg(test)] mod tests` and run with `cargo test`.
+
+#### Windows path-length problem found while doing exercise 2
+
+This project's folder path is 178 characters. Cargo adds ~120 more inside `target\`, and
+Microsoft's linker fails above 260 characters (Windows' old `MAX_PATH` limit; error
+`LNK1104: cannot open file`). Windows long-path support is off on this machine
+(`LongPathsEnabled = 0`). `cargo new` failed for the same reason while creating a git repo,
+so the exercise was created with `--vcs none`.
+
+**Decision 8:** [.cargo/config.toml](.cargo/config.toml) sends build output to the short
+path `C:\llm\target\anvil`. It applies to every crate in this folder and changes nothing
+system-wide. Remove it once the project lives at a short path (e.g. `C:\dev\anvil`). The
+alternative is turning on Windows long paths, a machine-wide admin setting; that's your call.
+
+**For Milestone 1:** the root `Cargo.toml` workspace must list `exclude = ["exercises"]`,
+otherwise Cargo complains that `toml-peek` sits inside a workspace it isn't part of.
+
+---
+
+## Milestone 1: streaming chat from the command line (2026-12-08)
+
+### What we built and why
+
+A Cargo **workspace** with three crates, and an `anvil chat` command that streams the
+model's answer token by token, stops cleanly on Ctrl+C and explains its errors.
+
+| Crate | Kind | Job |
+|-------|------|-----|
+| [anvil-config](crates/anvil-config/src/lib.rs) | library | Find, read and check `anvil.toml`. |
+| [anvil-llm](crates/anvil-llm/src/lib.rs) | library | Talk to an OpenAI-compatible server: send a chat, stream the reply. |
+| [anvil-cli](crates/anvil-cli/src/main.rs) | binary (`anvil`) | Command-line flags, printing, Ctrl+C. |
+
+Why split it this way: the egui app (Milestone 9) will reuse `anvil-config` and `anvil-llm`
+unchanged, so they must know nothing about terminals. Libraries return typed errors and call
+your callback; only the binary prints anything.
+
+`anvil.toml` changed shape too: one **profile per model** (your settings idea, part 1). The
+two PowerShell scripts read the same profiles (`-Profile <name>`).
+
+### Concepts: Rust
+
+- **Workspace.** One `Cargo.lock`, one build folder, shared versions
+  (`[workspace.dependencies]`, then `serde.workspace = true` in each crate) and shared lint
+  rules (`[workspace.lints]`). `cargo test --workspace` tests every crate.
+- **async / await and tokio.** An `async fn` returns a *future*: a value that describes work
+  but does nothing until something *polls* it. tokio is the runtime that polls futures and
+  wakes them when the network has data. `#[tokio::main]` starts the runtime around `main`.
+- **`tokio::select!`** races several futures and runs the branch of whichever finishes first.
+  The others are *dropped*, and dropping a future cancels it. `biased;` checks the branches
+  in order instead of randomly; we use it so "cancel" always beats "next chunk".
+- **Cancellation.** A `CancellationToken` is a shared "please stop" flag that any task can
+  watch with `.cancelled().await`. When it fires, the client drops the HTTP response, which
+  closes the connection. Measured: llama-server stopped generating less than 0.7 s later, so
+  Ctrl+C really frees the GPU.
+- **`pin!`.** To poll the same future again and again in a loop (`&mut chat` inside
+  `select!`), it must not move in memory between polls. `tokio::pin!` fixes it in place.
+- **Closures as callbacks.** `chat()` takes `&mut (dyn FnMut(StreamEvent) + Send)`: "any
+  function, called many times, that may change what it captured, and can move between
+  threads". The CLI passes `|event| printer.print(event)`. The closure borrows `printer`
+  mutably, so it sits in its own `{ }` block: when the block ends, so does the borrow.
+- **Traits.** `Backend` says what any server client must offer. Its method returns
+  `impl Future<Output = ...> + Send`; the implementation just writes `async fn`. The `+ Send`
+  promise lets the GUI later run a chat on a background task.
+- **Lifetimes in structs.** `WireRequest<'a>` *borrows* the messages instead of copying them
+  into the JSON body. Error E0716 ("temporary value dropped while borrowed") came up in a test:
+  `client.chat(&request(), ...)` borrowed a value that died at the end of the line, while the
+  future still needed it. Fix: `let request = request();` first.
+- **Errors, two styles.** Libraries use `thiserror` enums (`LlmError`, `ConfigError`), so a
+  caller can `match` on the exact case. The binary uses `anyhow` with `.context(...)`, prints
+  the whole chain with `{:#}`, and *downcasts* (`downcast_ref::<LlmError>()`) to add hints.
+- **Don't pass a dependency's error layers on to your users.** reqwest wrapped "connection
+  refused" in three layers that each repeated the URL. `LlmError::Connect` now keeps only the
+  innermost cause (`innermost_cause` walks `source()` with `while let`), and `--verbose` still
+  logs the full chain. A test checks the message stays one line.
+- **serde.** `#[derive(Deserialize)]` turns TOML or JSON into structs. `deny_unknown_fields`
+  makes a typo in `anvil.toml` an error instead of a silently ignored key. `Option` fields
+  are optional keys. `skip_serializing_if = "Option::is_none"` leaves unset fields out of the
+  request.
+- **Parsing a byte stream.** The network splits data anywhere, even inside a multi-byte
+  character. `SseParser` keeps raw bytes and only decodes complete lines; `'\n'` never occurs
+  inside a UTF-8 character, so a complete line is always valid text. A test splits a stream
+  at every possible byte.
+- **stdout vs stderr, and flushing.** The answer goes to stdout and everything else to stderr,
+  so `anvil chat "..." > answer.md` saves just the answer. stdout normally waits for a full
+  line before showing anything; `flush()` after each token makes streaming visible.
+- **A thread for blocking input.** Reading the keyboard blocks. A plain `std::thread` reads
+  lines and hands them to the async side through a channel (`blocking_send`), so the prompt
+  can still react to Ctrl+C.
+- **Testing without a model.** The client tests start a fake HTTP server on a random local
+  port that replays scripted chunks: fast, repeatable, and they cover cancel, HTTP errors,
+  a server that stops early, and garbage replies.
+
+### Concepts: LLM servers
+
+- **One API, two dialects.** Both servers speak OpenAI's `/v1/chat/completions`, but differ
+  in details: llama-server takes `reasoning_effort` inside `chat_template_kwargs`, returns
+  thinking in `reasoning_content` and reports `timings` (cache hits, tokens/s). Ollama takes
+  `reasoning_effort` at the top level and returns thinking in `reasoning`. `Dialect` holds
+  those differences in one place.
+- **Streaming chunks.** Each chunk carries a `delta` (the new text), and the last ones carry
+  `finish_reason` (`stop` or `length`), `usage` and `timings`. A stream that closes before
+  `finish_reason` or `[DONE]` is an error (`EndedEarly`), not a short answer.
+- **The prompt cache across turns.** In interactive mode every turn resends the whole
+  conversation, yet only the new part is processed: 71 to 85 of 90 to 110 prompt tokens came
+  from the cache.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 10 | **Streaming API: a callback** (`on_event`). Your choice. | Simplest to read and test. The GUI will forward events from the callback into a channel. |
+| 11 | **Model profiles now.** Your choice. | Each model has its own context limit and sampling. Profiles hold the model settings; `[server]` holds the launch settings shared by all of them. |
+| 12 | **Three crates now** (config, llm, cli); the rest come with their milestones. | Smallest split that lets the GUI reuse the core. |
+| 13 | **reqwest without TLS.** | We only talk plain HTTP to localhost. Smaller build. Add `rustls` when cloud backends arrive. |
+| 14 | **`unwrap_used` / `expect_used` denied in `[workspace.lints]`.** | The "no unwrap outside tests" rule is checked by clippy, not by memory. `clippy.toml` allows them in tests. |
+| 15 | **Flags override the profile and pass the same checks** (`sampling_problems`). | One rule set: `--temperature 9` fails exactly like `temperature = 9` in the file. |
+| 16 | **Cancel by dropping the connection; keep the partial answer.** | Measured: the server stops within 0.7 s. In interactive mode a partial answer stays in the conversation; a question that got no answer is removed. |
+| 17 | **Connection errors keep only the innermost cause.** | One readable line plus a hint; full detail with `--verbose`. |
+
+### Measured (2026-12-08, gpt-oss-20b, 128K context, 8-bit KV cache)
+
+- Streaming through `anvil chat`: **90 to 94 tokens/s**, the same speed as the server alone.
+- First token: 0.07 to 0.27 s once warm; 1.45 s for the first request after the server starts.
+- Ollama profile: 8.4 s for the first request (loading the model), then 0.12 s; also ~94 tok/s.
+- Smoke test after the switch to profiles: all checks passed; JSON schema 3/5 answered, all valid.
+
+### Still open
+
+- **Rest of your settings idea:** the fit check before starting the server, `gpu_layers =
+  "auto"`, and reading the model's trained maximum from the server. Profiles and flag
+  overrides are done.
+- **`budget_tokens` isn't enforced yet.** An interactive chat grows until the server's
+  context is full. Context management is its own milestone.
+- **Ctrl+C in a real terminal** is covered by a unit test (cancel mid-stream) and the
+  disconnect measurement, but a key press can't be simulated here: please try it once.
+
+### Try it yourself
+
+Start the server (`.\scripts\start-llama-server.ps1`), then in a second terminal:
+
+```powershell
+cargo run -p anvil-cli -- chat "Write a long story about a blacksmith."
+```
+
+Press Ctrl+C halfway: the text stops, the stats line says `stopped (Ctrl+C)`, and the
+partial story stays on screen. Then run `cargo run -p anvil-cli -- chat` (no prompt) for an
+interactive chat: Ctrl+C during an answer stops only that answer, and Ctrl+C at the `>`
+prompt quits.
+
+### Exercises (Milestone 1)
+
+#### 1. A `/system` command
+
+In interactive mode, `/system You are a pirate.` should replace the system prompt and clear
+the conversation; `/system` alone should print the current one.
+
+- Where: `interactive()` in [chat.rs](crates/anvil-cli/src/chat.rs).
+- Hints: `strip_prefix("/system")` gives you the rest of the line. Today `keep` is 0 or 1
+  depending on whether a system prompt exists: what should it become? A match arm can carry
+  a guard: `text if text.starts_with("/system") => ...`.
+- Think about: what happens to the prompt cache when the system prompt changes? (Look at the
+  `cached` number in the stats line before and after.)
+- Done when: it works, and `cargo clippy --workspace --all-targets -- -D warnings` is clean.
+
+#### 2. How long does the model think?
+
+"first token" counts reasoning tokens too, so it doesn't show when the *answer* starts.
+
+- Add `time_to_answer: Option<Duration>` to `Stats` in
+  [lib.rs](crates/anvil-llm/src/lib.rs), set it in `ReplyBuilder::apply` in
+  [openai.rs](crates/anvil-llm/src/openai.rs) on the first `Content` text, and show
+  `answer after 1.23 s` in `print_stats`.
+- Extend the test `streams_text_and_reports_stats` so it checks the new field.
+- Then the experiment: ask one coding question 3 times each with `--reasoning-effort low`,
+  `medium` and `high`. Write the numbers here. Is the slower answer a better one?

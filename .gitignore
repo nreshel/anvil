@@ -1,0 +1,4 @@
+# Build output normally goes to C:\llm\target\anvil (see .cargo/config.toml).
+# These lines catch it if someone builds without that config.
+/target/
+/exercises/*/target/

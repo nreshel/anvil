@@ -1,0 +1,6 @@
+# Cargo settings for everything in this folder (LEARNING.md, decision 8).
+[build]
+# Build output goes outside the project: it grows to several GB, and Documents is
+# no place for that (backups, sync, search indexing). It started as a workaround
+# for Windows' 260-character path limit when the project lived at a long path.
+target-dir = 'C:\llm\target\anvil'

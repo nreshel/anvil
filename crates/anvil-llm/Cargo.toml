@@ -1,0 +1,22 @@
+[package]
+name = "anvil-llm"
+description = "Talks to LLM inference servers (llama-server, Ollama) over the OpenAI-compatible API"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+# "macros" gives us tokio::select!, to wait on the network and on cancellation at once.
+tokio = { workspace = true, features = ["macros"] }
+tokio-util.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# The tests run a tiny fake server on a local TCP port.
+tokio = { workspace = true, features = ["macros", "rt", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

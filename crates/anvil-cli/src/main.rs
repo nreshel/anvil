@@ -1,0 +1,172 @@
+//! `anvil`: the command-line front end.
+//!
+//! Milestone 1: `anvil chat` streams answers from the model in the chosen
+//! profile, and `anvil profiles` lists the profiles in anvil.toml.
+
+mod chat;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result};
+use clap::{Args, Parser, Subcommand};
+
+use anvil_config::{Config, ConfigError, REASONING_EFFORTS};
+use anvil_llm::LlmError;
+
+/// clap turns this struct into the command-line parser: field names become
+/// flags, and the `///` doc comments become the `--help` text.
+#[derive(Parser)]
+#[command(name = "anvil", version, about = "A coding agent for small local LLMs")]
+struct Cli {
+    /// Path to anvil.toml [default: the nearest one in this folder or above]
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Model profile from anvil.toml [default: its `profile` setting]
+    #[arg(long, short, global = true, value_name = "NAME")]
+    profile: Option<String>,
+
+    /// Print debug logs to stderr
+    #[arg(long, short, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Chat with the model. Without a prompt, starts an interactive chat.
+    Chat(ChatArgs),
+    /// List the model profiles in anvil.toml
+    Profiles,
+}
+
+#[derive(Args)]
+pub struct ChatArgs {
+    /// What to ask. Leave it out for an interactive chat.
+    prompt: Vec<String>,
+
+    /// System prompt
+    #[arg(long)]
+    system: Option<String>,
+
+    /// Most tokens to generate per answer (reasoning included)
+    #[arg(long, default_value_t = 4096)]
+    max_tokens: u32,
+
+    /// Override the profile's temperature for this run
+    #[arg(long)]
+    temperature: Option<f32>,
+
+    /// Override the profile's top_p for this run
+    #[arg(long)]
+    top_p: Option<f32>,
+
+    /// Override the profile's reasoning effort for this run
+    #[arg(long, value_parser = REASONING_EFFORTS)]
+    reasoning_effort: Option<String>,
+
+    /// Also show the model's reasoning (dimmed, on stderr)
+    #[arg(long)]
+    show_reasoning: bool,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_logging(cli.verbose);
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            report(&err);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let cwd = std::env::current_dir().context("cannot read the current folder")?;
+    let path = Config::find(cli.config.as_deref(), &cwd)?;
+    let config = Config::load(&path)?;
+    tracing::debug!(path = %path.display(), "loaded config");
+
+    match cli.command {
+        Command::Profiles => {
+            list_profiles(&config, &path);
+            Ok(())
+        }
+        Command::Chat(args) => {
+            let (name, profile) = config.profile(cli.profile.as_deref())?;
+            chat::run(name, profile, args).await
+        }
+    }
+}
+
+fn list_profiles(config: &Config, path: &Path) {
+    println!("Profiles in {} (* = default):", path.display());
+    for (name, p) in &config.profiles {
+        let marker = if *name == config.profile { "*" } else { " " };
+        let ctx = p.ctx_size.map_or("-".to_string(), |n| n.to_string());
+        println!(
+            "{marker} {name:<18} {:<13} {:<14} ctx {ctx:<7} {}",
+            p.backend.to_string(),
+            p.model,
+            p.base_url
+        );
+    }
+}
+
+/// `--verbose` shows debug logs; otherwise only warnings and errors.
+fn init_logging(verbose: bool) {
+    let level = if verbose {
+        tracing::Level::DEBUG
+    } else {
+        tracing::Level::WARN
+    };
+    // `try_init` returns an error instead of panicking if logging was set up already.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .try_init();
+}
+
+/// Prints an error with all its causes, plus advice when we recognise it.
+pub fn report(err: &anyhow::Error) {
+    // `{:#}` prints the whole chain of causes, separated by ": ".
+    eprintln!("error: {err:#}");
+    if let Some(hint) = hint(err) {
+        eprintln!("hint: {hint}");
+    }
+}
+
+/// Advice for errors we recognise. `anyhow::Error` hides the concrete type, so we
+/// walk the chain of causes and *downcast*: "is this one of our error types?"
+fn hint(err: &anyhow::Error) -> Option<&'static str> {
+    for cause in err.chain() {
+        if let Some(llm) = cause.downcast_ref::<LlmError>() {
+            return match llm {
+                LlmError::Connect { .. } => Some(
+                    "is the server running? llama-server: .\\scripts\\start-llama-server.ps1; \
+                     Ollama: start the Ollama app. Or pick another profile with --profile.",
+                ),
+                LlmError::Http { status: 404, .. } => {
+                    Some("check base_url (it should end in /v1) and model in anvil.toml")
+                }
+                LlmError::Stream(_) | LlmError::EndedEarly => Some(
+                    "the server stopped in the middle of the reply; check its window for errors",
+                ),
+                _ => None,
+            };
+        }
+        if let Some(ConfigError::NotFound { .. }) = cause.downcast_ref::<ConfigError>() {
+            return Some(
+                "run anvil inside the project folder, or pass --config <path to anvil.toml>",
+            );
+        }
+    }
+    None
+}

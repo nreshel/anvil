@@ -1,0 +1,177 @@
+//! Talks to LLM inference servers.
+//!
+//! Everything Anvil asks a model goes through the [`Backend`] trait. Today there is
+//! one implementation, [`OpenAiClient`], which speaks the OpenAI-compatible HTTP API
+//! that both llama-server and Ollama offer. An in-process engine could be added later
+//! as a second implementation without changing any caller.
+
+pub mod openai;
+pub mod sse;
+
+use std::time::Duration;
+
+use serde::Serialize;
+
+pub use openai::{Dialect, OpenAiClient};
+// Re-exported so callers can use cancellation without depending on tokio-util themselves.
+pub use tokio_util::sync::CancellationToken;
+
+/// Who wrote a message. Serialized as "system", "user", "assistant".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+/// One message in a conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: String,
+}
+
+impl Message {
+    /// `impl Into<String>` accepts both `&str` and `String`, so callers can write
+    /// `Message::user("hi")` without `.to_string()`.
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: Role::System,
+            content: content.into(),
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: Role::User,
+            content: content.into(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: Role::Assistant,
+            content: content.into(),
+        }
+    }
+}
+
+/// Sampling settings. `None` means "use the server's default".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sampling {
+    pub temperature: Option<f32>,
+    pub top_p: Option<f32>,
+    /// "low", "medium" or "high" (reasoning models such as gpt-oss).
+    pub reasoning_effort: Option<String>,
+}
+
+/// A request: the conversation so far, plus settings.
+#[derive(Debug, Clone, Default)]
+pub struct ChatRequest {
+    pub messages: Vec<Message>,
+    pub max_tokens: Option<u32>,
+    pub sampling: Sampling,
+}
+
+/// A piece of the reply, delivered while it streams in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamEvent {
+    /// Part of the answer.
+    Content(String),
+    /// Part of the model's private reasoning (reasoning models such as gpt-oss).
+    Reasoning(String),
+}
+
+/// Why a reply ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishReason {
+    /// The model finished its answer.
+    Stop,
+    /// It hit `max_tokens`.
+    Length,
+    /// We stopped it (Ctrl+C). Not an error: the partial reply is kept.
+    Cancelled,
+    /// Anything else the server reported, e.g. "tool_calls".
+    Other(String),
+}
+
+/// Numbers about one reply. Servers report different subsets, hence the `Option`s.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stats {
+    /// Prompt tokens in total.
+    pub prompt_tokens: Option<u32>,
+    /// Prompt tokens reused from the KV cache (llama-server only).
+    pub cached_tokens: Option<u32>,
+    /// Tokens the model generated.
+    pub generated_tokens: Option<u32>,
+    /// Generation speed reported by the server (llama-server only).
+    pub tokens_per_second: Option<f64>,
+    /// From sending the request to the first streamed text (measured by us).
+    pub time_to_first_token: Option<Duration>,
+    /// The whole request (measured by us).
+    pub elapsed: Duration,
+}
+
+/// The finished reply.
+#[derive(Debug, Clone)]
+pub struct ChatResponse {
+    pub content: String,
+    pub reasoning: String,
+    pub finish: FinishReason,
+    pub stats: Stats,
+}
+
+/// What can go wrong when talking to a server. Each variant is a case a caller
+/// may handle differently; for example the CLI adds "is the server running?"
+/// to [`LlmError::Connect`].
+#[derive(Debug, thiserror::Error)]
+pub enum LlmError {
+    /// `reason` is the innermost cause only, e.g. "No connection could be made
+    /// because the target machine actively refused it. (os error 10061)".
+    /// reqwest wraps it in layers that just repeat the URL; `--verbose` logs them.
+    #[error("cannot connect to {url}: {reason}")]
+    Connect { url: String, reason: String },
+
+    #[error("{url} answered with HTTP {status}: {body}")]
+    Http {
+        url: String,
+        status: u16,
+        body: String,
+    },
+
+    /// Holds the innermost cause, like `Connect`.
+    #[error("the connection to the server broke: {0}")]
+    Stream(String),
+
+    #[error("the server's reply could not be understood: {0}")]
+    BadResponse(String),
+
+    #[error("the server reported an error mid-reply: {0}")]
+    Server(String),
+
+    #[error("the reply stopped before the server said it was finished")]
+    EndedEarly,
+
+    #[error("could not set up the HTTP client")]
+    Setup(#[source] reqwest::Error),
+}
+
+/// Anything that can answer a chat request with a streamed reply.
+pub trait Backend {
+    /// Sends `request` and calls `on_event` for every piece of text as it streams
+    /// in, then returns the whole reply.
+    ///
+    /// Cancelling `cancel` ends the reply early. That is not an error: the result
+    /// is `Ok` with [`FinishReason::Cancelled`] and the text received so far.
+    ///
+    /// Written as `-> impl Future + Send` rather than `async fn` so the trait can
+    /// promise the future is `Send`, i.e. safe to run on another thread. The GUI
+    /// and the agent will need that.
+    fn chat(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> impl Future<Output = Result<ChatResponse, LlmError>> + Send;
+}
