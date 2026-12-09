@@ -86,6 +86,7 @@ dependencies = [
  "anvil-agent",
  "anvil-config",
  "anvil-context",
+ "anvil-eval",
  "anvil-llm",
  "anvil-sandbox",
  "anvil-tools",
@@ -125,6 +126,17 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "anvil-eval"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

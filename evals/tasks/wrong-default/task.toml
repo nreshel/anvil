@@ -1,0 +1,5 @@
+# The bug isn't where the test fails: it takes a search to find the constant.
+prompt = "The default port should be 8080, as the README says, but cargo test fails. Fix the code, not the test."
+verify = "cargo test --quiet"
+check = "cargo test --quiet"
+unchanged = ["tests/config.rs", "README.md"]

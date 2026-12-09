@@ -1,0 +1,5 @@
+/// True if `text` reads the same backwards, ignoring case and anything that
+/// isn't a letter or a digit: "Was it a car or a cat I saw?" is one.
+pub fn is_palindrome(text: &str) -> bool {
+    todo!()
+}

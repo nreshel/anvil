@@ -1,0 +1,4 @@
+# Error handling: replace panics with a Result, and update the callers (the tests).
+prompt = "parse_size panics on bad input. Change it to return Result<(u32, u32), String>, with an error message instead of panicking, and update the tests to match."
+verify = "cargo test --quiet"
+check = "cargo test --quiet"

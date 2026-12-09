@@ -1,0 +1,5 @@
+# Write a function from its doc comment; the tests say what's expected.
+prompt = "Implement is_palindrome in src/lib.rs (it's a todo!() now) as its doc comment describes, so that cargo test passes. Don't change the tests."
+verify = "cargo test --quiet"
+check = "cargo test --quiet"
+unchanged = ["tests/palindrome.rs"]

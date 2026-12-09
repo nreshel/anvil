@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
-use tracing::debug;
+use tracing::{debug, trace};
 
 use crate::sse::SseParser;
 use crate::{
@@ -154,6 +154,12 @@ impl Backend for OpenAiClient {
         let started = Instant::now();
         let mut reply = ReplyBuilder::default();
         debug!(url = %self.url, messages = request.messages.len(), "sending chat request");
+        // `anvil -vv`: the whole request, to see exactly what the model was shown.
+        // `enabled!` skips building the JSON text when nobody would see it.
+        if tracing::enabled!(tracing::Level::TRACE) {
+            let body = serde_json::to_string_pretty(&self.wire_request(request));
+            trace!(body = %body.unwrap_or_default(), "request");
+        }
 
         // 1. Send the request. Even this can take a while (headers may only come
         //    once the prompt is processed), so it races against cancellation too.
@@ -210,7 +216,15 @@ impl Backend for OpenAiClient {
                 if data == "[DONE]" {
                     let finish = reply.finish_reason.take().unwrap_or(FinishReason::Stop);
                     debug!(?finish, "stream finished");
-                    return Ok(reply.finish(finish, started));
+                    let response = reply.finish(finish, started);
+                    // `anvil -vv`: the model's whole reply, next to its prompt.
+                    trace!(
+                        reasoning = %response.reasoning,
+                        content = %response.content,
+                        tool_calls = ?response.tool_calls,
+                        "reply"
+                    );
+                    return Ok(response);
                 }
                 let chunk: WireChunk = serde_json::from_str(&data).map_err(|err| {
                     LlmError::BadResponse(format!("{err} in {}", shorten(&data, 200)))

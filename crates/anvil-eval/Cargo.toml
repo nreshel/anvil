@@ -1,0 +1,18 @@
+[package]
+name = "anvil-eval"
+description = "The eval harness: tasks with a judged result, and reports to compare runs"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# task.toml (toml) and the results files (serde_json).
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+def slugify(title):
+    """A title as a URL slug: 'Hello, World!' becomes 'hello-world'.
+
+    Lowercase; the words (runs of letters and digits) joined by '-';
+    everything else dropped.
+    """
+    raise NotImplementedError

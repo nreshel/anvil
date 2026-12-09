@@ -1,0 +1,5 @@
+# Extend a type: a field, a builder method, and a change in how it's shown.
+prompt = "Add an optional email to User: a field `email: Option<String>` that User::new sets to None, a method `with_email(self, email: &str) -> Self` that sets it, and make describe add \" <email>\" at the end when there is one, like \"Ada (36) <ada@example.com>\"."
+verify = "cargo test --quiet"
+check = "cargo test --quiet"
+unchanged = ["tests/user.rs"]

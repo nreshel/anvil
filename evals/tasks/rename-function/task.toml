@@ -1,0 +1,4 @@
+# A rename across files: the definition, a re-export, and the tests.
+prompt = "Rename the function calc_total to total_cents everywhere in the project: its definition, every use, and the tests. cargo test must still pass."
+verify = "cargo test --quiet"
+check = "cargo test --quiet && ! grep -rn calc_total src tests"

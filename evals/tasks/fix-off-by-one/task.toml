@@ -1,0 +1,5 @@
+# A classic bug, found by a failing test. The tests must not change.
+prompt = "cargo test fails. Find the bug and fix it. Don't change the tests."
+verify = "cargo test --quiet"
+check = "cargo test --quiet"
+unchanged = ["tests/ranges.rs"]

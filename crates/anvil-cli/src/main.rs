@@ -11,6 +11,7 @@
 mod act;
 mod chat;
 mod check;
+mod eval;
 mod map;
 mod probe;
 mod run;
@@ -41,9 +42,9 @@ struct Cli {
     #[arg(long, short, global = true, value_name = "NAME")]
     profile: Option<String>,
 
-    /// Print debug logs to stderr
-    #[arg(long, short, global = true)]
-    verbose: bool,
+    /// Print debug logs to stderr; twice (-vv) also every prompt sent
+    #[arg(long, short, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
 
     #[command(subcommand)]
     command: Command,
@@ -63,6 +64,8 @@ enum Command {
     Sandbox(sandbox::SandboxArgs),
     /// Take back the last sandbox you applied
     Undo(sandbox::UndoArgs),
+    /// Run the eval tasks with the model and measure the results
+    Eval(eval::EvalArgs),
     /// Ask the model for the single next tool call; --run runs it
     Act(act::ActArgs),
     /// Measure structured output on hard prompts
@@ -135,6 +138,16 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             map::run(&config, profile, args).await?;
         }
         Command::Sandbox(args) => sandbox::run(args).await?,
+        Command::Eval(args) => {
+            let (name, profile) = config.profile(cli.profile.as_deref())?;
+            let setup = eval::Setup {
+                config: &config,
+                config_path: &path,
+                profile_name: name,
+                profile,
+            };
+            eval::run(setup, args).await?;
+        }
         Command::Undo(args) => sandbox::undo(args).await?,
         // The one command whose exit code says something: 1 if the check failed.
         Command::Check(args) => return check::run(&config, args).await,
@@ -164,18 +177,29 @@ fn list_profiles(config: &Config, path: &Path) {
     }
 }
 
-/// `--verbose` shows debug logs; otherwise only warnings and errors.
-fn init_logging(verbose: bool) {
-    let level = if verbose {
-        tracing::Level::DEBUG
-    } else {
-        tracing::Level::WARN
+/// `-v` shows debug logs, `-vv` trace logs too (every prompt, in full);
+/// otherwise only warnings and errors.
+fn init_logging(verbose: u8) {
+    use tracing::Level;
+    use tracing_subscriber::{filter::Targets, prelude::*};
+    let level = match verbose {
+        0 => Level::WARN,
+        1 => Level::DEBUG,
+        _ => Level::TRACE,
     };
-    // `try_init` returns an error instead of panicking if logging was set up already.
-    let _ = tracing_subscriber::fmt()
-        .with_max_level(level)
+    // Our crates (their names all start with "anvil") at `level`; the libraries
+    // below them (the HTTP client, ...) at debug at most: their trace logs
+    // would bury the prompts.
+    let filter = Targets::new()
+        .with_default(level.min(Level::DEBUG))
+        .with_target("anvil", level);
+    let output = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_ansi(std::io::stderr().is_terminal());
+    // `try_init` returns an error instead of panicking if logging was set up already.
+    let _ = tracing_subscriber::registry()
+        .with(output)
+        .with(filter)
         .try_init();
 }
 

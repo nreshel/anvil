@@ -1,0 +1,6 @@
+# Python: write a function from its docstring. Hidden tests try more titles.
+prompt = "Implement slugify in text.py as its docstring describes (it raises NotImplementedError now), so that the tests pass. Don't change the tests."
+verify = "python3 -m unittest -q"
+check = "python3 -m unittest -q"
+unchanged = ["test_text.py"]
+allow = ["python3"]

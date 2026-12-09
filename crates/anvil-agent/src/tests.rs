@@ -180,7 +180,7 @@ async fn listen(
             fixed_tokens = *n;
         }
         let line = match event {
-            AgentEvent::Reasoning(_) | AgentEvent::Token(_) => continue,
+            AgentEvent::Reasoning(_) | AgentEvent::Token(_) | AgentEvent::Usage(_) => continue,
             AgentEvent::Context { pinned, .. } if pinned.is_empty() => continue,
             AgentEvent::Context { pinned, .. } => format!("pinned {}", pinned.join(" ")),
             AgentEvent::Compacted { folded, .. } => format!("compacted, {folded} folded"),
@@ -572,6 +572,48 @@ async fn a_passing_check_lets_done_through() {
         "{:?}",
         run.log
     );
+    assert!(matches!(run.outcome, Outcome::Finished { .. }));
+}
+
+#[tokio::test]
+async fn done_without_changes_is_checked_once() {
+    let checked = Settings {
+        verify_command: Some("exit 1".into()),
+        ..settings()
+    };
+    let (run, _project) = play(
+        checked,
+        vec![says(PLAN), says(DONE), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    // The first "done" is checked and refused; the second one is believed:
+    // the task may be a question the failing check has nothing to do with.
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 done",
+            "verified false",
+            "step 2 done",
+            r#"done Finished { summary: "all good" }"#
+        ]
+    );
+    assert!(
+        run.told(2).contains("you haven't changed any file"),
+        "{}",
+        run.told(2)
+    );
+}
+
+#[tokio::test]
+async fn done_without_changes_and_a_passing_check_is_fine() {
+    let checked = Settings {
+        verify_command: Some("echo checked".into()),
+        ..settings()
+    };
+    let (run, _project) = play(checked, vec![says(PLAN), says(DONE)], Answers::default()).await;
+    assert_eq!(run.log[1..3], ["step 1 done", "verified true"]);
     assert!(matches!(run.outcome, Outcome::Finished { .. }));
 }
 

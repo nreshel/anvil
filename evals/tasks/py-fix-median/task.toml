@@ -1,0 +1,6 @@
+# Python: an index bug for even-length lists. The tests must not change.
+prompt = "The tests fail. Find the bug in stats.py and fix it. Don't change the tests."
+verify = "python3 -m unittest -q"
+check = "python3 -m unittest -q"
+unchanged = ["test_stats.py"]
+allow = ["python3"]

@@ -107,38 +107,17 @@ impl From<anvil_config::Approval> for ApprovalArg {
     }
 }
 
-/// The agent's settings: anvil.toml, with this run's flags on top.
-fn settings(
+/// The agent's settings as anvil.toml has them, for a run in your project
+/// (`anvil eval` uses them too).
+pub fn base_settings(
     config: &Config,
     profile: &Profile,
-    args: &RunArgs,
-    sandboxed: bool,
+    reasoning_effort: Option<&str>,
 ) -> Result<Settings> {
     let agent: &AgentConfig = &config.agent;
-    let max_steps = args.max_steps.unwrap_or(agent.max_steps);
-    if max_steps == 0 {
-        bail!("--max-steps must be more than 0");
-    }
-    let map_tokens = args.map_tokens.unwrap_or(config.context.repo_map_tokens);
-    if map_tokens > config.context.budget_tokens / 2 {
-        bail!(
-            "--map-tokens must be at most half of [context] budget_tokens ({})",
-            config.context.budget_tokens
-        );
-    }
-    // A sandbox has its own default: edits there can't hurt your files.
-    let default = if sandboxed {
-        config.sandbox.approval
-    } else {
-        agent.approval
-    };
-    let approval = args.approval.unwrap_or(default.into());
-    let verify = args.verify.as_ref().unwrap_or(&agent.verify_command).trim();
-    let strategy = args
-        .strategy
-        .map_or_else(|| profile_strategy(profile), Strategy::from);
+    let verify = agent.verify_command.trim();
     Ok(Settings {
-        max_steps,
+        max_steps: agent.max_steps,
         max_repeats: agent.max_repeats,
         max_retries: agent.max_retries,
         max_fix_attempts: agent.max_fix_attempts,
@@ -146,15 +125,55 @@ fn settings(
         reply_max_tokens: agent.reply_max_tokens,
         // `as usize`: u32 always fits in usize on the 64-bit systems we build for.
         budget_tokens: config.context.budget_tokens as usize,
-        repo_map_tokens: map_tokens as usize,
+        repo_map_tokens: config.context.repo_map_tokens as usize,
         map: map_settings(&config.context),
-        approval: approval.into(),
+        approval: ApprovalArg::from(agent.approval).into(),
         allowed_commands: agent.allowed_commands.clone(),
         // `bool::then`: Some(...) if true, None if false.
         verify_command: (!verify.is_empty()).then(|| verify.to_string()),
-        strategy,
-        sampling: sampling_for(profile, None, None, args.reasoning_effort.as_deref())?,
+        strategy: profile_strategy(profile),
+        sampling: sampling_for(profile, None, None, reasoning_effort)?,
     })
+}
+
+/// The agent's settings: anvil.toml, with this run's flags on top.
+fn settings(
+    config: &Config,
+    profile: &Profile,
+    args: &RunArgs,
+    sandboxed: bool,
+) -> Result<Settings> {
+    let mut settings = base_settings(config, profile, args.reasoning_effort.as_deref())?;
+    if let Some(max_steps) = args.max_steps {
+        if max_steps == 0 {
+            bail!("--max-steps must be more than 0");
+        }
+        settings.max_steps = max_steps;
+    }
+    if let Some(map_tokens) = args.map_tokens {
+        if map_tokens > config.context.budget_tokens / 2 {
+            bail!(
+                "--map-tokens must be at most half of [context] budget_tokens ({})",
+                config.context.budget_tokens
+            );
+        }
+        settings.repo_map_tokens = map_tokens as usize;
+    }
+    // A sandbox has its own default: edits there can't hurt your files.
+    let default = if sandboxed {
+        config.sandbox.approval
+    } else {
+        config.agent.approval
+    };
+    settings.approval = args.approval.unwrap_or(default.into()).into();
+    if let Some(verify) = &args.verify {
+        let verify = verify.trim();
+        settings.verify_command = (!verify.is_empty()).then(|| verify.to_string());
+    }
+    if let Some(strategy) = args.strategy {
+        settings.strategy = Strategy::from(strategy);
+    }
+    Ok(settings)
 }
 
 pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()> {
@@ -216,6 +235,7 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
         show_results: args.show_results,
         max_steps,
         reasoning: false,
+        usage: Usage::default(),
     };
     while let Some(event) = incoming.recv().await {
         printer.show(event).await?;
@@ -281,6 +301,36 @@ struct Printer {
     max_steps: u32,
     /// In the middle of printing reasoning: end the line before anything else.
     reasoning: bool,
+    /// Tokens used so far, printed at the end.
+    usage: Usage,
+}
+
+/// The run's token counts, added up over every model reply.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Usage {
+    pub replies: u32,
+    pub prompt: u64,
+    pub cached: u64,
+    pub generated: u64,
+    pub model_seconds: f64,
+}
+
+impl Usage {
+    pub fn add(&mut self, stats: &anvil_llm::Stats) {
+        self.replies += 1;
+        self.prompt += u64::from(stats.prompt_tokens.unwrap_or(0));
+        self.cached += u64::from(stats.cached_tokens.unwrap_or(0));
+        self.generated += u64::from(stats.generated_tokens.unwrap_or(0));
+        self.model_seconds += stats.elapsed.as_secs_f64();
+    }
+
+    /// "12 replies · 48,210 prompt tokens (41,002 from cache) · 1,904 generated · 38 s in the model"
+    pub fn line(&self) -> String {
+        format!(
+            "{} replies · {} prompt tokens ({} from cache) · {} generated · {:.0} s in the model",
+            self.replies, self.prompt, self.cached, self.generated, self.model_seconds
+        )
+    }
 }
 
 impl Printer {
@@ -299,6 +349,7 @@ impl Printer {
         }
         match event {
             AgentEvent::Reasoning(_) | AgentEvent::Token(_) => {}
+            AgentEvent::Usage(stats) => self.usage.add(&stats),
             AgentEvent::Context {
                 map_tokens,
                 map_shown,
@@ -389,17 +440,25 @@ The check failed {tries} times in a row without fewer problems.                 
                 let yes = ask_yes_no(question).await?;
                 let _ = answer.send(yes);
             }
-            AgentEvent::Done(outcome) => match outcome {
-                Outcome::Finished { summary } => println!("\n{bold}Done:{reset} {summary}"),
-                Outcome::Unanswered { question } => {
-                    eprintln!("\nStopped: no answer to \"{question}\"");
-                }
-                Outcome::StepLimit { steps } => eprintln!("\nStopped after {steps} steps."),
-                Outcome::Stuck { reason } => eprintln!("\nStuck: {reason}. Stopped."),
-                Outcome::Cancelled => eprintln!("\nStopped."),
-            },
+            AgentEvent::Done(outcome) => {
+                eprintln!("{dim}{}{reset}", self.usage.line());
+                self.done(outcome);
+            }
         }
         Ok(())
+    }
+
+    fn done(&self, outcome: Outcome) {
+        let (bold, reset) = (self.style.bold(), self.style.reset());
+        match outcome {
+            Outcome::Finished { summary } => println!("\n{bold}Done:{reset} {summary}"),
+            Outcome::Unanswered { question } => {
+                eprintln!("\nStopped: no answer to \"{question}\"");
+            }
+            Outcome::StepLimit { steps } => eprintln!("\nStopped after {steps} steps."),
+            Outcome::Stuck { reason } => eprintln!("\nStuck: {reason}. Stopped."),
+            Outcome::Cancelled => eprintln!("\nStopped."),
+        }
     }
 }
 

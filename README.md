@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 7 (sandbox, approvals, undo) done. See [LEARNING.md](LEARNING.md)
+**Status:** Milestone 8 (eval harness) done. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
 ## Requirements (Windows)
@@ -174,6 +174,23 @@ To see the map a task would get:
 cargo run -p anvil-cli -- map --project C:\path\to\a\project "fix the config parser"
 ```
 
+## Measure it: evals
+
+`evals/tasks/` holds 12 small coding tasks (fix a bug, rename a function, add a parameter,
+implement from a doc comment, answer a question about the code, two in Python). `anvil
+eval` runs each one with the real model in a fresh copy, judges the result with the task's
+check and hidden tests, and saves the success rate, steps, tokens and time to
+`evals/results/`. Every change to Anvil is judged by these numbers.
+
+```powershell
+cargo run -p anvil-cli -- eval --self-test                 # no model: are the tasks sound?
+cargo run -p anvil-cli -- eval --runs 2 --label my-change  # all tasks, twice each
+cargo run -p anvil-cli -- eval --baseline evals\results\<earlier>.json
+esults\<earlier>.json
+```
+
+See [evals/README.md](evals/README.md) for the task format.
+
 ## Check the server
 
 ```powershell
@@ -201,12 +218,14 @@ crates/anvil-llm       streaming chat client for OpenAI-compatible servers, stru
 crates/anvil-tools     the agent's five tools: the calls and their schema, and what each one does
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
+crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
-crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, chat, act, probe, profiles
+crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
+evals/                 the eval tasks, and the results of each `anvil eval`
 exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone
 ```
 
-Still to come: the eval harness (`evals/`), `anvil-gui`.
+Still to come: `anvil-gui`.

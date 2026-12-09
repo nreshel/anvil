@@ -13,6 +13,8 @@ path = "src/main.rs"
 anvil-agent.workspace = true
 anvil-config.workspace = true
 anvil-context.workspace = true
+# anvil eval (Milestone 8).
+anvil-eval.workspace = true
 anvil-llm.workspace = true
 # anvil sandbox / anvil undo (Milestone 7).
 anvil-sandbox.workspace = true
@@ -21,9 +23,9 @@ anvil-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
-# rt-multi-thread + macros: #[tokio::main]. signal: Ctrl+C. sync: the channel that
+# rt-multi-thread + macros: #[tokio::main]. signal: Ctrl+C. time: the eval's retries. sync: the channel that
 # carries typed lines from the input thread.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
 clap.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

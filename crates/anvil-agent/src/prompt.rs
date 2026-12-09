@@ -175,6 +175,15 @@ Fix it first."
     )
 }
 
+/// "Done" before any change, with the check failing (Milestone 8).
+pub fn not_done_unedited(report: &str) -> String {
+    format!(
+        "Not done yet: you haven't changed any file. {report}
+Read the code involved and fix it first. If the task asks for no change (a question), \
+         answer it with done again."
+    )
+}
+
 /// Why the run stopped after failed checks that made no progress.
 pub fn fix_limit(command: &str, tries: u32) -> String {
     format!("`{command}` failed {tries} times in a row without fewer problems, and you said stop")

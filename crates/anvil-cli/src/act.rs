@@ -89,12 +89,15 @@ pub fn tool_settings(config: &ToolsConfig) -> Settings {
 pub enum Build {
     Main,
     Sandbox,
+    /// `anvil eval`'s runs (Milestone 8).
+    Eval,
 }
 
 pub fn tool_settings_for(config: &ToolsConfig, build: Build) -> Settings {
     let name = match build {
         Build::Main => "main",
         Build::Sandbox => "sandbox",
+        Build::Eval => "eval",
     };
     Settings {
         read_max_lines: config.read_max_lines,

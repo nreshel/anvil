@@ -1,0 +1,5 @@
+# A type error: the code doesn't build. The signature and tests must stay.
+prompt = "The project doesn't compile. Fix it without changing the function's signature or the tests."
+verify = "cargo test --quiet"
+check = "cargo test --quiet && grep -q 'pub fn non_empty_lines(text: &str) -> Vec<String>' src/lib.rs"
+unchanged = ["tests/lines.rs"]

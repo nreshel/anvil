@@ -1,0 +1,4 @@
+# Write tests, not code. clamp must keep working (hidden test).
+prompt = "Add two unit tests for clamp next to the existing one in src/lib.rs: one for a value below the range and one for a value above it. Don't change clamp itself. cargo test must pass."
+verify = "cargo test --quiet"
+check = '''cargo test --quiet && test $(grep -c '#\[test\]' src/lib.rs) -ge 3'''

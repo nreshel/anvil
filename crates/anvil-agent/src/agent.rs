@@ -223,8 +223,14 @@ impl<B: Backend> Agent<B> {
         // The last four calls, oldest first, to catch A, B, A, B. A `VecDeque`
         // is a queue: push at the back, drop from the front, both cheap.
         let mut recent: VecDeque<ToolCall> = VecDeque::with_capacity(4);
-        // True after an edit, until the verify command passes.
-        let mut unverified = false;
+        // True until the verify command passes after the last edit. It starts
+        // true: a "done" before any edit is checked too, because the model
+        // often claims a fix it never made (Milestone 8's baseline).
+        let mut unverified = true;
+        // A "done" with no edits is refused once at most: the task may be a
+        // question, and the check may fail for reasons not the model's to fix.
+        let mut edited_any = false;
+        let mut refused_unedited = false;
         // Failed checks in a row (Milestone 6).
         let mut fixes = Fixes::default();
 
@@ -274,10 +280,24 @@ impl<B: Backend> Agent<B> {
             let call = match action {
                 Action::Finish(Finish::Done { summary }) => {
                     // "Done" is the model's opinion; the verify command is the fact.
-                    if unverified && let Some(command) = verify {
+                    let asked_once = !edited_any && refused_unedited;
+                    if unverified
+                        && !asked_once
+                        && let Some(command) = verify
+                    {
                         let Some(check) = self.verify(command, events, cancel).await else {
                             return Ok(Outcome::Cancelled);
                         };
+                        if !check.passed && !edited_any {
+                            refused_unedited = true;
+                            history.push_step(finished(
+                                prompt::not_done_unedited(&check.report),
+                                None,
+                                "done",
+                                &format!("refused, nothing changed and `{command}` failed"),
+                            ));
+                            continue;
+                        }
                         if !check.passed {
                             if !self.keep_fixing(&mut fixes, check.problems, events).await {
                                 return Ok(Outcome::Stuck {
@@ -405,6 +425,7 @@ impl<B: Backend> Agent<B> {
 
             if edited {
                 unverified = true;
+                edited_any = true;
                 if let Some(command) = verify {
                     let Some(check) = self.verify(command, events, cancel).await else {
                         return Ok(Outcome::Cancelled);
@@ -592,6 +613,13 @@ impl<B: Backend> Agent<B> {
                 &mut on_event,
             )
             .await;
+            let stats = match &reply {
+                Ok(reply) => Some(reply.response.stats.clone()),
+                Err(error) => error.response().map(|response| response.stats.clone()),
+            };
+            if let Some(stats) = stats {
+                send(events, AgentEvent::Usage(stats));
+            }
             problem = match reply {
                 Ok(reply) => {
                     return Ok(Reply::Got {

@@ -1573,3 +1573,166 @@ copied, and an ignored `target/` that shouldn't. Careful: they must never be app
 snapshot's message starts with "step N:"; `git log --format=%H%x00%s` gives each commit's id
 and message, and `git show <id>` its diff. What should happen for a step that changed nothing
 (and so has no commit)?
+
+## Milestone 8: the eval harness (2026-12-09)
+
+### What we built and why
+
+Until now we judged a change by trying it a few times and reading what happened. That's
+slow, and with a model that answers differently every time, a few tries prove little.
+Milestone 8 adds a fixed set of small tasks and a command that runs them all with the real
+model and judges each result. From here on, a change to Anvil is better if these numbers say
+so.
+
+- **12 tasks in `evals/tasks/`** ([evals/README.md](evals/README.md)): fix an off-by-one,
+  rename a function everywhere, add a parameter, fix a type error, implement a `todo!()`,
+  write a test, return a `Result`, add a struct field, fix a wrong default, answer a
+  question about the code, and two in Python. Each is a folder: `task.toml` (the prompt and
+  how to judge), `repo/` (the project the agent gets), `solution/` (a reference answer) and
+  sometimes `hidden/` (tests the agent never sees).
+- **New crate `anvil-eval`** ([task.rs](crates/anvil-eval/src/task.rs),
+  [report.rs](crates/anvil-eval/src/report.rs)): loads and checks the tasks, prepares a fresh
+  copy for each run, tells which protected files changed, and turns results into a summary
+  and a comparison table.
+- **`anvil eval`** ([eval.rs](crates/anvil-cli/src/eval.rs)): runs each task (`--runs N` times),
+  with the agent alone: approval "auto", only allowed commands run, questions get no answer.
+  Then it copies the hidden tests in, runs the task's `check`, and checks the `unchanged`
+  files and the answer. The report (pass rate, steps, tokens, time, per run) goes to
+  `evals/results/<label>-<time>.json`, saved after every run. `--baseline FILE` compares
+  with an earlier report.
+- **`anvil eval --self-test`** checks the tasks themselves, without a model: each must fail
+  as given (or it tests nothing) and pass with its solution.
+- **A `Usage` event** from the agent: the token counts of every reply, so a run can be
+  measured in tokens, not only in seconds.
+- **`-vv`** logs every prompt and every reply in full (`-v` stays debug logs). The first
+  question about a failed run is always "what did the model actually see?"
+- **The first change judged by the evals**: a "done" before any edit is now checked
+  (decision 88).
+
+### Concepts: Rust
+
+- **Serialize and Deserialize the same struct.** `RunResult` and `Report` derive both, so a
+  report is written as JSON and read back for `--baseline` with no parsing code of ours.
+  `#[derive(Default)]` plus `..Default::default()` builds one in tests with only the fields
+  that matter.
+- **`impl Display`** for `Summary` and `Comparison`: `println!("{}", report.summary())`
+  prints the table, and the same text goes into tests with `to_string()`.
+- **Labeled loops.** `'all: for task ... { for run ... { break 'all; } }` leaves both loops at
+  once (Ctrl+C during an eval).
+- **`let ... else`** for "this must be there, or leave": `let Some(path) = path else {
+  bail!(...) };`.
+- **A counted flag.** `#[arg(short, action = ArgAction::Count)] verbose: u8` makes `-v` 1
+  and `-vv` 2.
+- **Filtering logs by crate.** `tracing_subscriber::filter::Targets` sets a level per crate
+  name prefix: ours at trace, the HTTP library at debug at most.
+  `tracing::enabled!(Level::TRACE)` skips building a big string nobody would see.
+- **A file copy that's really new.** On Windows, `std::fs::copy` keeps the file's old
+  modification time; cargo then thinks a fresh copy is older than its last build and
+  reuses a stale binary. Reading and writing the bytes gives the copy today's time.
+
+### Concepts: evaluating an agent
+
+- **Judge by facts, not by the model's word.** A run passes only if the task's own check
+  passes. The model saying "done" counts for nothing.
+- **Hidden tests.** If the agent can see the test, it can "pass" by changing the test. So
+  some tasks add tests only after the run, and `unchanged` lists files that must come out
+  byte for byte the same (deleting a failing test fails the run).
+- **Test the tests.** A task whose check passes on the unsolved project measures nothing; a
+  task whose solution fails is unsolvable. `--self-test` catches both in 11 seconds.
+- **Many runs, not one.** At temperature 1.0 the same task can pass and fail on the next try
+  (fix-off-by-one did exactly that). Two runs per task is the minimum; more runs, firmer
+  numbers.
+- **Measure the cost too.** Tokens and seconds per run: a change that passes the same tasks
+  with half the tokens is better.
+- **Don't teach to the test.** 12 small tasks are a sample. A prompt tuned until these pass
+  may fail everywhere else. A change should make sense on its own *and* move the numbers.
+
+### Measured (2026-12-09, gpt-oss-20b, reasoning low, 12 tasks × 2 runs)
+
+Two evals of all 12 tasks, twice each. The first is the baseline; the second adds decision
+88 (a "done" before any edit is checked). Both reports are in `evals/results/`.
+
+|  | Baseline | With decision 88 |
+|--|----------|------------------|
+| Runs passed | 15 of 24 (62%) | 14 of 24 (58%) |
+| Steps per run | 3.5 | 3.5 |
+| Tokens per run (generated) | 8137 (1573) | 7724 (1282) |
+| Seconds per run | 33 | 16 |
+| Prompt tokens from the KV cache | 77% | 81% |
+
+How the runs failed:
+
+| | Baseline | With decision 88 |
+|--|----------|------------------|
+| "Done" after one step, nothing fixed, the verify command failing | 3 | 0 |
+| "Done" after one or two steps, nothing fixed, only the hidden tests or the check's `grep` failing | 3 | 3 |
+| Asked the user for a file it could have read | 0 | 5 |
+| Stuck: the check failed 3 times without fewer problems | 2 | 2 |
+| Finished, but the check still failed | 1 | 0 |
+
+What it says:
+
+- **Decision 88 removed what it aimed at** (the first row): no run ended with a one-step
+  "done" while the verify command failed. It costs one check, only when the model says
+  done.
+- **The pass rate didn't move**: 15 vs 14 of 24 is within noise. With 2 runs per task, one
+  run more or less is 4 points. The asks went from 0 to 5 by chance: in the first attempt
+  at a baseline (cut short when the app restarted) the model asked for files in 6 of its
+  first 13 runs.
+- **What a verify command can't see.** When the tests pass before the task (rename a
+  function, return a `Result`, add a field), a lazy "done" passes the verify command too.
+  Only the hidden tests catch it.
+- **The biggest failure left is asking instead of reading.** The model has `read_file` and
+  the repo map shows the file, and it still writes "Could you provide the contents of
+  stats.py?". The prompt `-vv` logged shows the map was there.
+- **The baseline's time is skewed** by two runs that spent 218 s and 90 s outside the model,
+  waiting on their commands. The cause is unknown; no other run did it. Compare model
+  seconds, not wall time, for now.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 81 | **A task is a folder**: `task.toml`, `repo/`, `solution/`, optional `hidden/` (delegated). | Easy to add one by hand; the solution makes it testable. |
+| 82 | **Judged by a check command, hidden tests and protected files**, never by the model's claim. | The model often claims work it didn't do. |
+| 83 | **`--self-test` before trusting a task.** | A task that can't fail, or can't pass, is noise. |
+| 84 | **The agent runs alone**: "auto", no answers, limits answered no. | No one is there to answer; and asking for help shouldn't count as success. |
+| 85 | **Reports are JSON in `evals/results/`, committed.** | The history of the numbers lives with the code that made them. |
+| 86 | **The report is saved after every run.** | The first baseline was lost when the app restarted mid-eval. |
+| 87 | **`-vv` logs prompts and replies.** | To tell an Anvil bug from a model mistake, read what the model saw. |
+| 88 | **A "done" before any edit is checked; if nothing changed and the check fails, it's refused once.** | The baseline showed one-step "done"s with nothing fixed. Once only: a question's task may have a failing check that isn't the model's to fix. |
+
+Tests: 189 on Windows (8 new) and 188 on Linux in WSL. Clippy and fmt are clean.
+
+### Still open
+
+- 12 tasks is small: one run more or less moves the rate by 4 points. More tasks, and more
+  runs per task, before trusting small differences.
+- Two baseline runs spent minutes waiting on commands, for no reason found yet.
+- The model often asks for files it could read itself, or answers without looking.
+  Milestone 10 (and later prompt work) should move those numbers.
+- The tasks are all small single-crate projects. Nothing tests a large repository, where
+  the repo map matters most.
+
+### Try it yourself
+
+```powershell
+cargo run -p anvil-cli -- eval --self-test
+cargo run -p anvil-cli -- eval fix-off-by-one --runs 3 --keep
+cargo run -p anvil-cli -- -vv eval answer-question 2> prompt.log
+```
+
+### Exercises (Milestone 8)
+
+#### 1. Write a task
+
+Add `evals/tasks/add-doc-comment`: a function without a doc comment, and the task "document
+`parse_size`, with an example that runs as a doc test". What's the check? (`cargo test --doc`
+runs doc tests; `grep` can check there's a `///`.) Write `solution/`, then run `--self-test`.
+What could the model do that passes your check but isn't what you asked?
+
+#### 2. Results per task
+
+The summary gives one rate for all tasks. Add a table: one row per task, with how many of its
+runs passed and its average tokens. Where does it go: `Report` (so `--baseline` can compare
+per task too) or the CLI? Write the test first, in [report.rs](crates/anvil-eval/src/report.rs).

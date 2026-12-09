@@ -1,0 +1,4 @@
+# A signature change that ripples out to every caller. Hidden tests call the new form.
+prompt = "Add a second parameter `separator: &str` to join_words, used between the words instead of the space. Update every caller, including the tests, so they keep their current behaviour by passing \" \"."
+verify = "cargo test --quiet"
+check = "cargo test --quiet"

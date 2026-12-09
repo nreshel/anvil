@@ -8,6 +8,7 @@
 //! a `oneshot::Sender`: a channel for exactly one value. The listener sends the
 //! answer into it, and the agent, waiting on the other end, continues.
 
+use anvil_llm::Stats;
 use anvil_tools::{ToolCall, ToolError, ToolOutput};
 use tokio::sync::oneshot;
 
@@ -40,6 +41,9 @@ pub enum AgentEvent {
         /// Old steps folded into the "Earlier steps" list.
         folded: usize,
     },
+    /// A model reply arrived (usable or not): its token counts and timing
+    /// (Milestone 8, for the evals and the totals at the end of a run).
+    Usage(Stats),
     /// A piece of the model's private reasoning, as it streams in.
     Reasoning(String),
     /// A piece of the reply as it streams in (JSON, under a schema).
