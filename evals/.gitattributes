@@ -1,0 +1,4 @@
+# The eval tasks are the same bytes on every system: a fresh Windows checkout
+# would otherwise turn their line endings into CRLF, and the agent (working in
+# WSL) would see a different project than on Linux.
+tasks/** text eol=lf
