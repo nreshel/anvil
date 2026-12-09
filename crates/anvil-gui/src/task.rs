@@ -22,6 +22,8 @@ use crate::thread::{Item, Pending, Status, Thread};
 pub struct Task {
     pub title: String,
     pub project: PathBuf,
+    /// None for a sandbox an earlier run left.
+    pub started: Option<std::time::Instant>,
     pub thread: Thread,
     /// The question waiting for you, if any (the agent waits too).
     pending: Option<Pending>,
@@ -80,6 +82,7 @@ impl Task {
         Self {
             title: title(task),
             project,
+            started: Some(std::time::Instant::now()),
             thread: Thread::new(task),
             pending: None,
             reply: String::new(),
@@ -110,6 +113,7 @@ impl Task {
         Self {
             title: format!("Sandbox {}", sandbox.id()),
             project,
+            started: None,
             thread,
             pending: None,
             reply: String::new(),
@@ -229,6 +233,17 @@ impl Task {
     }
 }
 
+/// How long ago, in the fewest words: "now", "5 min", "2 h", "3 d".
+pub fn ago(elapsed: std::time::Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
+    match minutes {
+        0 => "now".to_string(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{} h", minutes / 60),
+        _ => format!("{} d", minutes / 1440),
+    }
+}
+
 /// The sidebar's name for a task: its first line, shortened.
 fn title(task: &str) -> String {
     let line = task.lines().next().unwrap_or("").trim();
@@ -247,6 +262,15 @@ mod tests {
         assert_eq!(title("fix it\nmore"), "fix it");
         let long = "x".repeat(60);
         assert_eq!(title(&long).chars().count(), 49);
+    }
+
+    #[test]
+    fn times_are_short() {
+        let ago = |seconds| ago(std::time::Duration::from_secs(seconds));
+        assert_eq!(ago(59), "now");
+        assert_eq!(ago(60), "1 min");
+        assert_eq!(ago(2 * 3600 + 5), "2 h");
+        assert_eq!(ago(3 * 86400), "3 d");
     }
 
     /// The demo, played to the end through a real Task, with you allowing

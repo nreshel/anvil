@@ -1,5 +1,6 @@
-//! Draws a task's thread: your message, the plan, the model's reasoning,
-//! one card per tool call, the questions that wait for you.
+//! Draws a task's thread, in one centered column: your message, the plan,
+//! the model's reasoning, the tool calls as one list you can open, the
+//! questions that wait for you, the answer.
 //!
 //! egui is "immediate mode": every frame, the whole window is described
 //! again from the app's data, and egui works out what changed. That is
@@ -8,15 +9,23 @@
 //! each item's height is remembered, and items outside the visible part only
 //! reserve their space instead of being drawn.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Label, Layout, Margin, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+};
 
 use crate::theme;
-use crate::thread::{CardState, Item, Thread};
+use crate::thread::{Card, CardState, Item, Thread};
+use crate::widgets::{self, Icon};
+
+/// The widest the thread and the composer get: long lines are hard to read.
+pub const COLUMN: f32 = 760.0;
 
 /// Remembered between frames, per task.
 #[derive(Default)]
 pub struct ThreadView {
-    /// Each item's height (with the spacing after it); 0 until measured.
+    /// Each item's height (with the space after it); 0 until measured.
     heights: Vec<f32>,
     /// The width the heights were measured at: another width, another layout.
     width: f32,
@@ -37,6 +46,15 @@ pub enum Click {
 /// doesn't show gaps.
 const MARGIN: f32 = 400.0;
 
+/// `add` in a centered column at most `max` wide, with a gutter at each side.
+pub fn column<R>(ui: &mut Ui, max: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let outer = ui.available_rect_before_wrap();
+    let width = (outer.width() - 48.0).clamp(0.0, max);
+    let left = outer.left() + (outer.width() - width) / 2.0;
+    let rect = Rect::from_min_size(pos2(left, outer.top()), vec2(width, outer.height()));
+    ui.scope_builder(UiBuilder::new().max_rect(rect), add).inner
+}
+
 pub fn show(
     ui: &mut Ui,
     view: &mut ThreadView,
@@ -46,278 +64,713 @@ pub fn show(
     reply: &mut String,
 ) -> Option<Click> {
     let mut click = None;
-    egui::ScrollArea::vertical()
+    let edited = edited(thread);
+    ScrollArea::vertical()
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show_viewport(ui, |ui, viewport| {
-            let width = ui.available_width();
-            if (width - view.width).abs() > 0.5 {
-                view.heights.clear();
-                view.width = width;
-            }
-            view.heights.resize(thread.items.len(), 0.0);
-            let mut y = 0.0;
-            for (index, item) in thread.items.iter().enumerate() {
-                let height = view.heights[index];
-                let visible = height == 0.0
-                    || (y + height >= viewport.min.y - MARGIN && y <= viewport.max.y + MARGIN);
-                if visible {
-                    let top = ui.cursor().top();
-                    // `push_id`: widgets inside (collapsing cards) keep their
-                    // state per item, even as items are added.
-                    ui.push_id(index, |ui| {
-                        if let Some(clicked) = draw(ui, item, waiting, finished_ok, reply) {
-                            click = Some(clicked);
-                        }
-                    });
-                    view.heights[index] = (ui.cursor().top() - top).max(1.0);
-                } else {
-                    ui.add_space(height);
+            column(ui, COLUMN, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let width = ui.available_width();
+                if (width - view.width).abs() > 0.5 {
+                    view.heights.clear();
+                    view.width = width;
                 }
-                y += view.heights[index];
-            }
+                view.heights.resize(thread.items.len(), 0.0);
+                ui.add_space(20.0);
+                let mut y = 20.0;
+                for (index, item) in thread.items.iter().enumerate() {
+                    let before = index.checked_sub(1).and_then(|i| thread.items.get(i));
+                    let after = thread.items.get(index + 1);
+                    let height = view.heights[index];
+                    let visible = height == 0.0
+                        || (y + height >= viewport.min.y - MARGIN && y <= viewport.max.y + MARGIN);
+                    if visible {
+                        let top = ui.cursor().top();
+                        // `push_id`: widgets inside (cards you opened) keep
+                        // their state per item, even as items are added.
+                        ui.push_id(index, |ui| {
+                            let place = Place {
+                                first: !before.is_some_and(in_list),
+                                last: !after.is_some_and(in_list),
+                                held: waiting
+                                    && matches!(after, Some(Item::Approval { answer: None, .. })),
+                            };
+                            if let Some(clicked) =
+                                draw(ui, item, place, waiting, finished_ok, edited, reply)
+                            {
+                                click = Some(clicked);
+                            }
+                        });
+                        ui.add_space(gap(item, after));
+                        view.heights[index] = (ui.cursor().top() - top).max(1.0);
+                    } else {
+                        ui.add_space(height);
+                    }
+                    y += view.heights[index];
+                }
+                ui.add_space(12.0);
+            });
         });
     click
+}
+
+/// True if one of the agent's edits went through.
+fn edited(thread: &Thread) -> bool {
+    thread.items.iter().any(|item| {
+        matches!(item, Item::Card(card) if card.tool == "edit" && card.state == CardState::Ok)
+    })
+}
+
+/// The space after `item`. Tool calls in a row make one list.
+fn gap(item: &Item, after: Option<&Item>) -> f32 {
+    match (item, after) {
+        (_, None) => 0.0,
+        (a, Some(b)) if in_list(a) && in_list(b) => 0.0,
+        (Item::User(_), _) | (_, Some(Item::Reply(_) | Item::End { .. })) => 18.0,
+        (Item::Reply(_), _) => 18.0,
+        _ => 12.0,
+    }
+}
+
+/// True for the items drawn as rows of one list: tool calls and checks.
+fn in_list(item: &Item) -> bool {
+    matches!(item, Item::Card(_) | Item::Check { .. })
+}
+
+/// Where a row stands in its list: the first has the top corners round, the
+/// last the bottom ones.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    first: bool,
+    last: bool,
+    /// Its approval card is right below: it hasn't started yet.
+    held: bool,
 }
 
 fn draw(
     ui: &mut Ui,
     item: &Item,
+    place: Place,
     waiting: bool,
     finished_ok: bool,
+    edited: bool,
     reply: &mut String,
 ) -> Option<Click> {
-    let dark = ui.visuals().dark_mode;
+    let t = theme::of(ui);
     match item {
-        Item::User(text) => {
-            egui::Frame::new()
-                .fill(ui.visuals().faint_bg_color)
-                .corner_radius(6.0)
-                .inner_margin(8.0)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("You").small().weak());
-                    ui.label(text);
-                });
-        }
-        Item::Plan(steps) => {
-            ui.label(RichText::new("Plan").strong());
-            for step in steps {
-                // The agent doesn't say which plan step it's on, so the list
-                // is ticked off when the task is done (see LEARNING.md).
-                let mark = if finished_ok { "☑" } else { "☐" };
-                ui.label(format!("{mark} {step}"));
-            }
-        }
-        Item::Thinking { text, live } => {
-            let title = if *live { "Thinking…" } else { "Thought" };
-            egui::CollapsingHeader::new(RichText::new(title).weak())
-                .default_open(false)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(text).weak());
-                });
-            if *live {
-                // The last line, so you see it move while it's folded.
-                let last = text.lines().last().unwrap_or("");
-                ui.label(RichText::new(last).weak().small());
-            }
-        }
-        Item::Card(card) => {
-            let (mark, color) = match card.state {
-                CardState::Running => ("…", theme::ACCENT),
-                CardState::Ok => ("✔", theme::good(dark)),
-                CardState::Failed => ("✖", theme::bad(dark)),
-            };
-            egui::Frame::new()
-                .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let header = format!("{} {}", icon(card.tool), card.title);
-                    let id = ui.make_persistent_id("card");
-                    egui::collapsing_header::CollapsingState::load_with_default_open(
-                        ui.ctx(),
-                        id,
-                        false,
-                    )
-                    .show_header(ui, |ui| {
-                        ui.label(header);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if card.state == CardState::Running {
-                                ui.spinner();
-                            } else {
-                                ui.label(RichText::new(mark).color(color));
-                            }
-                        });
-                    })
-                    .body(|ui| detail(ui, &card.detail, dark));
-                });
-        }
-        Item::Check { passed, summary } => {
-            let (mark, color) = if *passed {
-                ("✔ Check passed", theme::good(dark))
-            } else {
-                ("✖ Check failed", theme::bad(dark))
-            };
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(mark).color(color).strong());
-                ui.label(RichText::new(summary).weak());
-            });
-        }
+        Item::User(text) => bubble(ui, text),
+        Item::Plan(steps) => plan(ui, steps, finished_ok),
+        Item::Thinking { text, live } => thinking(ui, text, *live),
+        Item::Card(card) => tool_call(ui, card, place),
+        Item::Check { passed, summary } => check(ui, *passed, summary, place),
         Item::Note(text) => {
-            ui.label(RichText::new(text).italics().weak());
+            ui.horizontal_top(|ui| {
+                ui.add_space(2.0);
+                widgets::icon(ui, Icon::Info, 15.0, t.text_3);
+                let text = RichText::new(text).size(13.0).color(t.text_2);
+                ui.add(Label::new(text).selectable(true).wrap());
+            });
         }
         Item::Approval {
             what,
             command,
             answer,
         } => {
-            return card_frame(ui, |ui| {
-                let mut click = None;
-                match command {
-                    Some(command) => {
-                        ui.label(RichText::new("Run this command?").strong());
-                        ui.label(RichText::new(command).code());
-                    }
-                    None => {
-                        ui.label(RichText::new("Allow this?").strong());
-                        ui.label(RichText::new(what).code());
-                    }
-                }
-                match answer {
-                    None if waiting => {
-                        ui.horizontal(|ui| {
-                            if ui.button("Allow once").clicked() {
-                                click = Some(Click::Decide(true));
-                            }
-                            if let Some(command) = command
-                                && ui
-                                    .button("Always allow this command")
-                                    .on_hover_text(
-                                        "Runs without asking from now on (Settings lists them)",
-                                    )
-                                    .clicked()
-                            {
-                                click = Some(Click::AlwaysAllow(command.clone()));
-                            }
-                            if ui.button("Deny").clicked() {
-                                click = Some(Click::Decide(false));
-                            }
-                        });
-                    }
-                    Some(true) => {
-                        ui.label(RichText::new("Allowed").color(theme::good(dark)));
-                    }
-                    _ => {
-                        ui.label(RichText::new("Denied").color(theme::bad(dark)));
-                    }
-                }
-                click
-            });
+            let what = command.as_ref().unwrap_or(what);
+            return match answer {
+                None if waiting => ask_frame(ui, |ui| approval(ui, what, command.is_some())),
+                Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
+                _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
+            };
         }
-        Item::Question { text, answer } => {
-            return card_frame(ui, |ui| {
-                let mut click = None;
-                ui.label(RichText::new("The model asks").small().weak());
-                inline_code(ui, text);
-                match answer {
-                    None if waiting => {
-                        ui.horizontal(|ui| {
-                            let field = ui.add(
-                                egui::TextEdit::singleline(reply)
-                                    .hint_text("Your answer (Enter sends; empty ends the run)")
-                                    .desired_width(ui.available_width() - 70.0),
-                            );
-                            let entered = field.lost_focus()
-                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            if ui.button("Send").clicked() || entered {
-                                click = Some(Click::Answer);
-                            }
-                        });
-                    }
-                    Some(answer) if !answer.is_empty() => {
-                        ui.label(format!("You: {answer}"));
-                    }
-                    _ => {
-                        ui.label(RichText::new("No answer").weak());
-                    }
-                }
-                click
-            });
-        }
+        Item::Question { text, answer } => match answer {
+            None if waiting => return ask_frame(ui, |ui| question(ui, text, reply)),
+            Some(answer) if !answer.is_empty() => {
+                markdown(ui, text);
+                ui.add_space(12.0);
+                bubble(ui, answer);
+            }
+            _ => {
+                markdown(ui, text);
+                ui.add_space(6.0);
+                return answered(ui, Icon::Cross, t.text_3, "You didn't answer");
+            }
+        },
         Item::CloseModels { text, answer } => {
-            return card_frame(ui, |ui| {
-                let mut click = None;
-                ui.label(text);
-                match answer {
-                    None if waiting => {
-                        ui.horizontal(|ui| {
-                            if ui.button("Close it").clicked() {
-                                click = Some(Click::Decide(true));
-                            }
-                            if ui.button("Keep it open").clicked() {
-                                click = Some(Click::Decide(false));
-                            }
-                        });
-                    }
-                    Some(true) => {
-                        ui.label(RichText::new("You said close it").weak());
-                    }
-                    _ => {
-                        ui.label(RichText::new("You kept it open").weak());
-                    }
-                }
-                click
-            });
+            return match answer {
+                None if waiting => ask_frame(ui, |ui| {
+                    ui.add(Label::new(RichText::new(text).size(14.0)).wrap());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if widgets::primary_button(ui, "Keep it open").clicked() {
+                            return Some(Click::Decide(false));
+                        }
+                        ui.button("Close it")
+                            .clicked()
+                            .then_some(Click::Decide(true))
+                    })
+                    .inner
+                }),
+                Some(true) => answered(ui, Icon::Check, t.good, "You approved closing the model"),
+                _ => answered(ui, Icon::Stop, t.text_3, "The model stayed open"),
+            };
         }
         Item::Limit { text, answer } => {
-            return card_frame(ui, |ui| {
-                let mut click = None;
-                ui.label(text);
-                match answer {
-                    None if waiting => {
-                        ui.horizontal(|ui| {
-                            if ui.button("Keep going").clicked() {
-                                click = Some(Click::Decide(true));
-                            }
-                            if ui.button("Stop").clicked() {
-                                click = Some(Click::Decide(false));
-                            }
-                        });
+            return match answer {
+                None if waiting => ask_frame(ui, |ui| {
+                    ui.add(Label::new(RichText::new(text).size(14.0)).wrap());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if widgets::primary_button(ui, "Keep going").clicked() {
+                            return Some(Click::Decide(true));
+                        }
+                        ui.button("Stop").clicked().then_some(Click::Decide(false))
+                    })
+                    .inner
+                }),
+                Some(true) => answered(ui, Icon::Check, t.good, "You said to keep going"),
+                _ => answered(ui, Icon::Stop, t.text_3, "You said to stop"),
+            };
+        }
+        Item::Reply(text) => markdown(ui, text),
+        // A model can say it fixed something without touching a file: the
+        // ending tells you, and isn't green then.
+        Item::End { text, ok: true } if !edited => {
+            let text = format!("{text} No files were edited.");
+            end(ui, &text, t.text_2, true);
+        }
+        Item::End { text, ok } => end(ui, text, if *ok { t.good } else { t.bad }, *ok),
+    }
+    None
+}
+
+/// Your words, in a bubble on the right.
+fn bubble(ui: &mut Ui, text: &str) {
+    let t = theme::of(ui);
+    let pad = vec2(14.0, 9.0);
+    let max = ui.available_width() * 0.82 - 2.0 * pad.x;
+    let font = FontId::proportional(14.0);
+    let galley = ui
+        .painter()
+        .layout(text.to_string(), font.clone(), t.text, max);
+    let size = galley.size() + 2.0 * pad;
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
+    let rect = Rect::from_min_size(pos2(line.right() - size.x, line.top()), size);
+    let corners = CornerRadius {
+        nw: 16,
+        ne: 16,
+        sw: 16,
+        se: 5,
+    };
+    ui.painter().rect_filled(rect, corners, t.raised);
+    let label = Label::new(RichText::new(text).font(font))
+        .selectable(true)
+        .wrap();
+    // A point wider than the text measured, so rounding can't wrap it again.
+    let inside = rect.shrink2(pad).expand2(vec2(1.0, 0.0));
+    widgets::at(ui, inside, |ui| ui.add(label));
+}
+
+fn plan(ui: &mut Ui, steps: &[String], done: bool) {
+    let t = theme::of(ui);
+    widgets::card(&t).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            widgets::section(ui, "Plan");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (text, color) = match (done, steps.len()) {
+                    (true, _) => ("Done".to_string(), t.good),
+                    (false, 1) => ("1 step".to_string(), t.text_3),
+                    (false, n) => (format!("{n} steps"), t.text_3),
+                };
+                ui.label(RichText::new(text).size(12.0).color(color));
+            });
+        });
+        ui.add_space(6.0);
+        for step in steps {
+            // From the top: the mark goes with the first line of a long step.
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                // The agent doesn't say which step it's on, so the list is
+                // ticked off when the task is done (see LEARNING.md).
+                if done {
+                    ui.painter()
+                        .circle_filled(rect.center(), 7.5, t.good.gamma_multiply(0.18));
+                    widgets::paint_icon(ui.painter(), rect.shrink(3.5), Icon::Check, t.good);
+                } else {
+                    ui.painter().circle_stroke(
+                        rect.center(),
+                        6.5,
+                        Stroke::new(1.5, t.border_strong),
+                    );
+                }
+                let text = RichText::new(step).size(13.5).color(t.text_2);
+                ui.add(Label::new(text).selectable(true).wrap());
+            });
+            ui.add_space(5.0);
+        }
+    });
+}
+
+/// The model's reasoning: one muted line, the rest on a click.
+fn thinking(ui: &mut Ui, text: &str, live: bool) {
+    let t = theme::of(ui);
+    let (response, mut open) = open_state(ui, false, 26.0, "Reasoning");
+    let rect = response.rect;
+    let mut inside = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let color = if response.hovered() {
+        t.text_2
+    } else {
+        t.text_3
+    };
+    if live {
+        inside.add(egui::Spinner::new().size(13.0).color(t.accent));
+    } else {
+        let chevron = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        widgets::icon(&mut inside, chevron, 13.0, color);
+    }
+    let title = if live { "Thinking" } else { "Thought" };
+    inside.label(RichText::new(title).size(13.0).color(t.text_2));
+    if !open {
+        // While it streams, its last line: you see it move.
+        let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+        let shown = if live {
+            lines.next_back()
+        } else {
+            lines.next()
+        };
+        let preview = RichText::new(shown.unwrap_or_default())
+            .size(13.0)
+            .color(color);
+        inside.add(Label::new(preview).truncate());
+    }
+    if response.clicked() {
+        open = toggle(ui, open);
+    }
+    if open {
+        ui.add_space(4.0);
+        let text = RichText::new(text).size(13.0).color(t.text_2);
+        let shown = egui::Frame::new()
+            .inner_margin(Margin {
+                left: 20,
+                right: 0,
+                top: 2,
+                bottom: 2,
+            })
+            .show(ui, |ui| ui.add(Label::new(text).selectable(true).wrap()));
+        // A line down the left side, like a quote.
+        let edge = shown.response.rect;
+        ui.painter().vline(
+            edge.left() + 6.0,
+            edge.y_range(),
+            Stroke::new(2.0, t.border),
+        );
+    }
+}
+
+/// A clickable line whose open state is remembered (until the window
+/// closes): the response, and whether it's open now.
+fn open_state(ui: &mut Ui, default: bool, height: f32, name: &str) -> (egui::Response, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let id = ui.scope_id().with("open");
+    let response = ui.interact(rect, id, Sense::click());
+    let open = ui.data(|data| data.get_temp(id)).unwrap_or(default);
+    let name = name.to_string();
+    response.widget_info(move || {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, name.clone());
+        info.selected = Some(open);
+        info
+    });
+    (response, open)
+}
+
+fn toggle(ui: &Ui, open: bool) -> bool {
+    ui.data_mut(|data| data.insert_temp(ui.scope_id().with("open"), !open));
+    !open
+}
+
+/// A tool call as a row of the list, and what it returned below it when
+/// open. A failed one opens by itself: that's the output you want to see.
+fn tool_call(ui: &mut Ui, card: &Card, place: Place) {
+    let t = theme::of(ui);
+    let mut head = headline(card);
+    let held = place.held && card.state == CardState::Running;
+    if held {
+        head.verb = wanted(card.tool).to_string();
+    }
+    let can_open = !card.detail.is_empty();
+    let failed = card.state == CardState::Failed;
+    list_row(
+        ui,
+        place,
+        can_open && failed,
+        can_open,
+        |ui, open| {
+            widgets::icon(ui, tool_icon(card.tool), 15.0, t.text_3);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if can_open {
+                    let chevron = if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    };
+                    widgets::icon(ui, chevron, 12.0, t.text_3);
+                }
+                match card.state {
+                    CardState::Running if held => {
+                        widgets::icon(ui, Icon::Bullet, 14.0, t.warn);
                     }
-                    Some(true) => {
-                        ui.label(RichText::new("You said go on").weak());
+                    CardState::Running => {
+                        ui.add(egui::Spinner::new().size(14.0).color(t.accent));
                     }
-                    _ => {
-                        ui.label(RichText::new("You said stop").weak());
+                    CardState::Ok => {
+                        widgets::icon(ui, Icon::Check, 14.0, t.good);
+                    }
+                    CardState::Failed => {
+                        widgets::icon(ui, Icon::Cross, 14.0, t.bad);
                     }
                 }
-                click
+                if !head.meta.is_empty() {
+                    ui.label(RichText::new(&head.meta).size(12.0).color(t.text_3));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let job = title(ui, &head.verb, t.text, &head.rest);
+                    ui.add(Label::new(job).truncate());
+                });
             });
-        }
-        Item::Reply(text) => {
-            ui.add_space(4.0);
-            inline_code(ui, text);
-        }
-        Item::End { text, ok } => {
-            let color = if *ok {
-                theme::good(dark)
+        },
+        |ui| {
+            if let Some(error) = &head.error {
+                let text = RichText::new(error).size(13.0).color(t.bad);
+                ui.add(Label::new(text).selectable(true).wrap());
             } else {
-                theme::bad(dark)
-            };
-            ui.label(RichText::new(text).color(color).strong());
+                output(ui, &card.detail);
+            }
+        },
+    );
+}
+
+fn check(ui: &mut Ui, passed: bool, summary: &str, place: Place) {
+    let t = theme::of(ui);
+    let (icon, color, text) = if passed {
+        (Icon::Check, t.good, "Check passed")
+    } else {
+        (Icon::Cross, t.bad, "Check failed")
+    };
+    let (what, meta) = split_meta(summary.split_once(' ').map_or(summary, |(_, rest)| rest));
+    list_row(
+        ui,
+        place,
+        false,
+        false,
+        |ui, _| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+            ui.painter()
+                .circle_filled(rect.center(), 8.0, color.gamma_multiply(0.18));
+            widgets::paint_icon(ui.painter(), rect.shrink(3.0), icon, color);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !meta.is_empty() {
+                    ui.label(RichText::new(&meta).size(12.0).color(t.text_3));
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let job = title(ui, text, color, &what);
+                    ui.add(Label::new(job).truncate());
+                });
+            });
+        },
+        |_| {},
+    );
+}
+
+/// One row of a list of tool calls. A list is drawn row by row (each row is
+/// one item of the thread), so each row draws its own part of the outline:
+/// round corners at the ends only, and an edge shared with the row above.
+fn list_row(
+    ui: &mut Ui,
+    place: Place,
+    open_by_default: bool,
+    can_open: bool,
+    header: impl FnOnce(&mut Ui, bool),
+    body: impl FnOnce(&mut Ui),
+) {
+    let t = theme::of(ui);
+    let (response, mut open) = open_state(ui, open_by_default, 38.0, "Tool call");
+    let rect = response.rect;
+    let top = if place.first {
+        rect.top()
+    } else {
+        rect.top() - 1.0
+    };
+    let round = |on: bool| if on { 10 } else { 0 };
+    let corners = |bottom: bool| CornerRadius {
+        nw: round(place.first),
+        ne: round(place.first),
+        sw: round(bottom),
+        se: round(bottom),
+    };
+    open &= can_open;
+    if can_open && response.hovered() {
+        let fill = corners(place.last && !open);
+        ui.painter().rect_filled(rect, fill, t.surface);
+    }
+    let mut inside = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(12.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    inside.spacing_mut().item_spacing.x = 10.0;
+    header(&mut inside, open);
+    if can_open && response.clicked() {
+        open = toggle(ui, open);
+    }
+    if open {
+        let frame = egui::Frame::new()
+            .fill(t.code)
+            .corner_radius(CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: round(place.last),
+                se: round(place.last),
+            })
+            .inner_margin(Margin::symmetric(14, 10));
+        let shown = frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+        let line = shown.response.rect;
+        ui.painter()
+            .hline(line.x_range(), line.top(), Stroke::new(1.0, t.border));
+    }
+    let bottom = ui.cursor().top();
+    let outline = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), bottom));
+    ui.painter().rect_stroke(
+        outline,
+        corners(place.last),
+        Stroke::new(1.0, t.border),
+        StrokeKind::Inside,
+    );
+}
+
+/// A row's title: the verb in semibold, the rest with its code and counts.
+fn title(ui: &Ui, verb: &str, color: Color32, rest: &str) -> LayoutJob {
+    let t = theme::of(ui);
+    let mut job = LayoutJob::default();
+    let style = ui.style();
+    let mut add = |text: RichText| {
+        text.append_to(&mut job, style, egui::FontSelection::Default, Align::Center);
+    };
+    add(theme::semibold(format!("{verb} ")).size(13.5).color(color));
+    for (kind, part) in spans(rest) {
+        let part = RichText::new(part).size(13.5);
+        add(match kind {
+            Span::Text => part.color(t.text_2),
+            Span::Code => part.code().size(12.5).color(t.text),
+            Span::Added => part.color(t.good),
+            Span::Removed => part.color(t.bad),
+        });
+    }
+    job
+}
+
+/// A card's title, taken apart: "Ran `cargo test`: exit 101 in 2.1 s" is
+/// "Ran", "`cargo test`" and "exit 101 · 2.1 s".
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Headline {
+    verb: String,
+    rest: String,
+    /// For the right-hand side.
+    meta: String,
+    /// Why the call didn't run at all.
+    error: Option<String>,
+}
+
+fn headline(card: &Card) -> Headline {
+    // While it runs (and if it couldn't), the title is the call as the agent
+    // describes it: "edit src/lib.rs". After, it's the tool's summary.
+    if let Some(rest) = card.title.strip_prefix(card.tool) {
+        let rest = rest.trim_start_matches(':').trim_start();
+        let (create, rest) = match rest.strip_prefix("create ") {
+            Some(path) if card.tool == "edit" => (true, path),
+            _ => (false, rest),
+        };
+        let failed = card.state == CardState::Failed;
+        let (rest, error) = if failed {
+            match split_colon(rest) {
+                Some((what, error)) => (what, Some(error.to_string())),
+                None => (rest, None),
+            }
+        } else {
+            (rest, None)
+        };
+        let verb = match (card.tool, create, failed) {
+            ("read_file", _, false) => "Reading",
+            ("read_file", _, true) => "Couldn't read",
+            ("list_dir", _, false) => "Listing",
+            ("list_dir", _, true) => "Couldn't list",
+            ("search", _, false) => "Searching",
+            ("search", _, true) => "Couldn't search",
+            ("edit", true, false) => "Creating",
+            ("edit", true, true) => "Couldn't create",
+            ("edit", false, false) => "Editing",
+            ("edit", false, true) => "Couldn't edit",
+            ("run_command", _, false) => "Running",
+            ("run_command", _, true) => "Couldn't run",
+            (_, _, false) => "Working",
+            (_, _, true) => "Failed",
+        };
+        return Headline {
+            verb: verb.to_string(),
+            rest: rest.to_string(),
+            meta: String::new(),
+            error,
+        };
+    }
+    let (verb, rest) = card.title.split_once(' ').unwrap_or((&card.title, ""));
+    let (rest, meta) = split_meta(rest);
+    Headline {
+        verb: verb.to_string(),
+        rest,
+        meta,
+        error: None,
+    }
+}
+
+/// The verb of a call that waits for your approval.
+fn wanted(tool: &str) -> &'static str {
+    match tool {
+        "run_command" => "Wants to run",
+        "edit" => "Wants to edit",
+        _ => "Waiting",
+    }
+}
+
+/// The details a summary ends with, for the right-hand side of its row.
+fn split_meta(rest: &str) -> (String, String) {
+    if let Some((what, meta)) = split_colon(rest) {
+        return (what.to_string(), meta.replacen(" in ", " · ", 1));
+    }
+    if let Some((what, lines)) = rest.split_once(", lines ") {
+        return (what.to_string(), format!("lines {lines}"));
+    }
+    (rest.to_string(), String::new())
+}
+
+/// Splits at the first ": " that isn't inside `code`.
+fn split_colon(text: &str) -> Option<(&str, &str)> {
+    let mut code = false;
+    for (at, letter) in text.char_indices() {
+        match letter {
+            '`' => code = !code,
+            ':' if !code && text[at..].starts_with(": ") => {
+                return Some((&text[..at], &text[at + 2..]));
+            }
+            _ => {}
         }
     }
     None
 }
 
-/// A card that needs you: framed in the accent color.
-fn card_frame(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> Option<Click>) -> Option<Click> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    Text,
+    Code,
+    Added,
+    Removed,
+}
+
+/// `code`, and line counts (+3, -1), apart from the text around them.
+fn spans(text: &str) -> Vec<(Span, String)> {
+    let mut found: Vec<(Span, String)> = Vec::new();
+    for (index, part) in text.split('`').enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if index % 2 == 1 {
+            found.push((Span::Code, part.to_string()));
+            continue;
+        }
+        for word in part.split_inclusive(' ') {
+            let bare = word.trim_end();
+            let count = |sign: char| {
+                bare.strip_prefix(sign)
+                    .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+            };
+            if count('+') {
+                found.push((Span::Added, word.to_string()));
+            } else if count('-') {
+                found.push((Span::Removed, word.replacen('-', "−", 1)));
+            } else if let Some((Span::Text, last)) = found.last_mut() {
+                last.push_str(word);
+            } else {
+                found.push((Span::Text, word.to_string()));
+            }
+        }
+    }
+    found
+}
+
+pub fn tool_icon(tool: &str) -> Icon {
+    match tool {
+        "read_file" => Icon::File,
+        "list_dir" => Icon::Folder,
+        "search" => Icon::Search,
+        "edit" => Icon::Pencil,
+        "run_command" => Icon::Terminal,
+        _ => Icon::Bullet,
+    }
+}
+
+/// A tool's result: monospace, scrollable, diff lines in color. Only the
+/// visible lines are laid out.
+fn output(ui: &mut Ui, text: &str) {
+    let t = theme::of(ui);
+    let font = FontId::monospace(12.0);
+    let height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let lines: Vec<&str> = text.lines().collect();
+    ui.spacing_mut().item_spacing.y = 3.0;
+    ScrollArea::both()
+        .max_height(280.0)
+        .auto_shrink([false, true])
+        .show_rows(ui, height, lines.len(), |ui, range| {
+            for line in &lines[range] {
+                let color = if line.starts_with('+') && !line.starts_with("+++") {
+                    t.good
+                } else if line.starts_with('-') && !line.starts_with("---") {
+                    t.bad
+                } else if line.starts_with("@@") {
+                    t.info
+                } else {
+                    t.text_2
+                };
+                // An empty line still takes a row.
+                let line = if line.is_empty() { " " } else { line };
+                let text = RichText::new(line.replace('\t', "    "))
+                    .font(font.clone())
+                    .color(color);
+                ui.add(Label::new(text).selectable(true).extend());
+            }
+        });
+}
+
+/// A card that waits for you: outlined and tinted in the accent color.
+fn ask_frame(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> Option<Click>) -> Option<Click> {
+    let t = theme::of(ui);
     egui::Frame::new()
-        .stroke(egui::Stroke::new(1.5, theme::ACCENT))
-        .corner_radius(6.0)
-        .inner_margin(8.0)
+        .fill(t.accent_soft)
+        .stroke(Stroke::new(1.0, t.accent))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             contents(ui)
@@ -325,72 +778,264 @@ fn card_frame(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> Option<Click>) -> O
         .inner
 }
 
-/// A tool's result in full: monospace, scrollable, diff lines in color.
-fn detail(ui: &mut Ui, text: &str, dark: bool) {
-    if text.is_empty() {
-        ui.label(RichText::new("(no output)").weak());
-        return;
-    }
-    egui::ScrollArea::both()
-        .max_height(260.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            for line in text.lines() {
-                let color = if line.starts_with('+') && !line.starts_with("+++") {
-                    Some(theme::good(dark))
-                } else if line.starts_with('-') && !line.starts_with("---") {
-                    Some(theme::bad(dark))
-                } else {
-                    None
-                };
-                let mut text = RichText::new(line).monospace();
-                if let Some(color) = color {
-                    text = text.color(color);
-                }
-                ui.add(egui::Label::new(text).extend());
-            }
-        });
-}
-
-/// Text with `code` in backticks shown in the code font.
-pub fn inline_code(ui: &mut Ui, text: &str) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (index, part) in text.split('`').enumerate() {
-            if part.is_empty() {
-                continue;
-            }
-            if index % 2 == 1 {
-                ui.label(RichText::new(part).code());
+fn approval(ui: &mut Ui, what: &str, is_command: bool) -> Option<Click> {
+    let t = theme::of(ui);
+    let mut click = None;
+    ui.horizontal(|ui| {
+        widgets::icon(
+            ui,
+            if is_command {
+                Icon::Terminal
             } else {
-                ui.label(part);
-            }
+                Icon::Pencil
+            },
+            16.0,
+            t.accent,
+        );
+        let title = if is_command {
+            "Run this command?"
+        } else {
+            "Allow this?"
+        };
+        ui.label(theme::semibold(title).size(14.5));
+    });
+    ui.add_space(10.0);
+    widgets::code_line(ui, what);
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if widgets::primary_button(ui, "Allow once").clicked() {
+            click = Some(Click::Decide(true));
+        }
+        if is_command
+            && ui
+                .button("Always allow this command")
+                .on_hover_text("Runs without asking from now on (Settings lists them)")
+                .clicked()
+        {
+            click = Some(Click::AlwaysAllow(what.to_string()));
+        }
+        if widgets::ghost_button(ui, "Deny").clicked() {
+            click = Some(Click::Decide(false));
+        }
+        // Where there's room.
+        if ui.available_width() > 150.0 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let hint = RichText::new("The agent waits for you")
+                    .size(12.0)
+                    .color(t.text_3);
+                ui.label(hint);
+            });
         }
     });
+    click
 }
 
-/// The icon in front of a tool call's card.
-pub fn icon(tool: &str) -> &'static str {
-    match tool {
-        "read_file" => "📄",
-        "list_dir" => "📂",
-        "search" => "🔍",
-        "edit" => "✏",
-        "run_command" => "▶",
-        _ => "•",
+fn question(ui: &mut Ui, text: &str, reply: &mut String) -> Option<Click> {
+    let t = theme::of(ui);
+    let mut click = None;
+    ui.horizontal(|ui| {
+        widgets::icon(ui, Icon::Info, 16.0, t.accent);
+        ui.label(theme::semibold("The model asks").size(14.5));
+    });
+    ui.add_space(8.0);
+    markdown(ui, text);
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        let field = ui.add(
+            TextEdit::singleline(reply)
+                .hint_text("Your answer (empty ends the run)")
+                .margin(Margin::symmetric(10, 6))
+                .desired_width((ui.available_width() - 76.0).max(60.0)),
+        );
+        let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if widgets::primary_button(ui, "Send").clicked() || entered {
+            click = Some(Click::Answer);
+        }
+    });
+    click
+}
+
+/// What you decided, as one muted line.
+fn answered(ui: &mut Ui, icon: Icon, color: Color32, text: &str) -> Option<Click> {
+    ui.horizontal(|ui| {
+        ui.add_space(2.0);
+        widgets::icon(ui, icon, 14.0, color);
+        let job = widgets::inline_code(ui, text, 13.0, theme::of(ui).text_2);
+        ui.add(Label::new(job).truncate());
+    });
+    None
+}
+
+/// How the run ended, between two lines.
+fn end(ui: &mut Ui, text: &str, color: Color32, ok: bool) {
+    let t = theme::of(ui);
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    // Long endings (an error) are cut here and shown whole on hover.
+    let width = galley.size().x.min(rect.width() - 60.0).max(0.0);
+    let start = rect.center().x - (width + 20.0) / 2.0;
+    let icon = Rect::from_center_size(pos2(start + 7.0, rect.center().y), Vec2::splat(13.0));
+    widgets::paint_icon(
+        ui.painter(),
+        icon,
+        if ok { Icon::Check } else { Icon::Cross },
+        color,
+    );
+    let words = Rect::from_min_size(pos2(start + 20.0, rect.top()), vec2(width, rect.height()));
+    ui.painter().with_clip_rect(words).galley(
+        words.left_center() - vec2(0.0, galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    let line = Stroke::new(1.0, t.border);
+    let y = rect.center().y;
+    ui.painter().hline(rect.left()..=(start - 12.0), y, line);
+    ui.painter()
+        .hline((words.right() + 12.0)..=rect.right(), y, line);
+    response.on_hover_text(text);
+}
+
+/// The model's answers come as Markdown: this draws the parts models use
+/// (paragraphs, headings, lists, code), and shows the rest as it is.
+pub fn markdown(ui: &mut Ui, text: &str) {
+    let t = theme::of(ui);
+    let mut fence: Option<String> = None;
+    for line in text.lines() {
+        if let Some(code) = &mut fence {
+            if line.trim_start().starts_with("```") {
+                widgets::code_line(ui, code.trim_end());
+                ui.add_space(8.0);
+                fence = None;
+            } else {
+                code.push_str(line);
+                code.push('\n');
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            fence = Some(String::new());
+        } else if trimmed.is_empty() {
+            ui.add_space(8.0);
+        } else if let Some(heading) = trimmed.strip_prefix('#') {
+            ui.add_space(4.0);
+            let heading = heading.trim_start_matches('#').trim();
+            ui.label(theme::semibold(heading).size(15.5));
+            ui.add_space(4.0);
+        } else {
+            let indent = ((line.len() - trimmed.len()) / 2) as f32 * 14.0;
+            let item = ["- ", "* "]
+                .iter()
+                .find_map(|mark| trimmed.strip_prefix(mark));
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let text = match item {
+                    Some(item) => {
+                        ui.add_space(6.0 + indent);
+                        let (rect, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 2.0, t.text_2);
+                        item
+                    }
+                    None => trimmed,
+                };
+                let job = widgets::inline_code(ui, &text.replace("**", ""), 14.0, t.text);
+                ui.add(Label::new(job).selectable(true).wrap());
+            });
+            ui.add_space(3.0);
+        }
+    }
+    // A fence the model never closed.
+    if let Some(code) = fence {
+        widgets::code_line(ui, code.trim_end());
     }
 }
 
-/// A button showing only an icon, with a name for screen readers and a
-/// tooltip (the plan: labels on icon-only buttons).
-pub fn icon_button(ui: &mut Ui, icon: &str, name: &str) -> egui::Response {
-    let response = ui.button(icon).on_hover_text(name);
-    name_widget(&response, egui::Role::Button, name);
-    response
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Names a widget for screen readers (and tests) without showing the name.
-pub fn name_widget(response: &egui::Response, role: egui::Role, name: &str) {
-    let enabled = response.enabled();
-    response.widget_info(|| egui::WidgetInfo::labeled(role, enabled, name));
+    #[test]
+    fn only_an_edit_that_went_through_counts() {
+        let mut thread = Thread::new("fix it");
+        assert!(!edited(&thread));
+        for (tool, state) in [("read_file", CardState::Ok), ("edit", CardState::Failed)] {
+            thread.items.push(Item::Card(card(tool, "", state)));
+        }
+        assert!(!edited(&thread));
+        thread
+            .items
+            .push(Item::Card(card("edit", "", CardState::Ok)));
+        assert!(edited(&thread));
+    }
+
+    fn card(tool: &'static str, title: &str, state: CardState) -> Card {
+        Card {
+            step: 1,
+            tool,
+            title: title.to_string(),
+            detail: String::new(),
+            state,
+        }
+    }
+
+    fn parts(tool: &'static str, title: &str, state: CardState) -> [String; 3] {
+        let head = headline(&card(tool, title, state));
+        [head.verb, head.rest, head.meta]
+    }
+
+    #[test]
+    fn finished_calls_show_their_numbers_on_the_right() {
+        use CardState::{Failed, Ok};
+        assert_eq!(
+            parts("run_command", "Ran `cargo test`: exit 101 in 2.1 s", Failed),
+            ["Ran", "`cargo test`", "exit 101 · 2.1 s"]
+        );
+        assert_eq!(
+            parts("read_file", "Read src/lib.rs, lines 1-9 of 9", Ok),
+            ["Read", "src/lib.rs", "lines 1-9 of 9"]
+        );
+        assert_eq!(
+            parts("search", "Searched `a: b` in src: 3 matches", Ok),
+            ["Searched", "`a: b` in src", "3 matches"]
+        );
+        assert_eq!(
+            parts("edit", "Edited src/lib.rs +1 -1", Ok),
+            ["Edited", "src/lib.rs +1 -1", ""]
+        );
+    }
+
+    #[test]
+    fn running_and_failed_calls_are_worded_for_people() {
+        use CardState::{Failed, Running};
+        assert_eq!(
+            parts("run_command", "run_command `cargo test`", Running),
+            ["Running", "`cargo test`", ""]
+        );
+        assert_eq!(
+            parts("edit", "edit: create src/new.rs", Running),
+            ["Creating", "src/new.rs", ""]
+        );
+        let failed = headline(&card("edit", "edit src/lib.rs: no such text", Failed));
+        assert_eq!(failed.verb, "Couldn't edit");
+        assert_eq!(failed.rest, "src/lib.rs");
+        assert_eq!(failed.error.as_deref(), Some("no such text"));
+    }
+
+    #[test]
+    fn counts_and_code_stand_out_in_a_title() {
+        let found = spans("src/a-b.rs +12 -3 and `x -1`");
+        let kinds: Vec<(Span, &str)> = found.iter().map(|(k, s)| (*k, s.as_str())).collect();
+        assert_eq!(
+            kinds,
+            [
+                (Span::Text, "src/a-b.rs "),
+                (Span::Added, "+12 "),
+                (Span::Removed, "−3 "),
+                (Span::Text, "and "),
+                (Span::Code, "x -1"),
+            ]
+        );
+    }
 }

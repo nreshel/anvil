@@ -70,49 +70,73 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The context budget as a segmented bar: system prompt, repo map, files
-/// and task, history; the rest is free.
+/// The context budget: a bar with a part each for the system prompt, the repo
+/// map, the files and task, and the history, then the numbers.
 pub fn budget_meter(ui: &mut Ui, budget: &Budget) {
-    let size = egui::vec2(140.0, 10.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
-    let total = budget.total.max(1) as f32;
-    let parts = segments(budget);
-    let mut x = rect.left();
-    for (tokens, color, _) in &parts {
-        let width = rect.width() * (*tokens as f32 / total).min(1.0);
-        let part =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, rect.height()));
-        painter.rect_filled(part.intersect(rect), 0.0, *color);
-        x += width;
-    }
+    let t = theme::of(ui);
+    let parts = segments(budget, &t);
     let used: usize = parts.iter().map(|(tokens, _, _)| tokens).sum();
+    let response = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 5.0), egui::Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(rect, 2.5, t.border_strong);
+            let total = budget.total.max(1) as f32;
+            let mut x = rect.left();
+            for (index, (tokens, color, _)) in parts.iter().enumerate() {
+                let width = rect.width() * (*tokens as f32 / total).min(1.0);
+                let part = egui::Rect::from_min_size(
+                    egui::pos2(x, rect.top()),
+                    egui::vec2(width, rect.height()),
+                );
+                // The first part starts where the track's round end does.
+                let round = if index == 0 { 2 } else { 0 };
+                let corners = egui::CornerRadius {
+                    nw: round,
+                    sw: round,
+                    ne: 0,
+                    se: 0,
+                };
+                painter.rect_filled(part.intersect(rect), corners, *color);
+                x += width;
+            }
+            let text = format!("{} / {}", short(used), short(budget.total));
+            ui.label(egui::RichText::new(text).size(12.0).color(t.text_2));
+        })
+        .response;
     response.on_hover_ui(|ui| {
-        ui.label(format!("Context: {used} of {} tokens", budget.total));
+        ui.label(format!("The prompt: {used} of {} tokens", budget.total));
         for (tokens, color, name) in parts {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("■").color(color));
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, color);
                 ui.label(format!("{name}: {tokens}"));
             });
         }
     });
 }
 
-fn segments(budget: &Budget) -> [(usize, Color32, &'static str); 4] {
+/// "1.9k" for 1890, "16k" for 16384.
+fn short(tokens: usize) -> String {
+    match tokens {
+        0..1000 => tokens.to_string(),
+        1000..10_000 => format!("{:.1}k", tokens as f64 / 1000.0),
+        _ => format!("{}k", tokens / 1000),
+    }
+}
+
+fn segments(budget: &Budget, t: &theme::Tokens) -> [(usize, Color32, &'static str); 4] {
     [
-        (
-            budget.system,
-            Color32::from_rgb(0x8A, 0x8F, 0x98),
-            "system prompt",
-        ),
-        (budget.map, Color32::from_rgb(0x4C, 0x9A, 0xF2), "repo map"),
+        (budget.system, t.text_3, "System prompt"),
+        (budget.map, t.info, "Repo map"),
         (
             budget.files,
             Color32::from_rgb(0x9B, 0x6C, 0xD9),
-            "files and task",
+            "Files and task",
         ),
-        (budget.history, theme::ACCENT, "history"),
+        (budget.history, t.accent, "History"),
     ]
 }
 
@@ -126,5 +150,12 @@ mod tests {
         assert_eq!(parse_memory("812, 16311\n420, 8192\n"), Some((812, 16311)));
         assert_eq!(parse_memory("No devices were found\n"), None);
         assert_eq!(parse_memory(""), None);
+    }
+
+    #[test]
+    fn token_counts_are_short() {
+        assert_eq!(short(459), "459");
+        assert_eq!(short(1890), "1.9k");
+        assert_eq!(short(16384), "16k");
     }
 }

@@ -4,6 +4,12 @@
 //! `App::ui` runs every frame. It takes in what the runs sent, then draws
 //! everything from the app's data. Clicks change the data; the next frame
 //! shows the change.
+//!
+//! Here: the app's data, starting runs, the commands. The drawing is in
+//! `layout` (the window's parts) and `dialogs` (Ctrl+K, Settings).
+
+mod dialogs;
+mod layout;
 
 use std::path::{Path, PathBuf};
 
@@ -15,18 +21,17 @@ use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
 use anvil_setup::{Build, SetupError, agent_settings, client_for, tool_settings};
 use anvil_tools::Toolbox;
 use anyhow::{Context as _, Result, bail};
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Ui};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::oneshot;
 
-use crate::changes::{self, Finished, Request};
-use crate::models::{self, Light, Models, State};
-use crate::palette::{self, Command, Palette};
-use crate::status::{Gpu, budget_meter};
+use crate::changes::{Finished, Request};
+use crate::models::{self, Models, State};
+use crate::palette::{Command, Palette};
+use crate::status::Gpu;
 use crate::task::Task;
-use crate::thread::{Item, Status};
-use crate::view::{self, Click};
+use crate::thread::Item;
 use crate::{demo, theme};
 
 /// From the command line.
@@ -60,13 +65,9 @@ impl Mode {
 
     fn help(self) -> &'static str {
         match self {
-            Mode::Ask => {
-                "Read-only: the agent reads and answers, but edits nothing and runs nothing"
-            }
-            Mode::Agent => "Edits in the sandbox; asks before running commands",
-            Mode::Auto => {
-                "Edits, and the allowed commands (anvil.toml, and those you always allow) run without asking"
-            }
+            Mode::Ask => "Reads and answers; changes nothing",
+            Mode::Agent => "Edits in a sandbox you review; asks before running commands",
+            Mode::Auto => "Edits in a sandbox you review; commands you allow run without asking",
         }
     }
 }
@@ -86,6 +87,9 @@ pub struct Prefs {
     pub everyday: Option<String>,
     pub coding: Option<String>,
     pub show_changes: bool,
+    /// The Changes panel shows old and new side by side, not one above the
+    /// other.
+    pub split_diff: bool,
     /// Work in a sandbox when the project is a git repository.
     pub sandbox: bool,
     /// Overrides for new tasks; None (or "") keeps anvil.toml's.
@@ -107,6 +111,7 @@ impl Default for Prefs {
             everyday: None,
             coding: None,
             show_changes: true,
+            split_diff: false,
             sandbox: true,
             reasoning_effort: None,
             max_steps: None,
@@ -126,8 +131,15 @@ pub struct App {
     prefs: Prefs,
     tasks: Vec<Task>,
     current: Option<usize>,
+    /// The window has no room for the run and its changes side by side: it
+    /// shows one of them, the changes if `changes_over`.
+    narrow: bool,
+    changes_over: bool,
     composer: String,
     focus_composer: bool,
+    /// The field for a folder's path is open (and gets the focus).
+    opening: bool,
+    focus_path: bool,
     project_input: String,
     /// The project's files, for @ suggestions.
     files: Vec<String>,
@@ -176,8 +188,12 @@ impl App {
             prefs,
             tasks: Vec::new(),
             current: None,
+            narrow: false,
+            changes_over: false,
             composer: String::new(),
             focus_composer: true,
+            opening: false,
+            focus_path: false,
             project_input: String::new(),
             files: Vec::new(),
             files_job: None,
@@ -231,6 +247,16 @@ impl App {
         self.files_job = Some(job);
     }
 
+    /// Whether the changes show, to read or to change. A wide window
+    /// remembers it; a narrow one starts every task with the run.
+    fn changes_shown(&mut self) -> &mut bool {
+        if self.narrow {
+            &mut self.changes_over
+        } else {
+            &mut self.prefs.show_changes
+        }
+    }
+
     fn current_task(&mut self) -> Option<&mut Task> {
         self.current.and_then(|index| self.tasks.get_mut(index))
     }
@@ -272,7 +298,7 @@ impl App {
             return;
         }
         let Some(project) = self.prefs.project.clone() else {
-            self.error = Some("Open a project folder first (left).".into());
+            self.error = Some("Open a project folder first, on the left.".into());
             return;
         };
         let started = if self.demo {
@@ -286,6 +312,7 @@ impl App {
             Ok(task) => {
                 self.tasks.push(task);
                 self.current = Some(self.tasks.len() - 1);
+                self.changes_over = false;
                 self.composer.clear();
                 self.error = None;
             }
@@ -383,7 +410,10 @@ impl App {
                     task.stop();
                 }
             }
-            Command::ToggleChanges => self.prefs.show_changes = !self.prefs.show_changes,
+            Command::ToggleChanges => {
+                let shown = self.changes_shown();
+                *shown = !*shown;
+            }
             Command::Apply => self.review(Request::Apply),
             Command::Discard => self.review(Request::Discard),
             Command::UndoApply => self.review(Request::Undo),
@@ -458,13 +488,19 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (palette, send, escape) = ctx.input_mut(|input| {
+        let (palette, new_task, send, escape) = ctx.input_mut(|input| {
+            let mut pressed =
+                |key| input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key));
             (
-                input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K)),
-                input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)),
+                pressed(Key::K),
+                pressed(Key::N),
+                pressed(Key::Enter),
                 input.key_pressed(Key::Escape),
             )
         });
+        if new_task {
+            self.run(Command::NewTask, ctx);
+        }
         if palette {
             self.palette = match self.palette {
                 Some(_) => None,
@@ -480,6 +516,8 @@ impl App {
                 self.palette = None;
             } else if self.settings_open {
                 self.settings_open = false;
+            } else if self.opening {
+                self.opening = false;
             } else {
                 self.run(Command::Stop, ctx);
             }
@@ -512,594 +550,6 @@ impl App {
             self.files_job = None;
         }
     }
-
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.heading(RichText::new("Anvil").color(theme::ACCENT).strong());
-        ui.add_space(4.0);
-        ui.label(RichText::new("Project").small().weak());
-        let shown = self
-            .prefs
-            .project
-            .as_deref()
-            .map_or("none".to_string(), folder_name);
-        let mut chosen = None;
-        let picker = egui::ComboBox::from_id_salt("project")
-            .selected_text(shown)
-            .width(ui.available_width() - 8.0)
-            .show_ui(ui, |ui| {
-                for project in &self.prefs.projects {
-                    let current = self.prefs.project.as_ref() == Some(project);
-                    if ui
-                        .selectable_label(current, project.display().to_string())
-                        .clicked()
-                    {
-                        chosen = Some(project.clone());
-                    }
-                }
-            })
-            .response;
-        view::name_widget(&picker, egui::Role::ComboBox, "Project");
-        // Right to left: the button takes its width first, the field the rest.
-        // (Sized by hand, the row was 2 points too wide and the panel grew to
-        // fit it, every frame.)
-        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
-        let layout = egui::Layout::right_to_left(egui::Align::Center);
-        ui.allocate_ui_with_layout(row, layout, |ui| {
-            let open = ui.button("Open");
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut self.project_input)
-                    .hint_text("Open a folder (path)…")
-                    .desired_width(ui.available_width()),
-            );
-            let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-            if (open.clicked() || entered) && !self.project_input.trim().is_empty() {
-                chosen = Some(PathBuf::from(self.project_input.trim()));
-                self.project_input.clear();
-            }
-        });
-        if let Some(project) = chosen {
-            self.open_project(project);
-        }
-        ui.separator();
-        if ui
-            .button("+ New task")
-            .on_hover_text("Ctrl+K for every command")
-            .clicked()
-        {
-            self.current = None;
-            self.focus_composer = true;
-        }
-        ui.add_space(4.0);
-
-        let dark = ui.visuals().dark_mode;
-        let mut projects: Vec<PathBuf> = Vec::new();
-        for task in &self.tasks {
-            if !projects.contains(&task.project) {
-                projects.push(task.project.clone());
-            }
-        }
-        let mut select = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for project in &projects {
-                egui::CollapsingHeader::new(folder_name(project))
-                    .id_salt(project)
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        for (index, task) in self.tasks.iter().enumerate().rev() {
-                            if &task.project != project {
-                                continue;
-                            }
-                            let status = task.status();
-                            ui.horizontal(|ui| {
-                                let color = theme::status_color(status, dark);
-                                ui.label(RichText::new("⏺").color(color))
-                                    .on_hover_text(theme::status_name(status));
-                                let selected = self.current == Some(index);
-                                // Cut to the sidebar's width ("…"), or a long
-                                // title would widen the sidebar to fit it.
-                                let title = egui::Button::selectable(selected, &task.title);
-                                let hover =
-                                    format!("{}\n{}", task.title, theme::status_name(status));
-                                let label = ui.add(title.truncate()).on_hover_text(hover);
-                                if label.clicked() {
-                                    select = Some(index);
-                                }
-                            });
-                        }
-                    });
-            }
-            if self.tasks.is_empty() {
-                ui.label(RichText::new("No tasks yet.").weak());
-            }
-        });
-        if select.is_some() {
-            self.current = select;
-        }
-    }
-
-    fn center(&mut self, ui: &mut Ui) {
-        let dark = ui.visuals().dark_mode;
-        if let Some(error) = &self.config_error {
-            ui.label(
-                RichText::new(format!(
-                    "Couldn't load anvil.toml: {error}. `--demo` runs without it."
-                ))
-                .color(theme::bad(dark)),
-            );
-        }
-        let mut dismiss = false;
-        if let Some(error) = &self.error {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(error).color(theme::bad(dark)));
-                if view::icon_button(ui, "🗙", "Dismiss").clicked() {
-                    dismiss = true;
-                }
-            });
-        }
-        if dismiss {
-            self.error = None;
-        }
-        let always = &mut self.prefs.always;
-        let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
-            welcome(ui, self.demo);
-            return;
-        };
-        let finished = matches!(task.thread.outcome, Some(Outcome::Finished { .. }));
-        let waiting = task.waiting();
-        let click = view::show(
-            ui,
-            &mut task.view,
-            &task.thread,
-            waiting,
-            finished,
-            &mut task.reply,
-        );
-        match click {
-            Some(Click::Decide(yes)) => task.decide(yes),
-            Some(Click::AlwaysAllow(command)) => {
-                if !always.contains(&command) {
-                    always.push(command);
-                }
-                task.decide(true);
-            }
-            Some(Click::Answer) => task.answer(),
-            None => {}
-        }
-    }
-
-    fn composer(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.add_space(6.0);
-        let field = ui.add(
-            egui::TextEdit::multiline(&mut self.composer)
-                .id_salt("composer")
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("Describe a task. @path pins a file. Ctrl+Enter sends."),
-        );
-        if std::mem::take(&mut self.focus_composer) {
-            field.request_focus();
-        }
-        if let Some(partial) = mention(&self.composer) {
-            let found = suggest(&self.files, partial, 6);
-            if !found.is_empty() {
-                let mut pick = None;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Pin:").weak());
-                    for path in found {
-                        if ui.small_button(path).clicked() {
-                            pick = Some(path.to_string());
-                        }
-                    }
-                });
-                if let Some(path) = pick {
-                    complete(&mut self.composer, &path);
-                    field.request_focus();
-                }
-            }
-        }
-        ui.horizontal(|ui| {
-            self.model_picker(ui);
-            ui.separator();
-            ui.label(RichText::new("Mode").weak());
-            for mode in [Mode::Ask, Mode::Agent, Mode::Auto] {
-                ui.selectable_value(&mut self.prefs.mode, mode, mode.name())
-                    .on_hover_text(mode.help());
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = self
-                    .current
-                    .and_then(|i| self.tasks.get(i))
-                    .is_some_and(Task::running);
-                if running {
-                    if ui.button("⏹ Stop").on_hover_text("Esc").clicked() {
-                        self.run(Command::Stop, ctx);
-                    }
-                } else if ui
-                    .add_enabled(!self.composer.trim().is_empty(), egui::Button::new("Send"))
-                    .on_hover_text("Ctrl+Enter")
-                    .clicked()
-                {
-                    self.send(ctx);
-                }
-                if ui.button("⚙").on_hover_text("Settings").clicked() {
-                    self.settings_open = true;
-                }
-            });
-        });
-        ui.add_space(4.0);
-    }
-
-    fn model_picker(&mut self, ui: &mut Ui) {
-        let Some((config, _)) = &self.config else {
-            ui.label(RichText::new(if self.demo { "demo" } else { "no model" }).weak());
-            return;
-        };
-        let auto = self
-            .roles()
-            .map(|roles| format!("Auto ({} or {})", roles.everyday, roles.coding));
-        let chosen = match models::pick(config, self.prefs.profile.as_deref()) {
-            Pick::Profile(name) => Some(name),
-            // No [route]: nothing to pick from, so it's anvil.toml's `profile`.
-            _ if auto.is_none() => Some(config.profile.clone()),
-            _ => None,
-        };
-        // Not just "Auto": the mode switch next to it has one too.
-        let shown = chosen.clone().unwrap_or("Auto model".into());
-        let prefs = &mut self.prefs;
-        let picker = egui::ComboBox::from_id_salt("model")
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                if let Some(auto) = auto
-                    && ui.selectable_label(chosen.is_none(), auto).clicked()
-                {
-                    prefs.profile = None;
-                }
-                for (name, profile) in &config.profiles {
-                    let label = format!("{name} ({})", profile.model);
-                    let current = chosen.as_ref() == Some(name);
-                    if ui.selectable_label(current, label).clicked() {
-                        prefs.profile = Some(name.clone());
-                    }
-                }
-            })
-            .response
-            .on_hover_text(
-                "The model for new tasks. Auto picks one for each task, and stays on the \
-                 open model if that will do",
-            );
-        view::name_widget(&picker, egui::Role::ComboBox, "Model");
-    }
-
-    /// The open model, with a button to load, stop or close one.
-    fn model_status(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let Some(models) = &self.models else {
-            let text = if self.demo {
-                "demo: no model"
-            } else {
-                "no anvil.toml"
-            };
-            ui.label(RichText::new(text).weak());
-            return;
-        };
-        let dark = ui.visuals().dark_mode;
-        let state = models.state();
-        let (light, words) = state.words();
-        let (dot, color) = match light {
-            Light::Ready => ("⏺", theme::good(dark)),
-            Light::Busy => ("⏺", theme::status_color(Status::NeedsYou, dark)),
-            Light::Off => ("○", ui.visuals().weak_text_color()),
-        };
-        ui.label(RichText::new(dot).color(color));
-        ui.label(words);
-        if let Some(error) = models.error() {
-            ui.label(RichText::new("failed").color(theme::bad(dark)))
-                .on_hover_text(error);
-        }
-        let running = self.tasks.iter().any(Task::running);
-        match state {
-            State::Loading(_) => {
-                // The seconds count on.
-                ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                if ui.small_button("Stop loading").clicked() {
-                    models.stop_load();
-                    // A task loading its own model stops with the load.
-                    for task in self.tasks.iter_mut().filter(|task| task.running()) {
-                        task.stop();
-                    }
-                }
-            }
-            State::Open(open) if !running && !models.busy() => {
-                let names: Vec<&str> = open.iter().map(|model| model.name.as_str()).collect();
-                let close = ui.small_button("Close").on_hover_text(format!(
-                    "Closes {} and frees its memory. If something else uses it (Codex, Claude \
-                     Code), that stops too",
-                    names.join(" and ")
-                ));
-                if close.clicked() {
-                    self.run(Command::CloseModel, ctx);
-                }
-            }
-            State::NoneOpen if !running && !models.busy() => {
-                if let Some(name) = self.next_profile() {
-                    let load = ui.small_button(format!("Load {name}")).on_hover_text(
-                        "Loads it now, so the next task starts at once. A task also loads its \
-                         model by itself",
-                    );
-                    if load.clicked() {
-                        self.run(Command::LoadModel, ctx);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            self.model_status(ui, ctx);
-            if let Some(task) = self.current.and_then(|index| self.tasks.get(index)) {
-                if let Some(stats) = &task.thread.last {
-                    if let Some(speed) = stats.tokens_per_second {
-                        ui.separator();
-                        ui.label(format!("{speed:.0} tok/s"))
-                            .on_hover_text("The latest reply's generation speed");
-                    }
-                    if let (Some(cached), Some(prompt)) = (stats.cached_tokens, stats.prompt_tokens)
-                        && prompt > 0
-                    {
-                        ui.separator();
-                        let rate = 100.0 * f64::from(cached) / f64::from(prompt);
-                        ui.label(format!("cache {rate:.0}%")).on_hover_text(format!(
-                            "{cached} of the latest prompt's {prompt} tokens came from the KV cache"
-                        ));
-                    }
-                }
-                if task.thread.budget.total > 0 {
-                    ui.separator();
-                    budget_meter(ui, &task.thread.budget);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some((used, total)) = self.gpu.memory() {
-                    let gib = |mib: u32| f64::from(mib) / 1024.0;
-                    ui.label(format!("VRAM {:.1} / {:.1} GB", gib(used), gib(total)))
-                        .on_hover_text("GPU memory in use (nvidia-smi)");
-                }
-            });
-        });
-    }
-
-    fn changes(&mut self, ui: &mut Ui) {
-        let handle = self.handle.clone();
-        let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
-            ui.heading("Changes");
-            ui.label(RichText::new("Pick a task to see what it changed.").weak());
-            return;
-        };
-        if task.thread.changes_stale && !task.review.busy() {
-            task.thread.changes_stale = false;
-            if task.demo {
-                task.review.load_demo();
-            } else if let Some(sandbox) = &task.sandbox {
-                task.review.reload(sandbox, &handle);
-            }
-        }
-        let has_sandbox = task.sandbox.is_some() || task.demo;
-        let can_apply = !task.running() && has_sandbox && !task.settled;
-        let no_sandbox = !has_sandbox && !task.settled;
-        let request = changes::panel(ui, &mut task.review, can_apply, task.applied, no_sandbox);
-        if let Some(request) = request {
-            match request {
-                Request::Apply => self.run(Command::Apply, ui.ctx()),
-                Request::Discard => self.run(Command::Discard, ui.ctx()),
-                Request::Undo => self.run(Command::UndoApply, ui.ctx()),
-                Request::Reload => self.review(Request::Reload),
-            }
-        }
-    }
-
-    fn palette(&mut self, ctx: &egui::Context) {
-        let Some(palette) = &mut self.palette else {
-            return;
-        };
-        let found = palette::matching(&palette.query);
-        let mut chosen = None;
-        let modal = egui::Modal::new(egui::Id::unique("palette")).show(ctx, |ui| {
-            ui.set_width(440.0);
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut palette.query)
-                    .hint_text("Type a command…")
-                    .desired_width(f32::INFINITY),
-            );
-            field.request_focus();
-            let (up, down, enter) = ui.input(|input| {
-                (
-                    input.key_pressed(Key::ArrowUp),
-                    input.key_pressed(Key::ArrowDown),
-                    input.key_pressed(Key::Enter),
-                )
-            });
-            if down {
-                palette.selected += 1;
-            }
-            if up {
-                palette.selected = palette.selected.saturating_sub(1);
-            }
-            palette.selected = palette.selected.min(found.len().saturating_sub(1));
-            for (index, (command, name)) in found.iter().enumerate() {
-                if ui
-                    .selectable_label(index == palette.selected, *name)
-                    .clicked()
-                {
-                    chosen = Some(*command);
-                }
-            }
-            if enter {
-                chosen = found.get(palette.selected).map(|(command, _)| *command);
-            }
-        });
-        if chosen.is_some() || modal.should_close() {
-            self.palette = None;
-        }
-        if let Some(command) = chosen {
-            self.run(command, ctx);
-        }
-    }
-
-    fn settings(&mut self, ctx: &egui::Context) {
-        let mut open = self.settings_open;
-        let config_path = self.config.as_ref().map(|(_, path)| path.clone());
-        let defaults = self
-            .config
-            .as_ref()
-            .map(|(config, _)| (config.agent.max_steps, config.agent.verify_command.clone()));
-        let route = self.config.as_ref().and_then(|(config, _)| {
-            let names: Vec<String> = config.profiles.keys().cloned().collect();
-            Some((config.route.clone()?, names))
-        });
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                let prefs = &mut self.prefs;
-                egui::Grid::new("settings")
-                    .num_columns(2)
-                    .spacing([14.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Theme");
-                        ui.horizontal(|ui| {
-                            for choice in [
-                                theme::Choice::System,
-                                theme::Choice::Dark,
-                                theme::Choice::Light,
-                            ] {
-                                if ui
-                                    .selectable_value(&mut prefs.theme, choice, choice.name())
-                                    .changed()
-                                {
-                                    theme::choose(ctx, choice);
-                                }
-                            }
-                        });
-                        ui.end_row();
-
-                        if let Some((route, names)) = &route {
-                            let label = "Everyday model";
-                            ui.label(label);
-                            role_picker(ui, label, &mut prefs.everyday, &route.everyday, names);
-                            ui.end_row();
-                            let label = "Coding model";
-                            ui.label(label);
-                            role_picker(ui, label, &mut prefs.coding, &route.coding, names);
-                            ui.end_row();
-                        }
-
-                        ui.label("Reasoning effort");
-                        let shown = prefs
-                            .reasoning_effort
-                            .clone()
-                            .unwrap_or("the profile's".into());
-                        let picker = egui::ComboBox::from_id_salt("effort")
-                            .selected_text(shown)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut prefs.reasoning_effort,
-                                    None,
-                                    "the profile's",
-                                );
-                                for effort in anvil_config::REASONING_EFFORTS {
-                                    ui.selectable_value(
-                                        &mut prefs.reasoning_effort,
-                                        Some(effort.to_string()),
-                                        effort,
-                                    );
-                                }
-                            })
-                            .response;
-                        view::name_widget(&picker, egui::Role::ComboBox, "Reasoning effort");
-                        ui.end_row();
-
-                        ui.label("Steps before asking");
-                        ui.horizontal(|ui| {
-                            let mut own = prefs.max_steps.is_some();
-                            let default = defaults.as_ref().map_or(30, |(steps, _)| *steps);
-                            if ui.checkbox(&mut own, "set here").changed() {
-                                prefs.max_steps = own.then_some(default);
-                            }
-                            match &mut prefs.max_steps {
-                                Some(steps) => {
-                                    ui.add(egui::DragValue::new(steps).range(1..=500));
-                                }
-                                None => {
-                                    ui.label(
-                                        RichText::new(format!("{default} (anvil.toml)")).weak(),
-                                    );
-                                }
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label("Verify command");
-                        let default = defaults
-                            .as_ref()
-                            .map(|(_, verify)| verify.clone())
-                            .filter(|verify| !verify.is_empty())
-                            .unwrap_or("none".into());
-                        ui.add(
-                            egui::TextEdit::singleline(&mut prefs.verify)
-                                .hint_text(format!("anvil.toml: {default}"))
-                                .desired_width(260.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Sandbox");
-                        ui.checkbox(&mut prefs.sandbox, "Work in a git worktree (recommended)");
-                        ui.end_row();
-
-                        ui.label("anvil.toml");
-                        ui.horizontal(|ui| match &config_path {
-                            Some(path) => {
-                                ui.label(RichText::new(path.display().to_string()).small());
-                                if ui.small_button("Open").clicked() {
-                                    open_file(path);
-                                }
-                            }
-                            None => {
-                                ui.label(RichText::new("not found").weak());
-                            }
-                        });
-                        ui.end_row();
-                    });
-                ui.separator();
-                ui.label("Commands you always allow");
-                let mut remove = None;
-                for (index, command) in prefs.always.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if view::icon_button(ui, "🗙", "Stop allowing this command").clicked() {
-                            remove = Some(index);
-                        }
-                        ui.label(RichText::new(command).code());
-                    });
-                }
-                if let Some(index) = remove {
-                    prefs.always.remove(index);
-                }
-                if prefs.always.is_empty() {
-                    ui.label(
-                        RichText::new("None yet: \"Always allow\" on a command adds it.").weak(),
-                    );
-                }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("These apply to tasks you start from now on.")
-                        .small()
-                        .weak(),
-                );
-            });
-        self.settings_open = open;
-    }
 }
 
 impl eframe::App for App {
@@ -1108,40 +558,18 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.poll();
 
-        egui::Panel::bottom("status")
-            .frame(
-                egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)),
-            )
-            .show(ui, |ui| self.status_bar(ui, &ctx));
-        // A side panel is as wide as its contents were last frame, so each
-        // fills its width (`fill`): it keeps the size you dragged it to. The
-        // limits keep at least 380 points for the thread in the middle.
-        let fill = |ui: &mut Ui| ui.set_min_width(ui.available_width());
-        egui::Panel::left("tasks")
-            .resizable(true)
-            .default_size(240.0)
-            .size_range(180.0..=360.0)
-            .show(ui, |ui| {
-                fill(ui);
-                self.sidebar(ui);
-            });
-        let room = ui.available_width();
-        let mut show = self.prefs.show_changes;
-        egui::Panel::right("changes")
-            .resizable(true)
-            .default_size((room * 0.45).max(280.0))
-            .size_range(280.0..=(room - 380.0).max(280.0))
-            .show_collapsible(ui, &mut show, |ui| {
-                fill(ui);
-                self.changes(ui);
-            });
-        self.prefs.show_changes = show;
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::Panel::bottom("composer").show(ui, |ui| self.composer(ui, &ctx));
-            self.center(ui);
-        });
+        self.window(ui, &ctx);
         self.palette(&ctx);
         self.settings(&ctx);
+    }
+
+    /// What the window is cleared with before each frame. At a display scale
+    /// like 150 %, it shows through beside the lines between panels, and
+    /// eframe's own is almost black.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        theme::tokens(visuals.dark_mode)
+            .bg
+            .to_normalized_gamma_f32()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1188,57 +616,10 @@ fn task_settings(
     Ok(settings)
 }
 
-/// Picks one of Auto's two models; `None` keeps anvil.toml's.
-fn role_picker(
-    ui: &mut Ui,
-    label: &str,
-    choice: &mut Option<String>,
-    default: &str,
-    names: &[String],
-) {
-    let keep = format!("{default} (anvil.toml)");
-    let picker = egui::ComboBox::from_id_salt(label)
-        .selected_text(choice.clone().unwrap_or(keep.clone()))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(choice, None, keep);
-            for name in names {
-                ui.selectable_value(choice, Some(name.clone()), name);
-            }
-        })
-        .response
-        .on_hover_text("One of the two models Auto picks from");
-    view::name_widget(&picker, egui::Role::ComboBox, label);
-}
-
 fn folder_name(path: &Path) -> String {
     path.file_name().map_or(path.display().to_string(), |name| {
         name.to_string_lossy().into_owned()
     })
-}
-
-/// The first screen, before any task.
-fn welcome(ui: &mut Ui, demo: bool) {
-    ui.add_space(40.0);
-    ui.vertical_centered(|ui| {
-        ui.heading("What should Anvil do?");
-        ui.add_space(8.0);
-        let tips = [
-            "Describe a task below: \"make the tests pass\", \"rename parse to parse_config\".",
-            "@path pins a file into the model's context.",
-            "Ctrl+Enter sends · Esc stops · Ctrl+K opens every command.",
-            "In a git repository, the agent works in a sandbox: review on the right, then apply.",
-        ];
-        for tip in tips {
-            ui.label(RichText::new(tip).weak());
-        }
-        if demo {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Demo mode: a scripted run with fake events, no model.")
-                    .color(theme::ACCENT),
-            );
-        }
-    });
 }
 
 /// The @mention being typed at the end of the text, without the @.

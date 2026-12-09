@@ -15,6 +15,7 @@ mod task;
 mod theme;
 mod thread;
 mod view;
+mod widgets;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
         viewport: egui::ViewportBuilder::default()
             .with_title("Anvil")
             .with_app_id("anvil")
+            .with_icon(widgets::brand_icon(64))
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([820.0, 520.0]),
         ..Default::default()

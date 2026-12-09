@@ -1,5 +1,7 @@
 //! The command palette (Ctrl+K): every action by name, filtered as you type.
 
+use crate::widgets::Icon;
+
 /// Everything the palette can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -20,22 +22,63 @@ pub enum Command {
 
 pub const COMMANDS: &[(Command, &str)] = &[
     (Command::NewTask, "New task"),
-    (Command::Stop, "Stop the agent (Esc)"),
+    (Command::Stop, "Stop the agent"),
     (Command::ToggleChanges, "Show or hide the Changes panel"),
     (Command::Apply, "Apply the changes to my project"),
     (Command::Discard, "Discard the sandbox"),
     (Command::UndoApply, "Undo the last apply"),
     (Command::LoadModel, "Load the model now"),
     (Command::CloseModel, "Close the open model (frees the GPU)"),
-    (Command::Settings, "Settings"),
-    (Command::ToggleTheme, "Switch between dark and light"),
     (Command::ModeAsk, "Mode: Ask (read-only)"),
     (
         Command::ModeAgent,
         "Mode: Agent (edits; asks before commands)",
     ),
     (Command::ModeAuto, "Mode: Auto (allowed commands run too)"),
+    (Command::Settings, "Settings"),
+    (Command::ToggleTheme, "Switch between dark and light"),
 ];
+
+impl Command {
+    /// The heading it's under in the palette.
+    pub fn group(self) -> &'static str {
+        use Command::*;
+        match self {
+            NewTask | Stop => "Task",
+            ToggleChanges | Apply | Discard | UndoApply => "Changes",
+            LoadModel | CloseModel => "Model",
+            ModeAsk | ModeAgent | ModeAuto => "Mode",
+            Settings | ToggleTheme => "Window",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        use Command::*;
+        match self {
+            NewTask => Icon::Plus,
+            Stop | CloseModel => Icon::Stop,
+            ToggleChanges => Icon::Panel,
+            Apply => Icon::Check,
+            Discard => Icon::Trash,
+            UndoApply => Icon::Undo,
+            LoadModel => Icon::Server,
+            ModeAsk => Icon::Search,
+            ModeAgent => Icon::Pencil,
+            ModeAuto => Icon::Terminal,
+            Settings => Icon::Gear,
+            ToggleTheme => Icon::Sun,
+        }
+    }
+
+    /// The keys that do the same, without the palette.
+    pub fn shortcut(self) -> Option<&'static str> {
+        match self {
+            Command::NewTask => Some("Ctrl N"),
+            Command::Stop => Some("Esc"),
+            _ => None,
+        }
+    }
+}
 
 /// The commands whose name has every word of `query` (any case, any order).
 pub fn matching(query: &str) -> Vec<(Command, &'static str)> {

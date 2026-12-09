@@ -3,7 +3,9 @@
 //! these tests also check that every button has a name.
 //!
 //! Set `ANVIL_SCREENSHOTS` to a folder to save a picture of each step. That
-//! draws with the GPU, so it's off by default.
+//! draws with the GPU, so it's off by default. Add `--test-threads=1`: with
+//! several tests drawing at once, the process sometimes crashes (an access
+//! violation, about one run in four).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -14,7 +16,9 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use super::{App, Options};
+use crate::changes::Decision;
 use crate::task::Task;
+use crate::theme::{self, Choice};
 use crate::thread::Status;
 
 /// The demo's window, with an empty project folder and no config.
@@ -45,7 +49,11 @@ fn wait_for(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'
         harness.step();
     }
     // A few frames more, for what the last event changed.
-    for _ in 0..3 {
+    frames(harness, 3);
+}
+
+fn frames(harness: &mut Harness<'_, App>, count: usize) {
+    for _ in 0..count {
         harness.step();
     }
 }
@@ -100,6 +108,147 @@ fn the_demo_goes_from_a_task_to_its_review() {
     let listed = harness.query_all_by_label_contains("src/lib.rs").count();
     assert!(listed > 0, "the edited file isn't in the Changes panel");
     assert!(harness.query_by_label("+1").is_some());
+
+    // The diff side by side, and the light theme.
+    harness.get_by_label("Split").click();
+    frames(&mut harness, 3);
+    assert!(harness.state().prefs.split_diff);
+    picture(&mut harness, "4-split");
+    theme::choose(&harness.ctx, Choice::Light);
+    harness.get_by_label("Unified").click();
+    frames(&mut harness, 3);
+    picture(&mut harness, "5-light");
+    theme::choose(&harness.ctx, Choice::Dark);
+
+    // Rejecting the only hunk: applying would put the old file back.
+    harness.get_by_label("Reject").click();
+    frames(&mut harness, 3);
+    let file = &harness.state().tasks[0].review.files[0];
+    assert_eq!(file.decision(), Some(Decision::Revert("src/lib.rs".into())));
+    picture(&mut harness, "6-rejected");
+    harness.get_by_label("Keep").click();
+    frames(&mut harness, 3);
+    assert_eq!(
+        harness.state().tasks[0].review.files[0].decision(),
+        None,
+        "keeping it again didn't work"
+    );
+
+    // As after a real Apply (the demo has no sandbox to apply).
+    let task = &mut harness.state_mut().tasks[0];
+    task.review.files.clear();
+    (task.settled, task.applied) = (true, true);
+    frames(&mut harness, 3);
+    picture(&mut harness, "7-applied");
+    let shown = harness.query_by_label("The changes are in your project.");
+    assert!(shown.is_some());
+    assert!(harness.query_by_label("Undo apply").is_some());
+
+    // Ctrl+N: back to the welcome screen, the task stays in the sidebar.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(&mut harness, 3);
+    assert!(harness.state().current.is_none());
+    assert_eq!(harness.state().tasks.len(), 1);
+}
+
+/// Every screen, from the smallest window allowed (main.rs) to a wide one.
+/// egui panics if a size works out negative, and that is how a narrow window
+/// once crashed.
+#[test]
+fn every_screen_fits_every_size() {
+    let sizes = [820.0, 900.0, 1000.0, 1100.0, 1280.0, 1920.0, 2560.0];
+    let everywhere = |harness: &mut Harness<'_, App>, name: &str| {
+        for width in sizes {
+            harness.set_size(egui::vec2(
+                width,
+                if width < 1280.0 { 520.0 } else { 1080.0 },
+            ));
+            frames(harness, 3);
+            if width == sizes[0] {
+                picture(harness, name);
+            }
+        }
+    };
+    let project = tempfile::tempdir().unwrap();
+    let mut harness = demo(project.path());
+    everywhere(&mut harness, "small-1-start");
+
+    harness.state_mut().settings_open = true;
+    everywhere(&mut harness, "small-2-settings");
+    harness.state_mut().settings_open = false;
+    harness.state_mut().palette = Some(super::Palette::default());
+    everywhere(&mut harness, "small-3-palette");
+    harness.state_mut().palette = None;
+
+    frames(&mut harness, 3);
+    harness.get_by_label("Send").click();
+    wait_for(&mut harness, "approval", |h| {
+        h.query_by_label("Allow once").is_some()
+    });
+    everywhere(&mut harness, "small-4-approval");
+    harness.get_by_label("Allow once").click();
+    wait_for(&mut harness, "end", |h| {
+        h.state().tasks[0].status() == Status::ReadyToReview
+    });
+    everywhere(&mut harness, "small-5-review");
+
+    // A narrow window shows the run or its changes, and the button switches.
+    harness.set_size(egui::vec2(820.0, 520.0));
+    frames(&mut harness, 3);
+    assert!(harness.query_by_label("Apply to my project").is_none());
+    harness
+        .state_mut()
+        .run(super::Command::ToggleChanges, &egui::Context::default());
+    frames(&mut harness, 3);
+    picture(&mut harness, "small-6-changes");
+    assert!(harness.query_by_label("Apply to my project").is_some());
+    harness.get_by_label("Hide the changes").click();
+    frames(&mut harness, 3);
+    assert!(harness.query_by_label("Apply to my project").is_none());
+    assert!(
+        harness.state().prefs.show_changes,
+        "a narrow window changed what a wide one remembers"
+    );
+}
+
+#[test]
+fn tab_picks_the_first_suggested_file() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join("src")).unwrap();
+    std::fs::write(project.path().join("src/parser.rs"), "").unwrap();
+    std::fs::write(project.path().join("src/printer.rs"), "").unwrap();
+    let mut harness = demo(project.path());
+    wait_for(&mut harness, "file list", |h| !h.state().files.is_empty());
+    harness.state_mut().composer = "Look at @pars".into();
+    frames(&mut harness, 3);
+    picture(&mut harness, "mention");
+    // Its row, and the name on it.
+    assert!(harness.query_all_by_label("src/parser.rs").count() > 0);
+    harness.key_press(egui::Key::Tab);
+    frames(&mut harness, 2);
+    assert_eq!(harness.state().composer, "Look at @src/parser.rs ");
+    // The cursor is after it: typing goes on from there.
+    harness.event(egui::Event::Text("and fix it".into()));
+    frames(&mut harness, 2);
+    assert_eq!(
+        harness.state().composer,
+        "Look at @src/parser.rs and fix it"
+    );
+}
+
+#[test]
+fn settings_open_from_the_sidebar_and_close_with_esc() {
+    let project = tempfile::tempdir().unwrap();
+    let mut harness = demo(project.path());
+    harness.state_mut().prefs.always = vec!["cargo clippy --all-targets -- -D warnings".into()];
+    harness.step();
+    harness.state_mut().settings_open = true;
+    frames(&mut harness, 4);
+    picture(&mut harness, "settings");
+    assert!(harness.query_by_label("Verify command").is_some());
+    harness.key_press(egui::Key::Escape);
+    frames(&mut harness, 2);
+    assert!(!harness.state().settings_open);
 }
 
 #[test]
@@ -235,13 +384,15 @@ fn closing_a_model_waits_for_your_click() {
     }
 }
 
-/// Every symbol in the window's code has a glyph in egui's own fonts, so the
-/// window looks the same on every machine (no boxes where a system font lacks
-/// one). Comments are skipped.
+/// Every symbol in the window's code has a glyph in the window's own fonts
+/// (Inter, then egui's), so it looks the same on every machine: no boxes
+/// where a system font lacks one. Comments are skipped.
 #[test]
-fn every_symbol_is_in_eguis_fonts() {
+fn every_symbol_is_in_the_windows_fonts() {
     let sources = [
         include_str!("../app.rs"),
+        include_str!("dialogs.rs"),
+        include_str!("layout.rs"),
         include_str!("../changes.rs"),
         include_str!("../models.rs"),
         include_str!("../palette.rs"),
@@ -249,8 +400,10 @@ fn every_symbol_is_in_eguis_fonts() {
         include_str!("../task.rs"),
         include_str!("../thread.rs"),
         include_str!("../view.rs"),
+        include_str!("../widgets.rs"),
     ];
     let ctx = egui::Context::default();
+    theme::install(&ctx);
     // Fonts load with the first pass. Nothing is drawn, so its texture
     // updates are thrown away (egui insists that's said out loud).
     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -268,7 +421,10 @@ fn every_symbol_is_in_eguis_fonts() {
             }
         }
     }
-    assert!(missing.is_empty(), "no glyph in egui's fonts: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "no glyph in the window's fonts: {missing:?}"
+    );
 }
 
 /// A real task through the window, with the model in anvil.toml: sandbox,
