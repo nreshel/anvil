@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 5 (repo map and context budget) done. See [LEARNING.md](LEARNING.md)
+**Status:** Milestone 6 (verification loop) done. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
 ## Requirements (Windows)
@@ -98,6 +98,18 @@ The agent writes a short plan, then takes one action per step: a tool call, `don
 After every edit the `verify_command` runs (default `cargo check --quiet`), and `done` is
 only accepted once it passes. Every step is printed; an edit always shows its diff.
 
+A failed check doesn't go back to the model as raw output. Anvil picks out the problems
+itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, and the
+`file:line:col: error:` form of most compilers) and sends a short numbered list, each with
+its file, line and line of code. Output it doesn't recognise goes back as its last 40
+lines. When the check fails `max_fix_attempts` times in a row without fewer problems, the
+agent stops and asks whether to let the model keep trying. To see what the model would
+read, without a model:
+
+```powershell
+cargo run -p anvil-cli -- check --project C:\path\to\a\project "cargo test --quiet"
+```
+
 What may run without asking (`--approval`, default `[agent] approval`):
 
 | Mode | Asks before |
@@ -160,8 +172,8 @@ crates/anvil-config    reads and checks anvil.toml
 crates/anvil-llm       streaming chat client for OpenAI-compatible servers, structured replies
 crates/anvil-tools     the agent's five tools: the calls and their schema, and what each one does
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
-crates/anvil-agent     the agent loop: plan, act, verify, as a stream of events
-crates/anvil-cli       the `anvil` command: run, map, chat, act, probe, profiles
+crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
+crates/anvil-cli       the `anvil` command: run, map, check, chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 exercises/             small learning programs, one per milestone

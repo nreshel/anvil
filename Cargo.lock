@@ -68,6 +68,7 @@ dependencies = [
  "anvil-context",
  "anvil-llm",
  "anvil-tools",
+ "regex",
  "schemars",
  "serde",
  "serde_json",

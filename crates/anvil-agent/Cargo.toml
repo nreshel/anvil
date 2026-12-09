@@ -12,6 +12,8 @@ anvil-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+# The problems in a failed check's output (check.rs).
+regex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).

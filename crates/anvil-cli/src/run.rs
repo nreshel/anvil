@@ -120,6 +120,8 @@ fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settin
         max_steps,
         max_repeats: agent.max_repeats,
         max_retries: agent.max_retries,
+        max_fix_attempts: agent.max_fix_attempts,
+        check_max_errors: agent.check_max_errors,
         reply_max_tokens: agent.reply_max_tokens,
         // `as usize`: u32 always fits in usize on the 64-bit systems we build for.
         budget_tokens: config.context.budget_tokens as usize,
@@ -289,6 +291,14 @@ impl Printer {
                 let question = format!(
                     "\n{steps} steps used. Keep going for {} more?",
                     self.max_steps
+                );
+                let yes = ask_yes_no(question).await?;
+                let _ = answer.send(yes);
+            }
+            AgentEvent::FixLimit { tries, answer } => {
+                let question = format!(
+                    "
+The check failed {tries} times in a row without fewer problems.                      Let the model keep trying?"
                 );
                 let yes = ask_yes_no(question).await?;
                 let _ = answer.send(yes);

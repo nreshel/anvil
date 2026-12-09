@@ -1261,3 +1261,153 @@ message.`
   look at `node.prev_sibling()`. Python's docstring is the first statement of the body.
 - Only the first line, cut short. What does that do to how many definitions fit in 2048
   tokens? Measure with `anvil map`.
+
+## Milestone 6: the verification loop (2026-12-08)
+
+You asked me to finish Milestones 6–10 in one go, so from here on I made the design choices
+myself (the option I'd have recommended each time). Each one is marked *delegated* in the
+Decisions table, so you can question it later.
+
+### What we built and why
+
+Milestone 4 already ran a check after each edit and refused `done` while it failed. But
+it sent the model the check's raw output: for one failing assertion, `cargo test` prints
+25 lines of progress, a panic, a list of failures and a summary. A small model has to find
+the one line that matters, and often fixes the wrong thing. Milestone 6 does that part for
+it.
+
+- **The condenser** ([check.rs](crates/anvil-agent/src/check.rs)). It reads the output of a
+  failed check and picks out each problem: its file, line and message. It knows rustc and
+  `cargo test` panics, pytest and Python tracebacks, TypeScript's `tsc` (both output
+  styles), and the `file:line:col: error:` form of gcc, clang and many others. Each
+  problem goes back with **the line of code it points at**, numbered like read_file shows
+  it. Paths are matched to the project: `/mnt/c/.../calc.py` from a Linux tool becomes
+  `calc.py`.
+- **Nothing is lost.** Output it doesn't recognise goes back as its last 40 lines, so a
+  check never fails silently because the parser didn't understand it. Past
+  `check_max_errors` (8), problems are counted, not shown.
+- **Progress, not just pass or fail** ([agent.rs](crates/anvil-agent/src/agent.rs), `Fixes`).
+  Fewer problems than the last check counts as progress. After `max_fix_attempts` (3)
+  failed checks in a row without progress, the agent stops and asks you (a new event,
+  `FixLimit`) instead of letting the model edit in circles until the step limit.
+- **`anvil check`** ([check.rs](crates/anvil-cli/src/check.rs)): runs the verify command
+  (or one you give) and prints what the model would read. No model needed. Its exit code is
+  1 when the check fails.
+- **Config:** `[agent] max_fix_attempts`, `check_max_errors`.
+
+### Concepts: Rust
+
+- **`LazyLock`: a value built on first use.** The 13 regular expressions are compiled once,
+  the first time any check fails, and shared by every later call (and thread). Before Rust
+  1.80 this needed the `once_cell` or `lazy_static` crate; now it's in `std::sync`.
+- **Not unwrapping a "can't fail".** Our patterns are fixed, so `Regex::new` won't fail,
+  but the rules say no `unwrap()` outside tests. `LazyLock<Option<Patterns>>` holds `None`
+  if one ever did, and the output then goes back unparsed. A test
+  (`every_pattern_compiles`) proves it's `Some`.
+- **Raw strings.** `r"^\s*--> (.+?):(\d+):\d+$"`: in `r"..."` a backslash is just a
+  backslash, so regexes read as written. `r#"..."#` also allows `"` inside.
+- **Regex captures.** `c[1]` is the text of the first `(...)` group; it panics if the group
+  didn't take part. Optional groups (`(?: - (.*))?`) use `c.get(3)`, which is an `Option`.
+  `(?:...)` groups without capturing.
+- **A struct for a small state machine.** `Fixes` holds two numbers and one rule
+  (`failed()`). Pulling it out of the loop makes the rule testable on its own
+  (`fewer_problems_count_as_progress`) without a fake model.
+- **A different exit code from `main`.** `fn main() -> ExitCode` lets `anvil check` exit
+  with 1 when the check fails, the way `cargo test` does, so scripts can use it.
+
+### Concepts: verification
+
+- **The check is the fact; the model's "done" is an opinion** (Milestone 4). Milestone 6
+  makes the fact easy to act on.
+- **Locate, don't just report.** "src/main.rs:69 ... `assert_eq!(...)`" tells the model
+  exactly which line to read next. The raw output tells it too, but buried.
+- **Progress needs a measure.** Pass/fail alone can't tell "getting closer" from "going in
+  circles". The number of problems is crude (one fix can uncover two new errors) but cheap,
+  and good enough to decide when to ask a person.
+- **Fail open.** A parser for other programs' output will meet formats it doesn't know.
+  When it does, the model gets the raw tail, as before Milestone 6, never nothing.
+
+### Measured and tried (2026-12-08)
+
+`anvil check` on a copy of `exercises/toml-peek` (Windows, Rust 1.100):
+
+| Broken how | Raw output | What the model reads |
+|------------|-----------|----------------------|
+| A test expects `[servers]` | 25 lines | 3 lines: `src/main.rs:69: test tests::finds_headers... panicked: assertion ... left: [...] right: [...]` and line 69 |
+| `-> Vec<String>` instead of `Vec<&str>` | 29 lines | 3 lines: `src/main.rs:57: error[E0277]: a value of type Vec<String> cannot be built...` and line 57 |
+
+- **A real format the unit tests missed.** The first run found no problem in the failing
+  test: newer Rust prints `thread 'tests::x' (535) panicked at`, with the thread's id. The
+  tests had the older form only. The pattern now allows the id, and the real line is a test.
+  That's the case for trying a parser on real output, not just examples you wrote.
+
+- **A stale test binary, from a shared build folder.** After the copy was broken, the
+  *untouched* `exercises/toml-peek` failed the same test. `[tools] shell` runs commands in
+  WSL with one `CARGO_TARGET_DIR` for every project. The copy and the exercise are the same
+  package, and cargo records source paths relative to the package, so it called the copy's
+  binary `Fresh` for the exercise: its `main.rs` was older than that binary. A `touch` fixed
+  it. Milestone 7 makes a copy of the project for every task (a worktree), so it has to
+  give each copy its own build folder.
+
+The live agent was not measured here: the eval harness (Milestone 8) measures the
+verification loop with the rest, on the same tasks every time.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 65 | **Condense failed checks with regexes, per tool format** (delegated). Alternatives: send the raw output (Milestone 4), or ask the model to summarise it. | Fast, exact and free; a model summary costs a call and can be wrong. |
+| 66 | **Unknown output goes back as its last 40 lines.** | Errors are usually at the end; never hide a failure. |
+| 67 | **Each problem comes with its line of code.** | The model sees what's wrong without a read_file step. |
+| 68 | **Progress = fewer problems; ask after 3 failed checks without it** (delegated). Alternatives: stop at once, or rely on the step limit. | The step limit (25) lets a stuck model make many bad edits; stopping at once gives up on fixes that need two tries. |
+| 69 | **`regex` as a direct dependency.** | Already built for ripgrep's crates (Milestone 3): nothing new to compile. |
+| 70 | **`anvil check` exits with 1 on failure.** | Usable in scripts, like the command it runs. |
+
+Tests: 169 on Windows (11 new) and 168 on Linux in WSL, the whole workspace (one test is
+Windows-only). Clippy and fmt are clean.
+
+### Still open
+
+- The condenser knows a handful of formats. Go, Java, C# and ESLint are missing; their
+  output falls back to the last 40 lines.
+- Counting problems is a crude measure of progress: fixing one Rust error often uncovers
+  several more.
+- The test name and the panic message are joined on one line; a very long `assert_eq!` diff
+  is cut at 300 characters.
+- Still one verify command for every project; a per-project setting would help.
+- One shared build folder for every project in WSL (above); Milestone 7 fixes it for its
+  worktrees.
+
+### Try it yourself
+
+```powershell
+cargo run -p anvil-cli -- check --project exercises\toml-peek "cargo test --quiet"
+```
+
+It passes. Now break something in `exercises\toml-peek\src\main.rs` (change an expected
+value in a test, or a return type), run it again, and compare with `--raw`. Undo with
+`git checkout exercises\toml-peek`.
+
+### Exercises (Milestone 6)
+
+#### 1. Teach it ESLint
+
+ESLint's default output looks like this:
+
+```text
+/home/me/app/src/index.js
+  3:7  error  'x' is assigned a value but never used  no-unused-vars
+```
+
+The file is on its own line and the problems follow, indented. Add it to
+[check.rs](crates/anvil-agent/src/check.rs): a test first, with this output, expecting
+`src/index.js:3: error: 'x' is assigned ... (no-unused-vars)`. Hint: you need to remember
+the last file line you saw, like `py_locations` remembers pytest's.
+
+#### 2. Which problem first?
+
+The condenser keeps the order of the output. For Rust that's usually best (the first
+error often causes the rest), but for tests it isn't always. Make a rustc *error* always
+come before a test *failure* (code that doesn't compile can't be tested). Write the test
+first; `sort_by_key` with a small `fn kind(&Problem) -> u8` is one way. Is the sort
+stable, and why does that matter here?

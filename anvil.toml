@@ -73,6 +73,13 @@ max_repeats = 3
 # Extra tries when a reply comes back empty or unusable (Ollama sometimes answers
 # with a made-up tool instead of JSON).
 max_retries = 2
+# The verification loop (Milestone 6). A failed check goes back to the model as a
+# short list of problems, each with its file, line and line of code, not the raw
+# output. This many failures in a row without fewer problems, and the agent stops
+# and asks whether to let the model keep trying.
+max_fix_attempts = 3
+# Most problems from one failed check shown to the model; the rest are counted.
+check_max_errors = 8
 # Most tokens per model reply, reasoning included.
 reply_max_tokens = 4096
 # What runs without asking you:

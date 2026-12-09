@@ -49,6 +49,9 @@ grep-searcher = "0.1.18"
 grep-regex = "0.1.15"
 # Text diffs: what an edit changed, and how similar two texts are (fuzzy edits).
 similar = "3.2.1"
+# Picks the problems out of a failed check's output (Milestone 6). Already built as
+# part of ripgrep's crates above, so it adds nothing new to compile.
+regex = "1.13.2"
 # Tests only: throwaway fixture repos in temporary folders that delete themselves.
 tempfile = "3.27.0"
 # Parses source code into syntax trees, fast and even with errors in the code: the

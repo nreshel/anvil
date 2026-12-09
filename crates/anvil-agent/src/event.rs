@@ -78,6 +78,12 @@ pub enum AgentEvent {
         steps: u32,
         answer: oneshot::Sender<bool>,
     },
+    /// The verify command failed `tries` times in a row without fewer problems
+    /// (Milestone 6). Send `true` to let the model keep trying.
+    FixLimit {
+        tries: u32,
+        answer: oneshot::Sender<bool>,
+    },
     /// The run is over.
     Done(Outcome),
 }
@@ -91,7 +97,8 @@ pub enum Outcome {
     Unanswered { question: String },
     /// The step limit was reached and you said stop.
     StepLimit { steps: u32 },
-    /// The agent gave up: the same call over and over, or no usable reply.
+    /// The agent gave up: the same call over and over, no usable reply, or
+    /// fixes that kept failing and you said stop.
     Stuck { reason: String },
     /// Ctrl+C, or the listener went away.
     Cancelled,

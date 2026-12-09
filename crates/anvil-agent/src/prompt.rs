@@ -149,17 +149,35 @@ pub fn result(
 }
 
 /// The verify command's result, added under an edit's result.
-pub fn verified(command: &str, passed: bool, output: &str) -> String {
+pub fn verified(command: &str, passed: bool, report: &str) -> String {
     if passed {
-        format!("\n\n`{command}` passed.")
+        format!(
+            "
+
+`{command}` passed."
+        )
     } else {
-        format!("\n\n`{command}` failed. Fix this before anything else:\n{output}")
+        format!(
+            "
+
+{report}
+Fix this before anything else."
+        )
     }
 }
 
-/// When the model says done but the verify command fails.
-pub fn not_done(command: &str, output: &str) -> String {
-    format!("Not done yet: `{command}` fails. Fix it first:\n{output}")
+/// When the model says done but the verify command fails. `report` is the
+/// condensed failure (check.rs).
+pub fn not_done(report: &str) -> String {
+    format!(
+        "Not done yet. {report}
+Fix it first."
+    )
+}
+
+/// Why the run stopped after failed checks that made no progress.
+pub fn fix_limit(command: &str, tries: u32) -> String {
+    format!("`{command}` failed {tries} times in a row without fewer problems, and you said stop")
 }
 
 pub fn refused(call: &ToolCall) -> String {

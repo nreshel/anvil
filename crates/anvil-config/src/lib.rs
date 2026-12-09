@@ -98,6 +98,11 @@ pub struct AgentConfig {
     pub max_repeats: u32,
     /// Extra tries when a reply comes back empty or unusable.
     pub max_retries: u32,
+    /// Failed checks in a row, without fewer problems, before you're asked
+    /// whether to go on (Milestone 6).
+    pub max_fix_attempts: u32,
+    /// Most problems from one failed check that go back to the model.
+    pub check_max_errors: usize,
     /// Most tokens per model reply, reasoning included.
     pub reply_max_tokens: u32,
     pub approval: Approval,
@@ -289,6 +294,12 @@ impl AgentConfig {
         }
         if self.reply_max_tokens == 0 {
             problems.push("[agent] reply_max_tokens must be more than 0".to_string());
+        }
+        if self.max_fix_attempts == 0 {
+            problems.push("[agent] max_fix_attempts must be more than 0".to_string());
+        }
+        if self.check_max_errors == 0 {
+            problems.push("[agent] check_max_errors must be more than 0".to_string());
         }
         problems
     }
@@ -501,6 +512,8 @@ command_max_output_bytes = 16000
 max_steps = 25
 max_repeats = 3
 max_retries = 2
+max_fix_attempts = 3
+check_max_errors = 8
 reply_max_tokens = 4096
 approval = "ask"
 verify_command = "cargo check"
@@ -617,11 +630,13 @@ model = "m:20b"
 
         let text = VALID
             .replace("max_steps = 25", "max_steps = 0")
-            .replace("max_repeats = 3", "max_repeats = 1");
+            .replace("max_repeats = 3", "max_repeats = 1")
+            .replace("max_fix_attempts = 3", "max_fix_attempts = 0")
+            .replace("check_max_errors = 8", "check_max_errors = 0");
         let Err(ConfigError::Invalid { problems, .. }) = parse(&text) else {
             panic!("expected an Invalid error");
         };
-        assert_eq!(problems.len(), 2, "{problems:#?}");
+        assert_eq!(problems.len(), 4, "{problems:#?}");
 
         // A misspelled mode is caught by the type, with the allowed values.
         let text = VALID.replace("approval = \"ask\"", "approval = \"yolo\"");

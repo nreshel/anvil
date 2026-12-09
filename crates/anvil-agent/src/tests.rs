@@ -14,6 +14,7 @@ use anvil_llm::{
 use anvil_tools::{ToolCall, Toolbox};
 use tokio::sync::mpsc;
 
+use crate::agent::Fixes;
 use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Settings};
 
 /// A fake model: hands out prepared replies in order, and keeps every request
@@ -58,6 +59,8 @@ fn settings() -> Settings {
         max_steps: 10,
         max_repeats: 3,
         max_retries: 1,
+        max_fix_attempts: 3,
+        check_max_errors: 8,
         reply_max_tokens: 1000,
         budget_tokens: 10_000,
         repo_map_tokens: 1000,
@@ -96,6 +99,8 @@ fn toolbox(project: &Path) -> Toolbox {
 struct Answers {
     approve: bool,
     more_steps: bool,
+    /// After failed checks that made no progress: let the model go on?
+    keep_fixing: bool,
     reply: String,
 }
 
@@ -185,6 +190,10 @@ async fn play_task(
             AgentEvent::StepLimit { steps, answer } => {
                 answer.send(answers.more_steps).unwrap();
                 format!("limit {steps}")
+            }
+            AgentEvent::FixLimit { tries, answer } => {
+                answer.send(answers.keep_fixing).unwrap();
+                format!("fix limit {tries}")
             }
             AgentEvent::Done(outcome) => format!("done {outcome:?}"),
         };
@@ -550,6 +559,105 @@ async fn a_passing_check_lets_done_through() {
         run.log
     );
     assert!(matches!(run.outcome, Outcome::Finished { .. }));
+}
+
+/// A check that prints `check.txt` from the project and fails.
+fn failing_check() -> String {
+    if cfg!(windows) {
+        "type check.txt & exit 1".to_string()
+    } else {
+        "cat check.txt; exit 1".to_string()
+    }
+}
+
+#[tokio::test]
+async fn a_failed_check_reaches_the_model_condensed() {
+    let checked = Settings {
+        verify_command: Some(failing_check()),
+        ..settings()
+    };
+    // 50 lines of noise around one compiler error that points into a.txt.
+    let noise: Vec<String> = (1..=50).map(|n| format!("   Compiling crate{n}")).collect();
+    let output = format!(
+        "{}
+a.txt:1:1: error: no greeting
+",
+        noise.join(
+            "
+"
+        )
+    );
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let (run, _project) = play_task(
+        "test task",
+        &[("check.txt", &output)],
+        checked,
+        vec![says(PLAN), says(edit), says(DONE), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    let told = run.told(2);
+    // The one problem, with the line of code it points at (after the edit) ...
+    assert!(
+        told.contains(
+            "1 problem:
+1. a.txt:1: error: no greeting
+     1	bye from a"
+        ),
+        "{told}"
+    );
+    // ... and none of the noise.
+    assert!(!told.contains("Compiling"), "{told}");
+    assert!(
+        run.told(3).starts_with("Not done yet. `"),
+        "{}",
+        run.told(3)
+    );
+}
+
+#[tokio::test]
+async fn fixes_that_go_nowhere_stop_and_ask() {
+    let checked = Settings {
+        approval: Approval::Auto,
+        verify_command: Some("exit 1".into()),
+        max_fix_attempts: 2,
+        ..settings()
+    };
+    let first = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let second = r#"{"tool": "edit", "path": "a.txt", "search": "bye", "replace": "hi"}"#;
+    let (run, _project) = play(
+        checked,
+        vec![says(PLAN), says(first), says(second), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 edit",
+            "result edit ok",
+            "verified false",
+            "step 2 edit",
+            "result edit ok",
+            "verified false",
+            "fix limit 2",
+            "done Stuck { reason: \"`exit 1` failed 2 times in a row without fewer problems, and you said stop\" }"
+        ]
+    );
+}
+
+#[test]
+fn fewer_problems_count_as_progress() {
+    let mut fixes = Fixes::default();
+    assert_eq!(fixes.failed(5), 1);
+    assert_eq!(fixes.failed(5), 2);
+    // Fewer: the count starts again.
+    assert_eq!(fixes.failed(3), 1);
+    assert_eq!(fixes.failed(4), 2);
+    // Output we can't read (0 problems) is never progress.
+    assert_eq!(fixes.failed(0), 3);
+    assert_eq!(fixes.failed(0), 4);
 }
 
 #[test]

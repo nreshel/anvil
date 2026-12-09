@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::action::{Action, Finish, Plan, describe_call};
+use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::prompt;
 
@@ -47,6 +48,10 @@ pub struct Settings {
     pub max_steps: u32,
     pub max_repeats: u32,
     pub max_retries: u32,
+    /// Failed checks in a row, without fewer problems, before you're asked.
+    pub max_fix_attempts: u32,
+    /// Most problems from one failed check shown to the model.
+    pub check_max_errors: usize,
     pub reply_max_tokens: u32,
     pub budget_tokens: usize,
     /// The repo map's share of the budget; 0 turns the map off.
@@ -77,6 +82,36 @@ pub struct Agent<B> {
     backend: B,
     toolbox: Toolbox,
     settings: Settings,
+}
+
+/// What the verify command said.
+struct Check {
+    passed: bool,
+    /// For the model: the problems, condensed. Empty if it passed.
+    report: String,
+    /// Problems found: 0 if it passed, or if none were recognised.
+    problems: usize,
+    /// For you: the command's summary, and the first problem if it failed.
+    summary: String,
+}
+
+/// Failed checks in a row that didn't bring the number of problems down.
+/// Fewer problems than last time is progress, and starts the count again.
+#[derive(Debug, Default)]
+pub(crate) struct Fixes {
+    pub(crate) tries: u32,
+    last: Option<usize>,
+}
+
+impl Fixes {
+    /// Records a failed check with `problems` problems; returns the count.
+    pub(crate) fn failed(&mut self, problems: usize) -> u32 {
+        // 0 means the output wasn't understood: no way to tell progress.
+        let fewer = problems > 0 && self.last.is_some_and(|last| problems < last);
+        self.tries = if fewer { 1 } else { self.tries + 1 };
+        self.last = Some(problems);
+        self.tries
+    }
 }
 
 /// Pinned files: the paths that made it in, and what the model reads (each
@@ -175,6 +210,8 @@ impl<B: Backend> Agent<B> {
         let mut recent: VecDeque<ToolCall> = VecDeque::with_capacity(4);
         // True after an edit, until the verify command passes.
         let mut unverified = false;
+        // Failed checks in a row (Milestone 6).
+        let mut fixes = Fixes::default();
 
         loop {
             if cancel.is_cancelled() {
@@ -223,13 +260,17 @@ impl<B: Backend> Agent<B> {
                 Action::Finish(Finish::Done { summary }) => {
                     // "Done" is the model's opinion; the verify command is the fact.
                     if unverified && let Some(command) = verify {
-                        let Some((passed, output)) = self.verify(command, events, cancel).await
-                        else {
+                        let Some(check) = self.verify(command, events, cancel).await else {
                             return Ok(Outcome::Cancelled);
                         };
-                        if !passed {
+                        if !check.passed {
+                            if !self.keep_fixing(&mut fixes, check.problems, events).await {
+                                return Ok(Outcome::Stuck {
+                                    reason: prompt::fix_limit(command, fixes.tries),
+                                });
+                            }
                             history.push_step(finished(
-                                prompt::not_done(command, &output),
+                                prompt::not_done(&check.report),
                                 None,
                                 "done",
                                 &format!("refused, `{command}` failed"),
@@ -348,12 +389,25 @@ impl<B: Backend> Agent<B> {
             if edited {
                 unverified = true;
                 if let Some(command) = verify {
-                    let Some((passed, output)) = self.verify(command, events, cancel).await else {
+                    let Some(check) = self.verify(command, events, cancel).await else {
                         return Ok(Outcome::Cancelled);
                     };
-                    unverified = !passed;
-                    text.push_str(&prompt::verified(command, passed, &output));
-                    let verdict = if passed { "passed" } else { "failed" };
+                    unverified = !check.passed;
+                    if check.passed {
+                        fixes = Fixes::default();
+                    } else if !self.keep_fixing(&mut fixes, check.problems, events).await {
+                        return Ok(Outcome::Stuck {
+                            reason: prompt::fix_limit(command, fixes.tries),
+                        });
+                    }
+                    text.push_str(&prompt::verified(command, check.passed, &check.report));
+                    let verdict = if check.passed {
+                        "passed".to_string()
+                    } else if check.problems == 0 {
+                        "failed".to_string()
+                    } else {
+                        format!("failed with {} problems", check.problems)
+                    };
                     outcome.push_str(&format!("; `{command}` {verdict}"));
                 }
             }
@@ -540,13 +594,14 @@ impl<B: Backend> Agent<B> {
         )))
     }
 
-    /// Runs the verify command. `None` if it was cancelled.
+    /// Runs the verify command and condenses a failure (Milestone 6). `None`
+    /// if it was cancelled.
     async fn verify(
         &self,
         command: &str,
         events: &Events,
         cancel: &CancellationToken,
-    ) -> Option<(bool, String)> {
+    ) -> Option<Check> {
         let call = ToolCall::RunCommand {
             command: command.to_string(),
         };
@@ -557,15 +612,53 @@ impl<B: Backend> Agent<B> {
             // should know, and the user sees it in the event.
             Err(error) => (false, error.to_string(), error.to_string()),
         };
+        let check = if passed {
+            Check {
+                passed,
+                report: String::new(),
+                problems: 0,
+                summary,
+            }
+        } else {
+            let condensed = check::condense(
+                command,
+                &output,
+                self.toolbox.project(),
+                self.settings.check_max_errors,
+            );
+            Check {
+                passed,
+                report: condensed.text,
+                problems: condensed.count,
+                summary: format!("{summary} · {}", condensed.headline),
+            }
+        };
         send(
             events,
             AgentEvent::Verified {
                 command: command.to_string(),
                 passed,
-                summary,
+                summary: check.summary.clone(),
             },
         );
-        Some((passed, output))
+        Some(check)
+    }
+
+    /// After a failed check: `true` to let the model try again. At
+    /// `max_fix_attempts` failures in a row without fewer problems, you're
+    /// asked whether to go on.
+    async fn keep_fixing(&self, fixes: &mut Fixes, problems: usize, events: &Events) -> bool {
+        let tries = fixes.failed(problems);
+        if tries < self.settings.max_fix_attempts {
+            return true;
+        }
+        let go_on = self
+            .confirm(events, |answer| AgentEvent::FixLimit { tries, answer })
+            .await;
+        if go_on {
+            *fixes = Fixes::default();
+        }
+        go_on
     }
 
     pub(crate) fn needs_approval(&self, call: &ToolCall) -> bool {

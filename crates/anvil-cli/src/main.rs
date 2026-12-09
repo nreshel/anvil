@@ -10,6 +10,7 @@
 
 mod act;
 mod chat;
+mod check;
 mod map;
 mod probe;
 mod run;
@@ -55,6 +56,8 @@ enum Command {
     Run(run::RunArgs),
     /// Show the repo map a run would start with for a task
     Map(map::MapArgs),
+    /// Run the verify command and show the failure as the model would read it
+    Check(check::CheckArgs),
     /// Ask the model for the single next tool call; --run runs it
     Act(act::ActArgs),
     /// Measure structured output on hard prompts
@@ -98,7 +101,7 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.verbose);
     match run(cli).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             report(&err);
             ExitCode::FAILURE
@@ -106,38 +109,38 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run(cli: Cli) -> Result<()> {
+async fn run(cli: Cli) -> Result<ExitCode> {
     let cwd = std::env::current_dir().context("cannot read the current folder")?;
     let path = Config::find(cli.config.as_deref(), &cwd)?;
     let config = Config::load(&path)?;
     tracing::debug!(path = %path.display(), "loaded config");
 
     match cli.command {
-        Command::Profiles => {
-            list_profiles(&config, &path);
-            Ok(())
-        }
+        Command::Profiles => list_profiles(&config, &path),
         Command::Chat(args) => {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
-            chat::run(name, profile, args).await
+            chat::run(name, profile, args).await?;
         }
         Command::Run(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
-            run::run(&config, profile, args).await
+            run::run(&config, profile, args).await?;
         }
         Command::Map(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
-            map::run(&config, profile, args).await
+            map::run(&config, profile, args).await?;
         }
+        // The one command whose exit code says something: 1 if the check failed.
+        Command::Check(args) => return check::run(&config, args).await,
         Command::Act(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
-            act::run(profile, &config.tools, args).await
+            act::run(profile, &config.tools, args).await?;
         }
         Command::Probe(args) => {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
-            probe::run(name, profile, args).await
+            probe::run(name, profile, args).await?;
         }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn list_profiles(config: &Config, path: &Path) {
