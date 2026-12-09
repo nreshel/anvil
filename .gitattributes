@@ -4,3 +4,4 @@
 * text=auto
 # Batch files misbehave with "\n" endings, so they always get "\r\n".
 *.cmd text eol=crlf
+*.sh text eol=lf

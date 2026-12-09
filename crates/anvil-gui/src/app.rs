@@ -167,7 +167,10 @@ impl App {
         }
 
         let cwd = std::env::current_dir().unwrap_or_default();
-        let loaded = Config::find(options.config.as_deref(), &cwd)
+        let config_path = options.config;
+        #[cfg(target_os = "macos")]
+        let config_path = config_path.or_else(crate::macos::bundle_config);
+        let loaded = Config::find(config_path.as_deref(), &cwd)
             .or_else(|error| {
                 // Explorer and desktop shortcuts may start in a different directory.
                 std::env::current_exe()
@@ -214,8 +217,15 @@ impl App {
         if app.demo {
             app.composer = demo::TASK.to_string();
         }
-        let project = options.project.or(app.prefs.project.clone()).unwrap_or(cwd);
-        app.open_project(project);
+        // Finder can launch an app in /. Avoid indexing the whole disk.
+        if let Some(project) = options.project.or(app.prefs.project.clone()) {
+            app.open_project(project);
+        } else if cwd.parent().is_some() {
+            app.open_project(cwd);
+        } else {
+            app.opening = true;
+            app.focus_path = true;
+        }
         app
     }
 

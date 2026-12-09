@@ -328,7 +328,11 @@ impl App {
                 let open = widgets::icon_button(ui, Icon::Check, "Open this folder");
                 let field = ui.add(
                     TextEdit::singleline(&mut self.project_input)
-                        .hint_text("C:\\path\\to\\folder")
+                        .hint_text(if cfg!(windows) {
+                            "C:\\path\\to\\folder"
+                        } else {
+                            "/path/to/folder"
+                        })
                         .margin(Margin::symmetric(8, 5))
                         .desired_width(ui.available_width()),
                 );

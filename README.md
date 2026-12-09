@@ -6,6 +6,31 @@ Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 **Status:** all ten milestones done, plus per-task model routing. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
+## Build on a Mac
+
+Use the `build/macos-dmg` branch. Install Apple's Command Line Tools
+(`xcode-select --install`) and stable Rust with Cargo. In Terminal, from the
+repository root, run:
+
+```bash
+bash scripts/build-macos.sh
+open "dist/Anvil-$(uname -m).dmg"
+```
+
+Drag **Anvil** to **Applications** and launch it. The build uses this Mac's
+architecture and an ad hoc signature for local use. The script checks the app
+signature and disk image. It builds locally and uses no hosted runners.
+
+On first launch, open **Project → Open a folder…** and enter a full path.
+The app saves its configuration in
+`~/Library/Application Support/Anvil/anvil.toml`. Subsequent builds preserve it.
+To use local models, start Ollama and compare `ollama list` with **Settings →
+Configuration → Open**. The defaults are `gpt-oss:20b` and the custom
+`qwen4-tuned-128k:latest` tag from the Windows setup. Change the tags to match
+the models installed on your Mac and restart Anvil. Use the model picker to
+select an installed model directly. The DMG contains the app and its fonts.
+Model weights and Ollama are separate installs.
+
 ## Requirements (Windows)
 
 - Rust (stable, MSVC target) and Visual Studio Build Tools with the C++ workload

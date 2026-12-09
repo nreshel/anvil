@@ -10,6 +10,8 @@ mod app;
 mod changes;
 mod demo;
 mod diff;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 mod models;
 mod palette;
 mod status;
