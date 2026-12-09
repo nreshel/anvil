@@ -38,6 +38,7 @@ pub struct OpenAiClient {
     tokenize_url: String,
     model: String,
     dialect: Dialect,
+    images: Vec<String>,
 }
 
 impl OpenAiClient {
@@ -58,7 +59,15 @@ impl OpenAiClient {
             tokenize_url: format!("{}/tokenize", base.trim_end_matches("/v1")),
             model: model.to_string(),
             dialect,
+            images: vec![],
         })
+    }
+
+    /// Data URLs for this turn. The original user request remains in history
+    /// through the planning and action steps.
+    pub fn with_images(mut self, images: Vec<String>) -> Self {
+        self.images = images;
+        self
     }
 
     /// Builds the JSON body. It *borrows* the messages from `request` (lifetime
@@ -68,7 +77,10 @@ impl OpenAiClient {
         let llama = self.dialect == Dialect::LlamaServer;
         WireRequest {
             model: &self.model,
-            messages: &request.messages,
+            messages: WireMessages {
+                messages: &request.messages,
+                images: &self.images,
+            },
             stream: true,
             stream_options: StreamOptions {
                 include_usage: true,
@@ -426,10 +438,37 @@ pub(crate) fn shorten(text: &str, max_chars: usize) -> String {
 // ----- What goes over the wire -----------------------------------------------
 
 /// The JSON body we send.
+struct WireMessages<'a> {
+    messages: &'a [Message],
+    images: &'a [String],
+}
+
+impl Serialize for WireMessages<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        use serde_json::json;
+        let mut seq = serializer.serialize_seq(Some(self.messages.len()))?;
+        let mut attach = !self.images.is_empty();
+        for message in self.messages {
+            if attach && message.role == crate::Role::User {
+                attach = false;
+                let mut parts = vec![json!({"type": "text", "text": message.content})];
+                for url in self.images {
+                    parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
+                }
+                seq.serialize_element(&json!({"role": "user", "content": parts}))?;
+            } else {
+                seq.serialize_element(message)?;
+            }
+        }
+        seq.end()
+    }
+}
+
 #[derive(Serialize)]
 struct WireRequest<'a> {
     model: &'a str,
-    messages: &'a [Message],
+    messages: WireMessages<'a>,
     stream: bool,
     stream_options: StreamOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1094,4 +1133,23 @@ mod tests {
         drop(listener);
         assert_eq!(health(&url).await, Health::Down);
     }
+}
+
+#[test]
+fn images_travel_with_the_initial_user_prompt_only() {
+    let messages = [
+        Message::system("rules"),
+        Message::user("question"),
+        Message::user("result"),
+    ];
+    let images = ["data:image/png;base64,AAAA".to_string()];
+    let wire = serde_json::to_value(WireMessages {
+        messages: &messages,
+        images: &images,
+    })
+    .unwrap();
+    assert_eq!(wire[0]["content"], "rules");
+    assert_eq!(wire[1]["content"][0]["text"], "question");
+    assert_eq!(wire[1]["content"][1]["image_url"]["url"], images[0]);
+    assert_eq!(wire[2]["content"], "result");
 }

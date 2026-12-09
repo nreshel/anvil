@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +32,17 @@ pub(crate) async fn run_command(
     command: &str,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
+    execute(root, settings, command, None, cancel).await
+}
+
+pub(crate) async fn execute(
+    root: &ProjectRoot,
+    settings: &Settings,
+    command: &str,
+    input: Option<Vec<u8>>,
+    cancel: &CancellationToken,
+) -> Result<ToolOutput, ToolError> {
+    let hook = input.is_some();
     // `split_first`: the first element and the rest, or None for an empty list.
     let Some((program, shell_args)) = settings.shell.split_first() else {
         return Err(ToolError::Shell {
@@ -48,7 +59,7 @@ pub(crate) async fn run_command(
         .current_dir(root.dir())
         // No input: a command that asks a question gets "end of input" instead
         // of waiting forever for an answer nobody will type.
-        .stdin(Stdio::null())
+        .stdin(if hook { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // If this function is left early (an error, or the agent dropping the
@@ -62,6 +73,11 @@ pub(crate) async fn run_command(
         reason: error.to_string(),
     })?;
     tracing::debug!(pid = child.id(), command, "command started");
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&data).await;
+        });
+    }
     let stdout = read_in_background(child.stdout.take(), settings.command_max_output_bytes);
     let stderr = read_in_background(child.stderr.take(), settings.command_max_output_bytes);
 
@@ -100,6 +116,13 @@ pub(crate) async fn run_command(
         Ended::Exited(Some(code)) => (format!("exit code {code}"), format!("exit {code}")),
         Ended::Exited(None) => ("ended by a signal".to_string(), "signal".to_string()),
     };
+    if hook {
+        return Ok(ToolOutput {
+            summary: status,
+            text: if exit_code == Some(0) { stdout } else { stderr },
+            exit_code,
+        });
+    }
     let mut text = format!("$ {command}\n{status}");
     for (name, output) in [("stdout", &stdout), ("stderr", &stderr)] {
         let output = output.trim_end();

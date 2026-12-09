@@ -11,6 +11,7 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, Ui, Vec2, Widget, vec2,
 };
 
+use super::workspace::Panel;
 use super::{App, Mode, complete, folder_name, mention, suggest};
 use crate::changes::{self, Request};
 use crate::palette::{Command, Palette};
@@ -73,7 +74,7 @@ impl App {
         let on_task = self.current.is_some_and(|index| index < self.tasks.len());
         let room = ui.available_width();
         self.narrow = room < THREAD_MIN + CHANGES_MIN;
-        if on_task && !self.narrow {
+        if (on_task || self.workspace.panel != Panel::Changes) && !self.narrow {
             let mut show = self.prefs.show_changes;
             egui::Panel::right("changes")
                 .resizable(true)
@@ -82,15 +83,15 @@ impl App {
                 .frame(Frame::new().fill(t.bg))
                 .show_collapsible(ui, &mut show, |ui| {
                     fill(ui);
-                    self.changes(ui);
+                    self.workspace_panel(ui);
                 });
-            self.prefs.show_changes = show;
+            self.prefs.show_changes &= show;
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(t.bg))
             .show(ui, |ui| {
-                if on_task && self.narrow && self.changes_over {
-                    self.changes(ui);
+                if self.narrow && self.changes_over {
+                    self.workspace_panel(ui);
                 } else if on_task {
                     self.task(ui, ctx);
                 } else {
@@ -124,7 +125,7 @@ impl App {
                     self.news(ui);
                     self.composer(ui, ctx);
                     ui.add_space(6.0);
-                    hints(ui, "@ pins a file  ·  Ctrl+Enter sends  ·  Esc stops");
+                    hints(ui, "@ pins a file  ·  Enter sends  ·  Shift+Enter for a new line  ·  Esc stops");
                 });
             });
         self.thread(ui);
@@ -164,13 +165,15 @@ impl App {
                 task.decide(true);
             }
             Some(Click::Answer) => task.answer(),
+            Some(Click::Edit(index)) => self.restore = self.current.map(|i| (i, index, true)),
+            Some(Click::Restore(index)) => self.restore = self.current.map(|i| (i, index, false)),
             None => {}
         }
     }
 
     fn header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let t = theme::of(ui);
-        let shown = *self.changes_shown();
+        let shown = *self.changes_shown() && self.workspace.panel == Panel::Changes;
         let Some(task) = self.current.and_then(|index| self.tasks.get(index)) else {
             return;
         };
@@ -256,7 +259,7 @@ impl App {
         });
         ui.add_space(12.0);
         let t = theme::of(ui);
-        let new_task = Button::new((widgets::atom(Icon::Plus, 14.0), "New task"))
+        let new_task = Button::new((widgets::atom(Icon::Plus, 14.0), "New chat"))
             .shortcut_text(RichText::new("Ctrl N").size(11.0).color(t.text_3))
             .min_size(vec2(ui.available_width(), 36.0));
         if ui.add(new_task).clicked() {
@@ -264,7 +267,9 @@ impl App {
         }
         ui.add_space(16.0);
         self.project_picker(ui);
-        ui.add_space(16.0);
+        ui.add_space(8.0);
+        self.workspace_buttons(ui);
+        ui.add_space(14.0);
         self.task_list(ui);
         if let Some(command) = command {
             self.run(command, ctx);
@@ -309,45 +314,14 @@ impl App {
                     (widgets::atom(Icon::FolderOpen, 15.0), "Open a folder…"),
                 );
                 if ui.add(open).clicked() {
-                    self.opening = true;
-                    self.focus_path = true;
+                    chosen = rfd::FileDialog::new()
+                        .set_title("Open project")
+                        .pick_folder();
                 }
             })
             .response;
         widgets::name_widget(&picker, egui::Role::ComboBox, "Project");
 
-        if self.opening {
-            ui.add_space(2.0);
-            // Right to left: the button takes its width first, the field the
-            // rest. (Sized by hand, the row was 2 points too wide and the
-            // panel grew to fit it, every frame.)
-            let row = vec2(ui.available_width(), 32.0);
-            let layout = Layout::right_to_left(Align::Center);
-            ui.allocate_ui_with_layout(row, layout, |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let open = widgets::icon_button(ui, Icon::Check, "Open this folder");
-                let field = ui.add(
-                    TextEdit::singleline(&mut self.project_input)
-                        .hint_text(if cfg!(windows) {
-                            "C:\\path\\to\\folder"
-                        } else {
-                            "/path/to/folder"
-                        })
-                        .margin(Margin::symmetric(8, 5))
-                        .desired_width(ui.available_width()),
-                );
-                if std::mem::take(&mut self.focus_path) {
-                    field.request_focus();
-                }
-                let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                let path = self.project_input.trim();
-                if (open.clicked() || entered) && !path.is_empty() {
-                    chosen = Some(PathBuf::from(path));
-                    self.project_input.clear();
-                    self.opening = false;
-                }
-            });
-        }
         if let Some(project) = chosen {
             self.open_project(project);
         }
@@ -357,7 +331,7 @@ impl App {
         let t = theme::of(ui);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            widgets::section(ui, "Tasks");
+            widgets::section(ui, "Chats");
             if !self.tasks.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
@@ -382,7 +356,7 @@ impl App {
         }
         let mut select = None;
         ScrollArea::vertical().show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().item_spacing.y = 5.0;
             for project in &projects {
                 // With one project, its name is right above already.
                 let grouped = projects.len() > 1;
@@ -417,8 +391,22 @@ impl App {
                 ui.add_space(6.0);
             }
         });
-        if select.is_some() {
-            self.current = select;
+        {
+            if let Some(index) = select
+                && self.current != select
+            {
+                let project = self.tasks[index].project.clone();
+                if self.prefs.project.as_ref() != Some(&project) {
+                    self.open_project(project.clone());
+                    if self.prefs.project.as_ref() != Some(&project) {
+                        return;
+                    }
+                }
+                self.clear_draft();
+                self.current = Some(index);
+                self.changes_over = false;
+                self.workspace.follow_chat();
+            }
         }
     }
 
@@ -498,7 +486,7 @@ impl App {
             ui.add_space(20.0);
             hints(
                 ui,
-                "@ pins a file  ·  Ctrl+Enter sends  ·  Esc stops  ·  Ctrl+K has every command",
+                "@ pins a file  ·  Enter sends  ·  Shift+Enter for a new line  ·  Ctrl+K commands",
             );
         });
         let used = ui.cursor().top() - top;
@@ -514,6 +502,11 @@ impl App {
         let t = theme::of(ui);
         let id = composer_id();
         let focused = ctx.memory(|memory| memory.has_focus(id));
+        let enter = focused
+            && !self.settings_open
+            && self.palette.is_none()
+            && self.restore.is_none()
+            && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
         let found: Vec<String> = mention(&self.composer)
             .map(|partial| suggest(&self.files, partial, 6))
             .unwrap_or_default()
@@ -545,13 +538,22 @@ impl App {
             })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                if !self.attachments.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        self.attachments.retain(|file| {
+                            let name = file.file_name().unwrap_or_default().to_string_lossy();
+                            !ui.small_button(format!("{name}  ×"))
+                                .on_hover_text("Remove attachment")
+                                .clicked()
+                        });
+                    });
+                }
                 ScrollArea::vertical()
                     .max_height(240.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        // Each message is a task of its own.
                         let hint = if self.current.is_some() {
-                            "Start another task…"
+                            "Send a follow-up…"
                         } else {
                             "Describe a task…"
                         };
@@ -595,18 +597,30 @@ impl App {
                                 (t.raised, t.text_3)
                             };
                             let send = widgets::round_button(ui, Icon::ArrowUp, "Send", fill, ink)
-                                .on_hover_text("Ctrl+Enter");
+                                .on_hover_text("Enter to send, Shift+Enter for a new line");
                             if send.clicked() && ready {
                                 self.send(ctx);
                             }
                         }
                         ui.add_space(2.0);
-                        if widgets::icon_button(ui, Icon::Sliders, "Settings").clicked() {
+                        if widgets::icon_button(ui, Icon::Plus, "Attach files").clicked()
+                            && let Some(files) = rfd::FileDialog::new()
+                                .set_title("Attach files")
+                                .pick_files()
+                        {
+                            self.add_files(files);
+                        }
+                        if ui.available_width() > 32.0
+                            && widgets::icon_button(ui, Icon::Sliders, "Settings").clicked()
+                        {
                             self.run(Command::Settings, ctx);
                         }
                     });
                 });
             });
+        if enter {
+            self.send(ctx);
+        }
     }
 
     /// The files the @ being typed could mean. A click (or Tab, for the
@@ -818,7 +832,7 @@ impl App {
         });
     }
 
-    fn changes(&mut self, ui: &mut Ui) {
+    pub(super) fn changes(&mut self, ui: &mut Ui) {
         let handle = self.handle.clone();
         let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
             return;
@@ -857,9 +871,9 @@ impl App {
 fn task_row(ui: &mut Ui, task: &Task, selected: bool) -> bool {
     let t = theme::of(ui);
     let status = task.status();
-    let (row, ()) = widgets::row(ui, selected, 48.0, &task.title, |ui| {
+    let (row, ()) = widgets::row(ui, selected, 56.0, &task.title, |ui| {
         let rect = ui.max_rect();
-        let dot = egui::Rect::from_min_size(rect.min + vec2(0.0, 11.0), Vec2::splat(12.0));
+        let dot = egui::Rect::from_min_size(rect.min + vec2(0.0, 13.0), Vec2::splat(12.0));
         widgets::at(ui, dot, |ui| widgets::status_dot(ui, status));
         let mut line = |top: f32, height: f32, text: RichText| {
             let place = egui::Rect::from_min_max(
@@ -868,7 +882,7 @@ fn task_row(ui: &mut Ui, task: &Task, selected: bool) -> bool {
             );
             widgets::at(ui, place, |ui| ui.add(Label::new(text).truncate()));
         };
-        line(6.0, 20.0, RichText::new(&task.title).size(13.5));
+        line(8.0, 20.0, RichText::new(&task.title).size(13.5));
         // The step it's on says more than "running" alone.
         let steps = task.thread.items.iter().rev().find_map(|item| match item {
             Item::Card(card) => Some(card.step),
@@ -883,7 +897,7 @@ fn task_row(ui: &mut Ui, task: &Task, selected: bool) -> bool {
         if let Some(started) = task.started {
             about = format!("{about} · {}", ago(started.elapsed()));
         }
-        line(26.0, 16.0, RichText::new(about).size(12.0).color(t.text_3));
+        line(30.0, 17.0, RichText::new(about).size(12.0).color(t.text_3));
     });
     row.clicked()
 }

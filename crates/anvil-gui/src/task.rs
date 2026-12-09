@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use anvil_agent::{AgentError, AgentEvent, Events, Outcome, Sandbox};
 use anvil_llm::CancellationToken;
 use eframe::egui;
+use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TryRecvError};
 use tokio::task::JoinHandle;
@@ -19,7 +20,29 @@ use tokio::task::JoinHandle;
 use crate::changes::Review;
 use crate::thread::{Item, Pending, Status, Thread};
 
+/// A turn starts at a user bubble and the sandbox revision it saw.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Turn {
+    pub index: usize,
+    pub files: Vec<PathBuf>,
+    pub checkpoint: Option<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SavedChat {
+    project: PathBuf,
+    sandbox: Option<String>,
+    title: String,
+    turns: Vec<Turn>,
+    items: Vec<Item>,
+    changed: Vec<String>,
+    outcome: Option<Outcome>,
+    error: Option<String>,
+    applied: bool,
+}
+
 pub struct Task {
+    pub turns: Vec<Turn>,
     pub title: String,
     pub project: PathBuf,
     /// None for a sandbox an earlier run left.
@@ -80,6 +103,7 @@ impl Task {
             ctx.request_repaint();
         });
         Self {
+            turns: Vec::new(),
             title: title(task),
             project,
             started: Some(std::time::Instant::now()),
@@ -103,16 +127,78 @@ impl Task {
     /// A sandbox left by an earlier run: there's nothing to watch, only
     /// changes to review.
     pub fn earlier(sandbox: Sandbox, project: PathBuf, steps: u32) -> Self {
-        let (_, incoming) = mpsc::unbounded_channel();
-        let mut thread = Thread::new(&format!("Sandbox {}", sandbox.id()));
-        thread.items.push(Item::Note(format!(
-            "Left by an earlier run, with {steps} saved steps. Review its changes on the right."
-        )));
-        thread.outcome = Some(Outcome::Cancelled);
-        thread.changes_stale = true;
-        Self {
-            title: format!("Sandbox {}", sandbox.id()),
+        let mut task = Self::from_saved(SavedChat {
             project,
+            sandbox: None,
+            title: format!("Sandbox {}", sandbox.id()),
+            items: vec![Item::Note(format!(
+                "Earlier run with {steps} saved steps. Review the changes on the right."
+            ))],
+            outcome: Some(Outcome::Cancelled),
+            error: None,
+            changed: vec![],
+            turns: vec![],
+            applied: false,
+        });
+        task.sandbox = Some(sandbox);
+        task.earlier = true;
+        task.thread.changes_stale = true;
+        task
+    }
+
+    pub fn saved(&self) -> SavedChat {
+        let mut turns = self.turns.clone();
+        let mut items = Vec::new();
+        let mut next_turn = turns.iter_mut().peekable();
+        for (index, item) in self.thread.items.iter().enumerate() {
+            if let Some(turn) = next_turn.next_if(|turn| turn.index == index) {
+                turn.index = items.len();
+            }
+            if !matches!(item, Item::Thinking { .. }) {
+                items.push(item.clone());
+            }
+        }
+        SavedChat {
+            project: self.project.clone(),
+            sandbox: self.sandbox.as_ref().map(|s| s.id().to_owned()),
+            title: self.title.clone(),
+            turns,
+            items,
+            changed: self.thread.changed.clone(),
+            outcome: self.thread.outcome.clone(),
+            error: self.thread.error.clone(),
+            applied: self.applied,
+        }
+    }
+
+    pub fn from_saved(saved: SavedChat) -> Self {
+        let (_, incoming) = mpsc::unbounded_channel();
+        let sandbox = saved
+            .sandbox
+            .as_ref()
+            .and_then(|id| Sandbox::open(&saved.project, id).ok());
+        let mut thread = Thread {
+            items: saved.items,
+            outcome: saved.outcome,
+            error: saved.error,
+            changed: saved.changed,
+            changes_stale: sandbox.is_some(),
+            ..Thread::default()
+        };
+        if thread.outcome.is_none() && thread.error.is_none() {
+            thread.answered(false, "");
+            thread.apply(AgentEvent::Done(Outcome::Cancelled));
+        }
+        if saved.sandbox.is_some() && sandbox.is_none() {
+            thread.items.push(Item::Note(
+                "The previous sandbox is unavailable. The next turn starts from your project."
+                    .into(),
+            ));
+        }
+        Self {
+            turns: saved.turns,
+            title: saved.title,
+            project: saved.project,
             started: None,
             thread,
             pending: None,
@@ -121,14 +207,106 @@ impl Task {
             closed: true,
             cancel: CancellationToken::new(),
             worker: None,
-            sandbox: Some(sandbox),
-            settled: false,
-            applied: false,
+            sandbox,
+            settled: saved.applied,
+            applied: saved.applied,
             demo: false,
-            earlier: true,
+            earlier: false,
             review: Review::default(),
             view: Default::default(),
         }
+    }
+
+    pub fn append_turn(&mut self, previous: Option<&mut Self>, mut turn: Turn) {
+        if let Some(previous) = previous {
+            if !previous.turns.is_empty() {
+                self.title = previous.title.clone();
+            }
+            self.turns = std::mem::take(&mut previous.turns);
+            turn.index = previous.thread.items.len();
+            previous.thread.items.append(&mut self.thread.items);
+            self.thread.items = std::mem::take(&mut previous.thread.items);
+            if self.sandbox.is_some() == previous.sandbox.is_some() && !previous.settled {
+                self.thread.changed = std::mem::take(&mut previous.thread.changed);
+                self.review = std::mem::take(&mut previous.review);
+                self.thread.changes_stale = previous.thread.changes_stale;
+                self.earlier = previous.earlier;
+            }
+        }
+        self.turns.push(turn);
+    }
+
+    /// Keep the most recent dialogue and tool outcomes. Internal reasoning
+    /// and large tool payloads do not belong in a follow-up prompt.
+    pub fn conversation(&self) -> String {
+        let mut remaining = 8000;
+        let mut lines = Vec::new();
+        for item in self.thread.items.iter().rev() {
+            let line = match item {
+                Item::User(text) => format!("User: {text}"),
+                Item::Reply(text) => format!("Assistant: {text}"),
+                Item::Question {
+                    text,
+                    answer: Some(answer),
+                } => format!("Assistant: {text}\nUser: {answer}"),
+                Item::Card(card) => format!("Tool: {}", card.title),
+                Item::End { text, ok: false } => format!("Run: {text}"),
+                _ => continue,
+            };
+            let line: String = line.chars().take(remaining.min(3000)).collect();
+            remaining -= line.chars().count();
+            lines.push(line);
+            if remaining == 0 {
+                break;
+            }
+        }
+        lines.reverse();
+        lines.join("\n")
+    }
+
+    pub fn rewind(&mut self, index: usize) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.running() && !self.review.busy(),
+            "Wait for the current operation to finish."
+        );
+        let turn = self
+            .turns
+            .iter()
+            .find(|turn| turn.index == index)
+            .ok_or_else(|| anyhow::anyhow!("This message has no checkpoint."))?;
+        if let Some(sandbox) = &self.sandbox {
+            let revision = match &turn.checkpoint {
+                Some((id, revision)) if id == sandbox.id() => revision,
+                None => self
+                    .turns
+                    .iter()
+                    .find_map(|next| {
+                        next.checkpoint
+                            .as_ref()
+                            .filter(|(id, _)| id == sandbox.id())
+                            .map(|(_, revision)| revision)
+                    })
+                    .ok_or_else(|| anyhow::anyhow!("No saved revision for this sandbox."))?,
+                _ => anyhow::bail!(
+                    "These edits were already applied or discarded. Undo the apply separately."
+                ),
+            };
+            sandbox.restore_checkpoint(revision)?;
+        }
+        self.turns.retain(|turn| turn.index < index);
+        self.thread.items.truncate(index);
+        self.thread.outcome = Some(Outcome::Cancelled);
+        self.thread.error = None;
+        self.thread.last = None;
+        self.thread.budget = Default::default();
+        self.thread.changed.clear();
+        self.review = Review::default();
+        if let Some(sandbox) = &self.sandbox {
+            self.thread.changed = sandbox.changes()?.into_iter().map(|c| c.path).collect();
+            self.thread.changes_stale = true;
+        }
+        self.view = Default::default();
+        Ok(())
     }
 
     /// Takes in what arrived since the last frame. Commands in `always` are
@@ -156,8 +334,15 @@ impl Task {
             && let Some(worker) = self.worker.take_if(|worker| worker.is_finished())
         {
             changed = true;
+            self.pending = None;
             match runtime.block_on(worker) {
+                Ok(Ok(outcome)) if self.thread.outcome.is_none() => {
+                    self.thread.apply(AgentEvent::Done(outcome));
+                }
                 Ok(Ok(_)) => {}
+                Ok(Err(_)) if self.cancel.is_cancelled() => {
+                    self.thread.apply(AgentEvent::Done(Outcome::Cancelled));
+                }
                 Ok(Err(error)) => self.thread.failed(error.to_string()),
                 Err(error) => self.thread.failed(format!("the run crashed: {error}")),
             }
@@ -166,6 +351,10 @@ impl Task {
     }
 
     fn wait_or_answer(&mut self, pending: Pending, always: &[String]) {
+        if self.cancel.is_cancelled() {
+            self.thread.answered(false, "");
+            return;
+        }
         let allowed = match self.thread.items.last() {
             Some(Item::Approval {
                 command: Some(command),
@@ -212,6 +401,10 @@ impl Task {
         if self.pending.take().is_some() {
             self.thread.answered(false, "");
         }
+    }
+
+    pub fn stopping(&self) -> bool {
+        self.running() && self.cancel.is_cancelled()
     }
 
     pub fn running(&self) -> bool {

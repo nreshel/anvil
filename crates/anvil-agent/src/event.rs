@@ -18,6 +18,11 @@ use crate::action::Action;
 
 #[derive(Debug)]
 pub enum AgentEvent {
+    /// Project policy requires a fresh answer, even for remembered commands.
+    Confirm {
+        text: String,
+        answer: oneshot::Sender<bool>,
+    },
     /// Before the run: which model it gets, and the loading and closing that
     /// takes (per-task routing). Sent by whoever starts the agent.
     Model(ModelNews),
@@ -143,7 +148,7 @@ impl std::fmt::Display for ModelNews {
 }
 
 /// How a run ended (without an error).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     /// The model said it's done, and the verify command (if any) passed.
     Finished { summary: String },

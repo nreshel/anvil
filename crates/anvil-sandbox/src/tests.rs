@@ -297,3 +297,21 @@ fn files_are_reviewed_one_by_one_before_applying() {
     assert!(project.path().join("src/lib.rs").exists());
     assert!(!project.path().join("src/two.rs").exists());
 }
+
+#[test]
+fn rewind_turn_preserves_prior_edits_and_refuses_dirty_worktrees() {
+    let (project, sandboxes) = (repo(), tempfile::tempdir().unwrap());
+    let sandbox = Sandbox::create(project.path(), sandboxes.path()).unwrap();
+    write(&sandbox.project(), "a.txt", "first\n");
+    sandbox.snapshot("first").unwrap();
+    let revision = sandbox.checkpoint().unwrap();
+    write(&sandbox.project(), "a.txt", "second\n");
+    sandbox.snapshot("second").unwrap();
+    write(&sandbox.project(), "a.txt", "external\n");
+    assert!(sandbox.restore_checkpoint(&revision).is_err());
+    assert_eq!(read(&sandbox.project(), "a.txt"), "external\n");
+    write(&sandbox.project(), "a.txt", "second\n");
+    sandbox.restore_checkpoint(&revision).unwrap();
+    assert_eq!(read(&sandbox.project(), "a.txt"), "first\n");
+    assert_eq!(read(project.path(), "a.txt"), "hello\n");
+}

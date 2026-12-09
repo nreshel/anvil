@@ -10,6 +10,7 @@
 
 mod dialogs;
 mod layout;
+mod workspace;
 
 use std::path::{Path, PathBuf};
 
@@ -26,11 +27,12 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::oneshot;
 
+use crate::attachments::Attachments;
 use crate::changes::{Finished, Request};
 use crate::models::{self, Models, State};
 use crate::palette::{Command, Palette};
 use crate::status::Gpu;
-use crate::task::Task;
+use crate::task::{SavedChat, Task, Turn};
 use crate::thread::Item;
 use crate::{demo, theme};
 
@@ -137,10 +139,10 @@ pub struct App {
     changes_over: bool,
     composer: String,
     focus_composer: bool,
-    /// The field for a folder's path is open (and gets the focus).
-    opening: bool,
-    focus_path: bool,
-    project_input: String,
+    attachments: Vec<PathBuf>,
+    workspace: workspace::Workspace,
+    restore: Option<(usize, usize, bool)>,
+    send_after_stop: Option<usize>,
     /// The project's files, for @ suggestions.
     files: Vec<String>,
     files_job: Option<oneshot::Receiver<Vec<String>>>,
@@ -197,15 +199,25 @@ impl App {
             config_error,
             demo: options.demo,
             prefs,
-            tasks: Vec::new(),
+            tasks: if options.demo {
+                Vec::new()
+            } else {
+                cc.storage
+                    .and_then(|storage| eframe::get_value::<Vec<SavedChat>>(storage, "chats-v1"))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Task::from_saved)
+                    .collect()
+            },
             current: None,
             narrow: false,
             changes_over: false,
             composer: String::new(),
             focus_composer: true,
-            opening: false,
-            focus_path: false,
-            project_input: String::new(),
+            attachments: Vec::new(),
+            workspace: Default::default(),
+            restore: None,
+            send_after_stop: None,
             files: Vec::new(),
             files_job: None,
             palette: None,
@@ -214,17 +226,34 @@ impl App {
             models,
             gpu: Gpu::watch(ctx),
         };
+        // Finder can launch the app in /. Never index the entire disk by default.
+        let project = options
+            .project
+            .clone()
+            .or_else(|| app.prefs.project.clone().filter(|path| path.is_dir()))
+            .or_else(|| cwd.parent().is_some().then_some(cwd))
+            .or_else(|| {
+                rfd::FileDialog::new()
+                    .set_title("Open project")
+                    .pick_folder()
+            });
+        if let Some(project) = project {
+            app.open_project(project);
+        } else {
+            app.prefs.project = None;
+        }
         if app.demo {
             app.composer = demo::TASK.to_string();
         }
-        // Finder can launch an app in /. Avoid indexing the whole disk.
-        if let Some(project) = options.project.or(app.prefs.project.clone()) {
-            app.open_project(project);
-        } else if cwd.parent().is_some() {
-            app.open_project(cwd);
-        } else {
-            app.opening = true;
-            app.focus_path = true;
+        if !app.demo && options.project.is_none() {
+            app.current = cc
+                .storage
+                .and_then(|storage| eframe::get_value::<usize>(storage, "selected-v1"))
+                .filter(|i| {
+                    app.tasks
+                        .get(*i)
+                        .is_some_and(|task| Some(&task.project) == app.prefs.project.as_ref())
+                });
         }
         app
     }
@@ -235,6 +264,11 @@ impl App {
         if !path.is_dir() {
             self.error = Some(format!("{} is not a folder", path.display()));
             return;
+        }
+        if self.prefs.project.as_ref() != Some(&path) {
+            self.current = None;
+            self.clear_draft();
+            self.workspace.reset();
         }
         self.prefs.projects.retain(|known| known != &path);
         self.prefs.projects.insert(0, path.clone());
@@ -299,10 +333,25 @@ impl App {
         })
     }
 
+    fn clear_draft(&mut self) {
+        self.composer.clear();
+        self.attachments.clear();
+        self.restore = None;
+        self.send_after_stop = None;
+        self.error = None;
+        self.focus_composer = true;
+    }
+
     /// Starts a task from the composer's text.
     fn send(&mut self, ctx: &egui::Context) {
         let text = self.composer.trim().to_string();
         if text.is_empty() {
+            return;
+        }
+        if let Some(index) = self.current
+            && self.tasks[index].stopping()
+        {
+            self.send_after_stop = Some(index);
             return;
         }
         if self.tasks.iter().any(Task::running) {
@@ -319,26 +368,53 @@ impl App {
             self.error = Some("Open a project folder first, on the left.".into());
             return;
         };
+        if self
+            .current_task()
+            .is_some_and(|task| task.review.working())
+        {
+            self.error = Some("Wait for the review operation to finish.".into());
+            return;
+        }
+        let mut turn = Turn {
+            files: self.attachments.clone(),
+            ..Turn::default()
+        };
         let started = if self.demo {
             let mut task = Task::start(&text, project, None, demo::play, &self.handle, ctx);
             task.demo = true;
             Ok(task)
         } else {
-            self.start_agent(&text, project, ctx)
+            self.start_agent(&text, project, ctx, &mut turn)
         };
         match started {
-            Ok(task) => {
-                self.tasks.push(task);
-                self.current = Some(self.tasks.len() - 1);
+            Ok(mut task) => {
+                for path in &turn.files {
+                    task.thread.items.push(Item::Note(format!(
+                        "Attached {}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    )));
+                }
+                task.append_turn(self.current_task(), turn);
+                if let Some(index) = self.current {
+                    self.tasks[index] = task;
+                } else {
+                    self.tasks.push(task);
+                    self.current = Some(self.tasks.len() - 1);
+                }
                 self.changes_over = false;
-                self.composer.clear();
-                self.error = None;
+                self.clear_draft();
             }
             Err(error) => self.error = Some(format!("{error:#}")),
         }
     }
 
-    fn start_agent(&self, text: &str, project: PathBuf, ctx: &egui::Context) -> Result<Task> {
+    fn start_agent(
+        &self,
+        text: &str,
+        project: PathBuf,
+        ctx: &egui::Context,
+        turn: &mut Turn,
+    ) -> Result<Task> {
         let Some((config, _)) = &self.config else {
             bail!("no anvil.toml was found, so there's no model to run (try --demo)");
         };
@@ -346,10 +422,12 @@ impl App {
             bail!("the demo has no model to run");
         };
         let mut notes = Vec::new();
-        let sandbox = if self.prefs.sandbox
-            && config.sandbox.enabled
-            && self.prefs.mode != Mode::Ask
-        {
+        let attached = Attachments::read(&turn.files)?;
+        let prior = self.current.and_then(|i| self.tasks.get(i));
+        let context = prior.map(Task::conversation).unwrap_or_default();
+        let sandbox = if let Some(active) = prior.and_then(|t| t.sandbox.clone()) {
+            Some(active)
+        } else if self.prefs.sandbox && config.sandbox.enabled && self.prefs.mode != Mode::Ask {
             match Sandbox::create(&project, &config.sandbox.dir) {
                 Ok(sandbox) => Some(sandbox),
                 Err(error @ (SandboxError::NotARepo(_) | SandboxError::NoCommits)) => {
@@ -363,6 +441,9 @@ impl App {
         } else {
             None
         };
+        if let Some(sandbox) = &sandbox {
+            turn.checkpoint = Some((sandbox.id().into(), sandbox.checkpoint()?));
+        }
         let build = if sandbox.is_some() {
             Build::Sandbox
         } else {
@@ -374,7 +455,11 @@ impl App {
         // The rest needs the model's profile, and which model this task gets is
         // only known once the run has started: see `prepare`.
         let (prefs, roles) = (self.prefs.clone(), self.roles());
-        let pick = models::pick(config, prefs.profile.as_deref());
+        let pick = match models::pick(config, prefs.profile.as_deref()) {
+            Pick::Auto if !attached.images.is_empty() => Pick::Coding,
+            pick => pick,
+        };
+        let source = project.clone();
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -405,7 +490,13 @@ impl App {
                 .map_err(|error| AgentError::Model(error.to_string()))?;
             let settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
-            let mut agent = Agent::new(client_for(profile).map_err(failed)?, toolbox, settings);
+            let client = client_for(profile)
+                .map_err(failed)?
+                .with_images(attached.images);
+            let mut agent = Agent::new(client, toolbox, settings)
+                .with_context(context, attached.text)
+                .with_rule_grants(prefs.mode == Mode::Auto)
+                .with_project(&source);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -421,7 +512,9 @@ impl App {
         match command {
             Command::NewTask => {
                 self.current = None;
-                self.focus_composer = true;
+                self.clear_draft();
+                self.changes_over = false;
+                self.workspace.follow_chat();
             }
             Command::Stop => {
                 if let Some(task) = self.current_task() {
@@ -429,8 +522,7 @@ impl App {
                 }
             }
             Command::ToggleChanges => {
-                let shown = self.changes_shown();
-                *shown = !*shown;
+                self.toggle_panel(workspace::Panel::Changes);
             }
             Command::Apply => self.review(Request::Apply),
             Command::Discard => self.review(Request::Discard),
@@ -525,7 +617,7 @@ impl App {
                 None => Some(Palette::default()),
             };
         }
-        if send {
+        if send && self.restore.is_none() && self.palette.is_none() && !self.settings_open {
             self.send(ctx);
         }
         if escape {
@@ -534,8 +626,8 @@ impl App {
                 self.palette = None;
             } else if self.settings_open {
                 self.settings_open = false;
-            } else if self.opening {
-                self.opening = false;
+            } else if self.restore.is_some() {
+                self.restore = None;
             } else {
                 self.run(Command::Stop, ctx);
             }
@@ -544,6 +636,9 @@ impl App {
 
     /// Takes in what finished in the background.
     fn poll(&mut self) {
+        if let Some(term) = &mut self.workspace.terminal {
+            term.poll();
+        }
         let always = self.prefs.always.clone();
         for task in &mut self.tasks {
             task.poll(&always, &self.handle);
@@ -575,10 +670,22 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
         self.poll();
-
+        if let Some(i) = self.send_after_stop
+            && !self.tasks[i].running()
+        {
+            self.send_after_stop = None;
+            if self.current == Some(i) {
+                self.send(&ctx);
+            }
+        }
+        if self.tasks.iter().any(Task::stopping) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        }
+        self.accept_drops(&ctx);
         self.window(ui, &ctx);
         self.palette(&ctx);
         self.settings(&ctx);
+        self.restore_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -591,7 +698,12 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, eframe::APP_KEY, &self.prefs);
+        if !self.demo {
+            let chats: Vec<_> = self.tasks.iter().map(Task::saved).collect();
+            eframe::set_value(storage, "chats-v1", &chats);
+            eframe::set_value(storage, "selected-v1", &self.current.unwrap_or(usize::MAX));
+            eframe::set_value(storage, eframe::APP_KEY, &self.prefs);
+        }
     }
 
     fn on_exit(&mut self) {

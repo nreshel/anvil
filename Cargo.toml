@@ -14,6 +14,12 @@ edition = "2024"
 # Every third-party crate, with its version, lives here once. Each crate then
 # writes `name.workspace = true`. Why each one is here:
 [workspace.dependencies]
+rfd = "0.18"
+portable-pty = "0.9"
+vt100 = "0.18"
+base64 = "0.23"
+shlex = "1.3"
+
 # Reads/writes Rust structs as TOML and JSON (derive macros).
 serde = { version = "1.0.229", features = ["derive"] }
 # JSON: request bodies and streamed reply chunks. `preserve_order` keeps object keys

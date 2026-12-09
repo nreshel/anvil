@@ -9,10 +9,11 @@
 use anvil_agent::{Action, AgentEvent, Finish, Outcome, describe_call};
 use anvil_llm::Stats;
 use anvil_tools::ToolCall;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 /// One thing in the thread, top to bottom.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     /// Your task.
     User(String),
@@ -47,10 +48,10 @@ pub enum Item {
     End { text: String, ok: bool },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Card {
     pub step: u32,
-    pub tool: &'static str,
+    pub tool: String,
     /// "edit src/lib.rs" while it runs; "Edited src/lib.rs +1 -1" after.
     pub title: String,
     /// The result in full (a diff, a command's output, an error).
@@ -58,7 +59,7 @@ pub struct Card {
     pub state: CardState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CardState {
     Running,
     Ok,
@@ -134,6 +135,14 @@ impl Thread {
         }
         match event {
             AgentEvent::Model(news) => self.items.push(Item::Note(news.to_string())),
+            AgentEvent::Confirm { text, answer } => {
+                self.items.push(Item::Approval {
+                    what: text,
+                    command: None,
+                    answer: None,
+                });
+                return Some(Pending::Approval(answer));
+            }
             AgentEvent::CloseModels {
                 open,
                 to_load,
@@ -189,7 +198,7 @@ impl Thread {
             AgentEvent::Step { number, action } => match action {
                 Action::Tool(call) => self.items.push(Item::Card(Card {
                     step: number,
-                    tool: call.name(),
+                    tool: call.name().into(),
                     title: describe_call(&call),
                     detail: String::new(),
                     state: CardState::Running,
@@ -210,7 +219,13 @@ impl Thread {
                 });
                 return Some(Pending::Approval(answer));
             }
-            AgentEvent::ToolResult { result, .. } => {
+            AgentEvent::ToolResult { call, result } => {
+                if let ToolCall::Edit { path, .. } = &call
+                    && result.is_ok()
+                    && !self.changed.contains(path)
+                {
+                    self.changed.push(path.clone());
+                }
                 if let Some(card) = self.running_card() {
                     match result {
                         Ok(output) => {
@@ -221,6 +236,16 @@ impl Thread {
                             };
                             card.title = output.summary;
                             card.detail = output.text;
+                            if let ToolCall::Edit {
+                                search, replace, ..
+                            } = &call
+                                && search.is_empty()
+                            {
+                                for line in replace.lines() {
+                                    card.detail.push_str("\n+");
+                                    card.detail.push_str(line);
+                                }
+                            }
                         }
                         Err(error) => {
                             card.state = CardState::Failed;

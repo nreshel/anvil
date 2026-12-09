@@ -34,6 +34,8 @@ pub struct ThreadView {
 /// What you clicked in the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Click {
+    Edit(usize),
+    Restore(usize),
     /// Allow (true) or deny an approval; go on (true) or stop at a limit.
     Decide(bool),
     /// Allow, and never ask again for this command.
@@ -100,6 +102,26 @@ pub fn show(
                                 draw(ui, item, place, waiting, finished_ok, edited, reply)
                             {
                                 click = Some(clicked);
+                            }
+                            if matches!(item, Item::User(_))
+                                && (thread.outcome.is_some() || thread.error.is_some())
+                            {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if widgets::icon_button(ui, Icon::Pencil, "Edit message")
+                                        .clicked()
+                                    {
+                                        click = Some(Click::Edit(index));
+                                    }
+                                    if widgets::icon_button(
+                                        ui,
+                                        Icon::Undo,
+                                        "Restore before this message",
+                                    )
+                                    .clicked()
+                                    {
+                                        click = Some(Click::Restore(index));
+                                    }
+                                });
                             }
                         });
                         ui.add_space(gap(item, after));
@@ -407,7 +429,7 @@ fn tool_call(ui: &mut Ui, card: &Card, place: Place) {
     let mut head = headline(card);
     let held = place.held && card.state == CardState::Running;
     if held {
-        head.verb = wanted(card.tool).to_string();
+        head.verb = wanted(&card.tool).to_string();
     }
     let can_open = !card.detail.is_empty();
     let failed = card.state == CardState::Failed;
@@ -417,7 +439,7 @@ fn tool_call(ui: &mut Ui, card: &Card, place: Place) {
         can_open && failed,
         can_open,
         |ui, open| {
-            widgets::icon(ui, tool_icon(card.tool), 15.0, t.text_3);
+            widgets::icon(ui, tool_icon(&card.tool), 15.0, t.text_3);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if can_open {
                     let chevron = if open {
@@ -598,7 +620,7 @@ struct Headline {
 fn headline(card: &Card) -> Headline {
     // While it runs (and if it couldn't), the title is the call as the agent
     // describes it: "edit src/lib.rs". After, it's the tool's summary.
-    if let Some(rest) = card.title.strip_prefix(card.tool) {
+    if let Some(rest) = card.title.strip_prefix(&card.tool) {
         let rest = rest.trim_start_matches(':').trim_start();
         let (create, rest) = match rest.strip_prefix("create ") {
             Some(path) if card.tool == "edit" => (true, path),
@@ -613,7 +635,7 @@ fn headline(card: &Card) -> Headline {
         } else {
             (rest, None)
         };
-        let verb = match (card.tool, create, failed) {
+        let verb = match (card.tool.as_str(), create, failed) {
             ("read_file", _, false) => "Reading",
             ("read_file", _, true) => "Couldn't read",
             ("list_dir", _, false) => "Listing",
@@ -973,7 +995,7 @@ mod tests {
     fn card(tool: &'static str, title: &str, state: CardState) -> Card {
         Card {
             step: 1,
-            tool,
+            tool: tool.into(),
             title: title.to_string(),
             detail: String::new(),
             state,

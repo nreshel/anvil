@@ -521,3 +521,93 @@ fn copy(from: &Path, to: &Path) {
         }
     }
 }
+
+#[derive(Default)]
+struct ChatStorage(Option<String>);
+
+impl eframe::Storage for ChatStorage {
+    fn set_string(&mut self, _: &str, value: String) {
+        self.0 = Some(value);
+    }
+    fn get_string(&self, _: &str) -> Option<String> {
+        self.0.clone()
+    }
+    fn remove_string(&mut self, _: &str) {
+        self.0 = None;
+    }
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn stopped_chat_continues_and_can_be_edited() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().composer = "First prompt".into();
+    frames(&mut h, 4);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+    frames(&mut h, 3);
+    assert!(h.state().tasks.is_empty());
+    assert!(h.state().composer.contains('\n'));
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, 3);
+    assert_eq!(h.state().tasks.len(), 1);
+    h.get_by_label("Stop (Esc)").click();
+    frames(&mut h, 2);
+    h.state_mut().composer = "Second prompt".into();
+    h.state_mut().focus_composer = true;
+    frames(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    wait_for(&mut h, "second turn", |h| {
+        h.state().tasks[0].turns.len() == 2
+    });
+    assert_eq!(h.state().tasks.len(), 1);
+    h.key_press(egui::Key::Escape);
+    wait_for(&mut h, "stop", |h| !h.state().tasks[0].running());
+    let mut storage = ChatStorage::default();
+    eframe::set_value(&mut storage, "chat", &h.state().tasks[0].saved());
+    assert!(!storage.0.as_deref().unwrap().contains("Thinking"));
+    let restored = Task::from_saved(eframe::get_value(&storage, "chat").unwrap());
+    assert!(restored.conversation().contains("First prompt"));
+    assert!(restored.conversation().contains("Second prompt"));
+    h.query_all_by_label("Edit message").last().unwrap().click();
+    frames(&mut h, 4);
+    h.get_by_label("Restore and edit").click();
+    frames(&mut h, 4);
+    assert_eq!(h.state().composer, "Second prompt");
+    assert_eq!(h.state().tasks[0].turns.len(), 1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(&mut h, 3);
+    h.state_mut().composer = "Another chat".into();
+    h.get_by_label("Send").click();
+    frames(&mut h, 4);
+    assert_eq!(h.state().tasks.len(), 2);
+    let row = |title| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, title)
+            .rect()
+    };
+    assert!(row("First prompt").top() >= row("Another chat").bottom());
+    picture(&mut h, "multi-chat");
+}
+
+#[test]
+fn project_setup_and_file_attachments() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    frames(&mut h, 4);
+    h.get_by_label("Instructions, skills, rules and hooks")
+        .click();
+    frames(&mut h, 12);
+    h.get_by_label("AGENTS.md").click();
+    frames(&mut h, 3);
+    h.get_by_label("Save").click();
+    frames(&mut h, 4);
+    assert!(project.path().join("AGENTS.md").is_file());
+    h.get_by_label("Project files").click();
+    frames(&mut h, 5);
+    h.get_by_label("AGENTS.md").click();
+    frames(&mut h, 3);
+    h.get_by_label("Attach").click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().attachments, [project.path().join("AGENTS.md")]);
+    picture(&mut h, "files-panel");
+}

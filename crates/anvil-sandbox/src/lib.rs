@@ -247,6 +247,43 @@ impl Sandbox {
         Ok(staged)
     }
 
+    /// Record the exact worktree revision at the start of a conversation turn.
+    pub fn checkpoint(&self) -> Result<String, SandboxError> {
+        Ok(git(&self.worktree, &["rev-parse", "HEAD"])?
+            .trim()
+            .to_owned())
+    }
+
+    /// Only rewind commits belonging to this sandbox. An external edit must
+    /// never be lost when an earlier chat message is resubmitted.
+    pub fn restore_checkpoint(&self, revision: &str) -> Result<(), SandboxError> {
+        let invalid = || SandboxError::Git {
+            command: "restore checkpoint".into(),
+            message: "The checkpoint no longer belongs to this sandbox.".into(),
+        };
+        if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        if git(&self.worktree, &["branch", "--show-current"])?.trim() != branch(&self.id) {
+            return Err(invalid());
+        }
+        for (older, newer) in [(self.base.as_str(), revision), (revision, "HEAD")] {
+            git(
+                &self.worktree,
+                &["merge-base", "--is-ancestor", older, newer],
+            )
+            .map_err(|_| invalid())?;
+        }
+        let dirty = git(&self.worktree, &["status", "--porcelain"])?;
+        if !dirty.is_empty() {
+            return Err(SandboxError::Conflict(
+                dirty.lines().map(str::to_owned).collect(),
+            ));
+        }
+        git(&self.worktree, &["reset", "--keep", revision])?;
+        Ok(())
+    }
+
     /// Snapshots since the starting point.
     pub fn steps(&self) -> Result<u32, SandboxError> {
         let range = format!("{}..HEAD", self.base);

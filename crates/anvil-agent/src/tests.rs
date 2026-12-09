@@ -187,7 +187,9 @@ async fn listen(
             AgentEvent::Context { pinned, .. } => format!("pinned {}", pinned.join(" ")),
             AgentEvent::Compacted { folded, .. } => format!("compacted, {folded} folded"),
             // Sent before the agent starts, never by it.
-            AgentEvent::Model(_) | AgentEvent::CloseModels { .. } => unreachable!(),
+            AgentEvent::Confirm { .. } | AgentEvent::Model(_) | AgentEvent::CloseModels { .. } => {
+                unreachable!()
+            }
             AgentEvent::Plan(steps) => format!("plan {}", steps.len()),
             AgentEvent::Step { number, action } => {
                 let json = serde_json::to_value(&action).unwrap();
@@ -934,4 +936,66 @@ async fn sorting_asks_once_and_reads_the_kind() {
     let schema = &told[0].content;
     assert!(schema.find("\"reason\"").unwrap() < schema.find("\"kind\"").unwrap());
     assert!(schema.contains("everyday") && schema.contains("coding"));
+}
+
+#[tokio::test]
+async fn project_guidance_skills_and_command_hooks_reach_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (path, text) in [
+        ("AGENTS.md", "use the fallback"),
+        ("AGENTS.override.md", "follow project guidance"),
+        (
+            ".agents/skills/sample/SKILL.md",
+            "---\nname: lint-test\n---\nuse the skill",
+        ),
+        (
+            ".codex/config.toml",
+            "developer_instructions = 'additional local guidance'",
+        ),
+        (
+            ".codex/hooks.json",
+            r#"{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"echo approved-hook-context"}]}]}}"#,
+        ),
+        (
+            ".codex/rules/default.rules",
+            r#"prefix_rule(pattern=["git","push"],decision="forbidden")"#,
+        ),
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let project = crate::project::Project::discover(root, "use $lint-test", None, None);
+    assert_eq!(
+        project.decision("git push"),
+        Some(crate::project::Decision::Forbidden)
+    );
+    assert!(!project.guidance.contains("use the fallback"));
+    let tools = toolbox(root);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let hook = project.hooks("UserPromptSubmit", None, "hello", &tools, &tx, &cancel);
+    let approval = async {
+        let Some(AgentEvent::Confirm { text, answer }) = rx.recv().await else {
+            panic!("expected permission request")
+        };
+        assert!(text.contains("echo approved-hook-context"));
+        answer.send(true).unwrap();
+    };
+    let (message, ()) = tokio::join!(hook, approval);
+    assert_eq!(message.unwrap().trim(), "approved-hook-context");
+    let (backend, requests) = script(vec![says(PLAN), says(DONE)]);
+    let agent = Agent::new(backend, tools, settings())
+        .with_context("previous message".into(), "attached file".into());
+    let run = listen(agent, "new task", requests, Answers::default()).await;
+    assert!(run.told(0).contains("previous message"));
+    assert!(run.told(0).contains("attached file"));
+    for expected in [
+        "follow project guidance",
+        "additional local guidance",
+        "use the skill",
+    ] {
+        assert!(project.guidance.contains(expected));
+    }
 }
