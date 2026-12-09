@@ -5,7 +5,7 @@
 //! little context, and rows that pair a removed line with the line that
 //! replaced it.
 
-use similar::{ChangeTag, TextDiff};
+use similar::{Algorithm, ChangeTag, DiffTag, TextDiff, capture_diff_slices, diff_ratio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -77,7 +77,7 @@ pub fn merge(old: &str, new: &str, context: usize, accepted: &[bool]) -> String 
     for (hunk, group) in diff.grouped_ops(context).iter().enumerate() {
         let take_new = accepted.get(hunk).copied().unwrap_or(true);
         for op in group {
-            if op.tag() == similar::DiffTag::Equal {
+            if op.tag() == DiffTag::Equal {
                 continue;
             }
             let (old_range, new_range) = (op.old_range(), op.new_range());
@@ -142,6 +142,80 @@ pub fn side_by_side(hunk: &Hunk) -> Vec<Row> {
     }
     flush(&mut rows, &mut removed, &mut added);
     rows
+}
+
+/// A hunk as one column: each run of removed lines, then the lines that
+/// replaced them. A changed line comes with the text it's compared to.
+pub fn unified(hunk: &Hunk) -> Vec<(Line, Option<String>)> {
+    let mut rows = Vec::new();
+    let mut rest = side_by_side(hunk).into_iter().peekable();
+    while let Some((left, right)) = rest.next() {
+        if left.as_ref().is_some_and(|line| line.kind == Kind::Same) {
+            rows.extend(left.map(|line| (line, None)));
+            continue;
+        }
+        // A run of changed rows: its old side, then its new one.
+        let mut run = vec![(left, right)];
+        while let Some(row) =
+            rest.next_if(|(left, _)| !left.as_ref().is_some_and(|line| line.kind == Kind::Same))
+        {
+            run.push(row);
+        }
+        let text = |line: &Option<Line>| line.as_ref().map(|line| line.text.clone());
+        for (left, right) in &run {
+            rows.extend(left.clone().map(|line| (line, text(right))));
+        }
+        for (left, right) in &run {
+            rows.extend(right.clone().map(|line| (line, text(left))));
+        }
+    }
+    rows
+}
+
+/// The parts of `line` that differ from `other`, as ranges of letters. None
+/// when the two have little in common: marking nearly all of a line says
+/// nothing.
+pub fn changed_parts(line: &str, other: &str) -> Vec<(usize, usize)> {
+    let (old, new) = (tokens(other), tokens(line));
+    let ops = capture_diff_slices(Algorithm::Myers, &old, &new);
+    if diff_ratio(&ops, old.len(), new.len()) < 0.5 {
+        return Vec::new();
+    }
+    let letters = |tokens: &[&str]| tokens.iter().map(|t| t.chars().count()).sum::<usize>();
+    ops.iter()
+        .filter(|op| op.tag() != DiffTag::Equal && !op.new_range().is_empty())
+        .map(|op| {
+            let range = op.new_range();
+            let from = letters(&new[..range.start]);
+            (from, from + letters(&new[range]))
+        })
+        .collect()
+}
+
+/// A line of code in pieces: names and numbers whole, spaces together, each
+/// other sign on its own. Comparing pieces finds `..` becoming `..=`.
+fn tokens(line: &str) -> Vec<&str> {
+    let kind = |letter: char| match letter {
+        c if c.is_alphanumeric() || c == '_' => 0,
+        c if c.is_whitespace() => 1,
+        _ => 2,
+    };
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut letters = line.char_indices().peekable();
+    while let Some((_, letter)) = letters.next() {
+        let Some(&(at, next)) = letters.peek() else {
+            break;
+        };
+        if kind(letter) != kind(next) || kind(letter) == 2 {
+            found.push(&line[start..at]);
+            start = at;
+        }
+    }
+    if start < line.len() {
+        found.push(&line[start..]);
+    }
+    found
 }
 
 #[cfg(test)]
@@ -236,5 +310,39 @@ mod tests {
                 (Some("c"), Some("c")),
             ]
         );
+    }
+
+    #[test]
+    fn unified_puts_the_old_lines_before_the_new() {
+        let hunk = &hunks("a\nb\nc\nd\n", "a\nB\nC\nC2\nd\n", 1)[0];
+        let rows = unified(hunk);
+        let shown: Vec<(Kind, &str, Option<&str>)> = rows
+            .iter()
+            .map(|(line, other)| (line.kind, line.text.as_str(), other.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (Kind::Same, "a", None),
+                (Kind::Removed, "b", Some("B")),
+                (Kind::Removed, "c", Some("C")),
+                (Kind::Added, "B", Some("b")),
+                (Kind::Added, "C", Some("c")),
+                (Kind::Added, "C2", None),
+                (Kind::Same, "d", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_changed_part_of_a_line_is_found() {
+        let (old, new) = ("    (start..end).collect()", "    (start..=end).collect()");
+        let marked: Vec<String> = changed_parts(new, old)
+            .iter()
+            .map(|(from, to)| new.chars().skip(*from).take(to - from).collect())
+            .collect();
+        assert_eq!(marked, ["="]);
+        assert!(changed_parts("fn one() {}", "struct Two;").is_empty());
+        assert!(changed_parts("same", "same").is_empty());
     }
 }

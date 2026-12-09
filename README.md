@@ -182,12 +182,36 @@ cargo run -p anvil-gui -- --demo     # a scripted run with fake events: no model
 cargo run -p anvil-gui               # the real thing, on the current folder
 ```
 
-Tasks on the left, the run in the middle (the plan, a card per tool call, approvals), the
-changes on the right: a side-by-side diff where you keep or reject each hunk, then **Apply
-to my project** (and Undo). Below: the mode (**Ask** read-only, **Agent**, **Auto**) and
-the model. The status bar starts and stops llama-server and shows tokens per second, the
-prompt-cache hit rate, the context budget and the GPU's memory. Ctrl+K opens every command;
-Esc stops the agent.
+It opens on one box: type what you want done and press Ctrl+Enter. Under the text you pick
+the mode (**Ask** only reads, **Agent** edits and asks before commands, **Auto** runs the
+allowed commands too) and the model. `@` suggests files to pin; Tab takes the first one.
+
+- **Left:** New task, the project, and your tasks with their status: running, needs you,
+  ready to review, done.
+- **Middle:** the run. Your message, the plan, then what the agent did as one list: each row
+  is a tool call that opens to show its output (a failed one opens by itself). A card
+  stands out when it needs you: allow a command once or always, answer a question, keep
+  going past the step limit.
+- **Right: Changes.** The edited files and their diff, unified or split. Keep or reject each
+  hunk or a whole file, then **Apply to my project** (and Undo apply), or Discard. The
+  Changes button above the run shows and hides it; a narrow window shows one or the other.
+- **Bottom:** llama-server's state with Start and Stop, the model, tokens per second, the
+  prompt-cache hit rate, the context budget and the GPU's memory.
+
+| Keys | |
+|---|---|
+| Ctrl+Enter | Send |
+| Ctrl+N | New task |
+| Ctrl+K | Every command, by name |
+| Esc | Close what's open, else stop the agent |
+
+Settings (at the bottom left) has the theme (dark, light or the system's), the reasoning
+effort, the steps before it asks, the verify command, the sandbox, and the commands that
+never ask.
+
+The window brings its own fonts, [Inter](https://rsms.me/inter/) and
+[JetBrains Mono](https://www.jetbrains.com/lp/mono/), both under the SIL Open Font License
+(the licences are in `crates/anvil-gui/fonts/`).
 
 ## Measure it: evals
 
@@ -229,7 +253,8 @@ cargo test --workspace
 `cargo test -p anvil-tools -- --ignored` also runs the test that needs WSL, and
 `cargo test -p anvil-gui -- --ignored --test-threads=1` runs a real task through the window
 (it needs llama-server). Set `ANVIL_SCREENSHOTS` to a folder to save pictures of the
-window's tests.
+window's tests, and add `-- --test-threads=1`: drawing several at once on the GPU sometimes
+crashes.
 
 ## Layout
 

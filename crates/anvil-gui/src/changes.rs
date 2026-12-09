@@ -11,12 +11,17 @@ use std::path::PathBuf;
 
 use anvil_agent::Sandbox;
 use anvil_sandbox::{Applied, ChangeKind, SandboxError, undo_apply};
-use eframe::egui::{self, RichText, Sense, Ui};
+use eframe::egui::text::CCursor;
+use eframe::egui::{
+    self, Align, Button, FontId, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use crate::diff::{self, Hunk, Kind, Line};
 use crate::theme;
+use crate::widgets::{self, Icon, Tone};
 
 /// Unchanged lines shown around each hunk.
 pub const CONTEXT: usize = 3;
@@ -76,6 +81,10 @@ impl FileChange {
         self.accepted.iter().all(|accepted| *accepted)
     }
 
+    pub fn rejected_all(&self) -> bool {
+        self.accepted.iter().all(|accepted| !*accepted)
+    }
+
     /// Accepts or rejects every hunk.
     pub fn set_all(&mut self, accepted: bool) {
         self.accepted.iter_mut().for_each(|a| *a = accepted);
@@ -119,6 +128,13 @@ pub struct Review {
 impl Review {
     pub fn busy(&self) -> bool {
         self.loading.is_some() || self.working.is_some()
+    }
+
+    /// Lines added and removed, in all the files.
+    pub fn totals(&self) -> (usize, usize) {
+        self.files.iter().fold((0, 0), |(added, removed), file| {
+            (added + file.added, removed + file.removed)
+        })
     }
 
     /// Reads the sandbox's changes again, in the background (git is slow
@@ -259,7 +275,7 @@ fn describe(finished: &Finished) -> String {
             "Nothing was left to apply; the sandbox is gone.".to_string()
         }
         Finished::Applied(applied) => format!(
-            "Applied {} to your project. Undo takes them back.",
+            "Applied {} to your project. Undo apply takes that back.",
             files(applied.changes.len())
         ),
         Finished::Discarded => "Thrown away.".to_string(),
@@ -287,101 +303,100 @@ pub enum Request {
     Apply,
     Discard,
     Undo,
+    /// Close the panel.
+    Hide,
 }
 
-/// Draws the panel. `can_apply`: the run has ended and there's a sandbox.
-pub fn panel(
-    ui: &mut Ui,
-    review: &mut Review,
-    can_apply: bool,
-    can_undo: bool,
-    no_sandbox: bool,
-) -> Option<Request> {
+/// Where the task stands: what the panel offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    pub running: bool,
+    /// The run has ended, and there's a sandbox to apply.
+    pub can_apply: bool,
+    /// The last apply can be taken back.
+    pub can_undo: bool,
+    /// You applied or discarded the changes.
+    pub settled: bool,
+    pub no_sandbox: bool,
+}
+
+/// Draws the panel: a header, the files, the chosen file's diff, and Apply
+/// at the bottom. `split`: the diff side by side.
+pub fn panel(ui: &mut Ui, review: &mut Review, state: State, split: &mut bool) -> Option<Request> {
+    let t = theme::of(ui);
     let mut request = None;
-    let dark = ui.visuals().dark_mode;
-    ui.horizontal(|ui| {
-        ui.heading("Changes");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if review.busy() {
-                ui.spinner();
-            } else if crate::view::icon_button(ui, "⟳", "Reload the changes").clicked() {
-                request = Some(Request::Reload);
-            }
+    let bar = |left: i8, right: i8| {
+        Frame::new().fill(t.bg).inner_margin(Margin {
+            left,
+            right,
+            top: 0,
+            bottom: 0,
+        })
+    };
+    egui::Panel::top("changes-header")
+        .exact_size(54.0)
+        .frame(bar(18, 10))
+        .show(ui, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if widgets::icon_button(ui, Icon::ChevronsRight, "Hide the changes").clicked() {
+                    request = Some(Request::Hide);
+                }
+                if review.busy() {
+                    ui.add_space(7.0);
+                    ui.add(egui::Spinner::new().size(15.0).color(t.accent));
+                    ui.add_space(8.0);
+                } else if widgets::icon_button(ui, Icon::Reload, "Reload the changes").clicked() {
+                    request = Some(Request::Reload);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(theme::semibold("Changes").size(14.5));
+                    if !review.files.is_empty() {
+                        let count = files(review.files.len());
+                        ui.label(RichText::new(count).size(12.5).color(t.text_3));
+                    }
+                });
+            });
         });
-    });
-    if no_sandbox {
-        ui.label(
-            RichText::new("No sandbox: this task's edits went straight to your files.").weak(),
-        );
+    if state.can_apply || state.can_undo || !review.files.is_empty() {
+        egui::Panel::bottom("changes-footer")
+            .exact_size(60.0)
+            .frame(bar(18, 14))
+            .show(ui, |ui| {
+                if let Some(clicked) = footer(ui, review, state) {
+                    request = Some(clicked);
+                }
+            });
+    }
+
+    ui.add_space(10.0);
+    let gutter = Margin::symmetric(12, 0);
+    if let Some((message, ok)) = &review.message {
+        Frame::new().inner_margin(gutter).show(ui, |ui| {
+            let tone = if *ok { Tone::Good } else { Tone::Bad };
+            widgets::banner(ui, tone, message, false);
+        });
+        ui.add_space(8.0);
+    }
+    if review.files.is_empty() {
+        empty(ui, review, state);
         return request;
     }
-    if let Some((message, ok)) = &review.message {
-        let color = if *ok {
-            theme::good(dark)
-        } else {
-            theme::bad(dark)
-        };
-        ui.label(RichText::new(message).color(color));
-    }
-
-    // The files, each with its counts and an accept-all/reject-all toggle.
-    for file in &mut review.files {
-        ui.horizontal(|ui| {
-            let accepted = file.accepted_all();
-            let (mark, name) = if accepted {
-                ("✔", "Reject this file")
-            } else {
-                ("✖", "Accept this file")
-            };
-            if crate::view::icon_button(ui, mark, name).clicked() {
-                file.set_all(!accepted);
-            }
-            let kind = match file.kind {
-                ChangeKind::Added => "A",
-                ChangeKind::Modified => "M",
-                ChangeKind::Deleted => "D",
-            };
-            let selected = review.selected.as_deref() == Some(file.path.as_str());
-            let label = format!("{kind} {}", file.path);
-            if ui.selectable_label(selected, label).clicked() {
-                review.selected = Some(file.path.clone());
-            }
-            ui.label(RichText::new(format!("+{}", file.added)).color(theme::good(dark)));
-            ui.label(RichText::new(format!("−{}", file.removed)).color(theme::bad(dark)));
-        });
-    }
-    if review.files.is_empty() && !review.busy() {
-        ui.label(RichText::new("Nothing to review.").weak());
-    }
-
-    ui.horizontal(|ui| {
-        let some = !review.files.is_empty();
-        let apply = ui
-            .add_enabled(
-                can_apply && some && !review.busy(),
-                egui::Button::new("Apply to my project"),
-            )
-            .on_disabled_hover_text("Wait for the run to end");
-        if apply.clicked() {
-            request = Some(Request::Apply);
-        }
-        if ui
-            .add_enabled(can_apply && !review.busy(), egui::Button::new("Discard"))
-            .on_hover_text("Throw the sandbox away, changes and all")
-            .clicked()
-        {
-            request = Some(Request::Discard);
-        }
-        if can_undo
-            && ui
-                .add_enabled(!review.busy(), egui::Button::new("Undo apply"))
-                .clicked()
-        {
-            request = Some(Request::Undo);
-        }
+    Frame::new().inner_margin(gutter).show(ui, |ui| {
+        let room = (ui.available_height() * 0.4).max(120.0);
+        ScrollArea::vertical()
+            .id_salt("files")
+            .max_height(room)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for file in &mut review.files {
+                    if file_row(ui, file, review.selected.as_deref() == Some(&file.path)) {
+                        review.selected = Some(file.path.clone());
+                    }
+                }
+            });
     });
-    ui.separator();
-
     let Some(file) = review
         .selected
         .as_ref()
@@ -389,139 +404,436 @@ pub fn panel(
     else {
         return request;
     };
-    if file.binary {
-        ui.label(RichText::new("A binary file: no text to compare.").weak());
-        return request;
-    }
-    side_by_side(ui, file, dark);
+    ui.add_space(10.0);
+    Frame::new()
+        .inner_margin(Margin {
+            left: 18,
+            right: 12,
+            top: 0,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            // One line high, or the layout takes the whole panel.
+            let size = egui::vec2(ui.available_width(), 28.0);
+            let layout = Layout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                let views = [(false, "Unified", ""), (true, "Split", "Side by side")];
+                widgets::segmented(ui, split, &views);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let path = RichText::new(&file.path)
+                        .monospace()
+                        .size(12.0)
+                        .color(t.text_2);
+                    ui.add(Label::new(path).truncate());
+                });
+            });
+        });
+    ui.add_space(8.0);
+    Frame::new()
+        .inner_margin(Margin {
+            left: 12,
+            right: 12,
+            top: 0,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            if file.binary {
+                let text = "A binary file: there's no text to compare.";
+                ui.label(RichText::new(text).color(t.text_3));
+            } else {
+                diff_view(ui, file, *split);
+            }
+        });
     request
+}
+
+/// The panel without anything to review.
+fn empty(ui: &mut Ui, review: &Review, state: State) {
+    let t = theme::of(ui);
+    let (title, text) = if state.no_sandbox {
+        (
+            "No sandbox",
+            "This task worked on your files directly: there's nothing to review here.",
+        )
+    } else if state.running {
+        ("No changes yet", "The files the agent edits show up here.")
+    } else if review.busy() {
+        ("Loading…", "")
+    } else if state.can_undo {
+        ("Applied", "The changes are in your project.")
+    } else if state.settled {
+        ("Nothing left to review", "The sandbox is gone.")
+    } else {
+        (
+            "Nothing to review",
+            "This task left your files as they were.",
+        )
+    };
+    ui.add_space(ui.available_height() * 0.28);
+    ui.vertical_centered(|ui| {
+        widgets::icon(ui, Icon::Panel, 28.0, t.border_strong);
+        ui.add_space(10.0);
+        ui.label(theme::semibold(title).size(14.0).color(t.text_2));
+        ui.add_space(2.0);
+        ui.set_max_width(260.0);
+        ui.label(RichText::new(text).size(13.0).color(t.text_3));
+    });
+}
+
+fn footer(ui: &mut Ui, review: &Review, state: State) -> Option<Request> {
+    let t = theme::of(ui);
+    let mut request = None;
+    let ready = !review.busy();
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if state.can_undo {
+            let button = Button::new((widgets::atom(Icon::Undo, 14.0), "Undo apply"));
+            if ui.add_enabled(ready, button).clicked() {
+                request = Some(Request::Undo);
+            }
+        } else {
+            let some = !review.files.is_empty();
+            let all_rejected = some && review.files.iter().all(FileChange::rejected_all);
+            let why = if all_rejected {
+                "You rejected every change: discard them instead"
+            } else if state.can_apply && !some {
+                "There's nothing to apply"
+            } else {
+                "Wait for the run to end"
+            };
+            let apply = ui
+                .add_enabled_ui(state.can_apply && some && !all_rejected && ready, |ui| {
+                    widgets::primary_button(ui, "Apply to my project")
+                })
+                .inner
+                .on_disabled_hover_text(why);
+            if apply.clicked() {
+                request = Some(Request::Apply);
+            }
+            let discard = ui
+                .add_enabled(state.can_apply && ready, Button::new("Discard"))
+                .on_hover_text("Throw the sandbox away, changes and all");
+            if discard.clicked() {
+                request = Some(Request::Discard);
+            }
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let rejected = review
+                .files
+                .iter()
+                .flat_map(|file| &file.accepted)
+                .filter(|accepted| !**accepted)
+                .count();
+            let text = match (state.running, rejected) {
+                (true, _) => "Apply when the run ends".to_string(),
+                (false, 0) => String::new(),
+                (false, _) if state.can_undo => String::new(),
+                (false, 1) => "1 rejected part stays out".to_string(),
+                (false, n) => format!("{n} rejected parts stay out"),
+            };
+            let text = RichText::new(text).size(12.5).color(t.text_3);
+            ui.add(Label::new(text).truncate());
+        });
+    });
+    request
+}
+
+/// A changed file: keep all of it or none, its kind, its counts. True if
+/// clicked (to see its diff).
+fn file_row(ui: &mut Ui, file: &mut FileChange, selected: bool) -> bool {
+    let t = theme::of(ui);
+    let (path, kind, added, removed) = (file.path.clone(), file.kind, file.added, file.removed);
+    let (row, toggled) = widgets::row(ui, selected, 34.0, &path, |ui| {
+        ui.spacing_mut().item_spacing.x = 9.0;
+        let kept = file.accepted.iter().filter(|accepted| **accepted).count();
+        let toggled = checkbox(ui, kept, file.accepted.len());
+        let (letter, color, word) = match kind {
+            ChangeKind::Added => ("A", t.good, "Added"),
+            ChangeKind::Modified => ("M", t.warn, "Modified"),
+            ChangeKind::Deleted => ("D", t.bad, "Deleted"),
+        };
+        ui.label(theme::semibold(letter).size(11.0).color(color))
+            .on_hover_text(word);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new(format!("−{removed}")).size(12.0).color(t.bad));
+            ui.label(RichText::new(format!("+{added}")).size(12.0).color(t.good));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(widgets::path_text(ui, &path, 13.0)).truncate());
+            });
+        });
+        toggled
+    });
+    if toggled {
+        let all = file.accepted_all();
+        file.set_all(!all);
+    }
+    row.clicked() && !toggled
+}
+
+/// The box in front of a file: all of it kept, some, or none. True if
+/// clicked.
+fn checkbox(ui: &mut Ui, kept: usize, of: usize) -> bool {
+    let t = theme::of(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+    let name = if kept == of {
+        "Reject this file"
+    } else {
+        "Keep this file"
+    };
+    widgets::name_widget(&response, egui::Role::CheckBox, name);
+    let painter = ui.painter();
+    if kept == 0 {
+        let color = if response.hovered() {
+            t.text_2
+        } else {
+            t.text_3
+        };
+        painter.rect_stroke(rect, 5.0, Stroke::new(1.5, color), StrokeKind::Inside);
+    } else {
+        let fill = if response.hovered() {
+            t.accent_fill_hover
+        } else {
+            t.accent_fill
+        };
+        painter.rect_filled(rect, 5.0, fill);
+        let icon = if kept == of { Icon::Check } else { Icon::Minus };
+        widgets::paint_icon(painter, rect.shrink(3.0), icon, egui::Color32::WHITE);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            6.0,
+            Stroke::new(1.5, t.accent),
+            StrokeKind::Inside,
+        );
+    }
+    response.on_hover_text(name).clicked()
 }
 
 /// One row of the diff view.
 enum Row {
     Header(usize),
-    Lines(Option<Line>, Option<Line>, usize),
+    Split(Option<Line>, Option<Line>, usize),
+    /// A line, and the one it replaced (or that replaced it).
+    Unified(Line, Option<String>, usize),
 }
 
-/// The selected file's hunks, side by side. Every row has the same height,
-/// so `show_rows` draws only the visible ones.
-fn side_by_side(ui: &mut Ui, file: &mut FileChange, dark: bool) {
+/// The file's hunks in a box, each with a Keep/Reject switch. Every row has
+/// the same height, so `show_rows` draws only the visible ones.
+fn diff_view(ui: &mut Ui, file: &mut FileChange, split: bool) {
+    let t = theme::of(ui);
     let mut rows = Vec::new();
     for (index, hunk) in file.hunks.iter().enumerate() {
         rows.push(Row::Header(index));
-        for (left, right) in diff::side_by_side(hunk) {
-            rows.push(Row::Lines(left, right, index));
+        if split {
+            for (left, right) in diff::side_by_side(hunk) {
+                rows.push(Row::Split(left, right, index));
+            }
+        } else {
+            for (line, other) in diff::unified(hunk) {
+                rows.push(Row::Unified(line, other, index));
+            }
         }
     }
-    let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let height = ui.fonts_mut(|fonts| fonts.row_height(&font)) + 4.0;
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-        ui,
-        height,
-        rows.len(),
-        |ui, range| {
+    let font = FontId::monospace(12.5);
+    let height = ui.fonts_mut(|fonts| fonts.row_height(&font)).ceil() + 5.0;
+    // Before the scroll area: it counts the space between rows too.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let full = ui.available_rect_before_wrap();
+    let outline = ui.painter().add(egui::Shape::Noop);
+    let shown = ScrollArea::vertical()
+        .id_salt(("diff", &file.path))
+        .max_height(full.height())
+        .auto_shrink([false, true])
+        .show_rows(ui, height, rows.len(), |ui, range| {
             for row in &rows[range] {
-                let width = ui.available_width();
-                let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+                let size = egui::vec2(ui.available_width(), height);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
                 match row {
-                    Row::Header(index) => {
-                        let accepted = file.accepted[*index];
-                        ui.painter()
-                            .rect_filled(rect, 2.0, ui.visuals().faint_bg_color);
-                        let first = file.hunks[*index].lines.first();
-                        let at = first.and_then(|line| line.new.or(line.old)).unwrap_or(1);
-                        ui.painter().text(
-                            rect.left_center() + egui::vec2(6.0, 0.0),
-                            egui::Align2::LEFT_CENTER,
-                            format!("Hunk {} · line {at}", index + 1),
-                            font.clone(),
-                            ui.visuals().weak_text_color(),
-                        );
-                        let button = egui::Rect::from_min_size(
-                            rect.right_top() - egui::vec2(80.0, 0.0),
-                            egui::vec2(80.0, height),
-                        );
-                        let label = if accepted { "Reject" } else { "Accept" };
-                        if ui.put(button, egui::Button::new(label).small()).clicked() {
-                            file.accepted[*index] = !accepted;
-                        }
-                    }
-                    Row::Lines(left, right, index) => {
-                        let rejected = !file.accepted[*index];
-                        let half = rect.width() / 2.0;
-                        let left_rect =
-                            egui::Rect::from_min_size(rect.min, egui::vec2(half, height));
-                        let right_rect = egui::Rect::from_min_size(
-                            rect.min + egui::vec2(half, 0.0),
-                            egui::vec2(half, height),
-                        );
-                        cell(ui, left_rect, left.as_ref(), &font, dark, rejected);
-                        cell(ui, right_rect, right.as_ref(), &font, dark, rejected);
-                        // The whole lines, for the ones too long for their half.
-                        response.on_hover_ui(|ui| {
-                            for line in [left, right].into_iter().flatten() {
-                                ui.label(RichText::new(&line.text).monospace());
+                    Row::Header(index) => hunk_header(ui, rect, file, *index),
+                    Row::Split(left, right, index) => {
+                        let faded = !file.accepted[*index];
+                        let half = egui::vec2(rect.width() / 2.0, height);
+                        let sides = [
+                            (left, right, rect.min),
+                            (right, left, rect.min + egui::vec2(half.x, 0.0)),
+                        ];
+                        for (line, other, at) in sides {
+                            if let Some(line) = line {
+                                let other = other.as_ref().map(|line| line.text.as_str());
+                                let rect = egui::Rect::from_min_size(at, half);
+                                diff_line(ui, rect, line, other, &font, faded, split);
                             }
-                        });
+                        }
+                        ui.painter().vline(
+                            rect.center().x,
+                            rect.y_range(),
+                            Stroke::new(1.0, t.border),
+                        );
+                        hover_lines(response, [left, right]);
+                    }
+                    Row::Unified(line, other, index) => {
+                        let faded = !file.accepted[*index];
+                        diff_line(ui, rect, line, other.as_deref(), &font, faded, split);
+                        hover_lines(response, [&Some(line.clone()), &None]);
                     }
                 }
             }
-        },
+        });
+    // The box around what's drawn, under it.
+    let mut rect = full;
+    rect.set_height(shown.content_size.y.min(full.height()).max(height));
+    ui.painter().set(
+        outline,
+        egui::epaint::RectShape::new(
+            rect,
+            8.0,
+            t.code,
+            Stroke::new(1.0, t.border),
+            StrokeKind::Outside,
+        ),
     );
 }
 
-/// One side of a diff row: the line number and the text, on its color.
-fn cell(
+/// The whole lines, for the ones too long for the panel.
+fn hover_lines(response: egui::Response, lines: [&Option<Line>; 2]) {
+    let long = lines
+        .iter()
+        .filter_map(|line| line.as_ref())
+        .any(|line| line.text.chars().count() > 40);
+    if long {
+        response.on_hover_ui(|ui| {
+            for line in lines.into_iter().flatten() {
+                ui.label(RichText::new(&line.text).monospace());
+            }
+        });
+    }
+}
+
+fn hunk_header(ui: &mut Ui, rect: egui::Rect, file: &mut FileChange, index: usize) {
+    let t = theme::of(ui);
+    ui.painter().rect_filled(rect, 0.0, t.surface);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, t.border));
+    let first = file.hunks[index].lines.first();
+    let at = first.and_then(|line| line.new.or(line.old)).unwrap_or(1);
+    widgets::at(ui, rect.shrink2(egui::vec2(12.0, 0.0)), |ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.spacing_mut().button_padding.y = 0.0;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let mut keep = file.accepted[index];
+            for (choice, name) in [(false, "Reject"), (true, "Keep")] {
+                let on = keep == choice;
+                let color = match (on, choice) {
+                    (false, _) => t.text_3,
+                    (true, true) => t.good,
+                    (true, false) => t.bad,
+                };
+                let text = RichText::new(name).size(11.5).color(color);
+                let button = Button::new(text)
+                    .corner_radius(5)
+                    .frame_when_inactive(on)
+                    .fill(if on {
+                        color.gamma_multiply(0.14)
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE);
+                if ui.add(button).clicked() {
+                    keep = choice;
+                }
+            }
+            file.accepted[index] = keep;
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = format!("@@ line {at}");
+                let text = RichText::new(text).monospace().size(11.5).color(t.text_3);
+                ui.add(Label::new(text).truncate());
+            });
+        });
+    });
+}
+
+/// A line of the diff: its numbers, its sign, its text with the changed part
+/// marked.
+fn diff_line(
     ui: &Ui,
     rect: egui::Rect,
-    line: Option<&Line>,
-    font: &egui::FontId,
-    dark: bool,
-    rejected: bool,
+    line: &Line,
+    other: Option<&str>,
+    font: &FontId,
+    faded: bool,
+    split: bool,
 ) {
-    let Some(line) = line else {
-        return;
+    let t = theme::of(ui);
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let (fill, strong, sign, ink) = match line.kind {
+        Kind::Removed => (t.removed, t.removed_strong, "−", t.bad),
+        Kind::Added => (t.added, t.added_strong, "+", t.good),
+        Kind::Same => (egui::Color32::TRANSPARENT, t.removed, " ", t.text_3),
     };
-    let fill = match line.kind {
-        Kind::Removed => Some(theme::removed_fill(dark)),
-        Kind::Added => Some(theme::added_fill(dark)),
-        Kind::Same => None,
-    };
-    let painter = ui.painter().with_clip_rect(rect);
-    if let Some(fill) = fill {
-        // A rejected hunk is faded: it won't be applied.
-        let fill = if rejected {
-            fill.linear_multiply(0.35)
+    let fade = |color: egui::Color32| {
+        if faded {
+            color.gamma_multiply(0.35)
         } else {
-            fill
-        };
-        painter.rect_filled(rect, 0.0, fill);
-    }
-    let number = line
-        .old
-        .or(line.new)
-        .map_or(String::new(), |n| n.to_string());
-    let weak = ui.visuals().weak_text_color();
-    painter.text(
-        rect.left_center() + egui::vec2(4.0, 0.0),
-        egui::Align2::LEFT_CENTER,
-        number,
-        font.clone(),
-        weak,
-    );
-    let color = if rejected {
-        weak
-    } else {
-        ui.visuals().text_color()
+            color
+        }
     };
+    painter.rect_filled(rect, 0.0, fade(fill));
+
+    // One number for a side of the split view, both in the unified one.
+    let gutter = 34.0;
+    let numbers: &[Option<usize>] = if split {
+        &[line.old.or(line.new)]
+    } else {
+        &[line.old, line.new]
+    };
+    let mut x = rect.left();
+    for number in numbers {
+        if let Some(number) = number {
+            painter.text(
+                egui::pos2(x + gutter - 6.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                number,
+                FontId::monospace(11.0),
+                fade(t.text_3),
+            );
+        }
+        x += gutter;
+    }
     painter.text(
-        rect.left_center() + egui::vec2(44.0, 0.0),
+        egui::pos2(x + 2.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        line.text.replace('\t', "    "),
+        sign,
         font.clone(),
-        color,
+        fade(ink),
     );
+    x += 16.0;
+
+    let text = line.text.replace('\t', "    ");
+    let color = if line.kind == Kind::Same {
+        t.text_2
+    } else {
+        t.text
+    };
+    let galley = painter.layout_no_wrap(text.clone(), font.clone(), fade(color));
+    let top = rect.center().y - galley.size().y / 2.0;
+    // What changed inside the line, against its replacement.
+    if let Some(other) = other
+        && line.kind != Kind::Same
+        && !faded
+    {
+        for (from, to) in diff::changed_parts(&text, &other.replace('\t', "    ")) {
+            let left = x + galley.pos_from_cursor(CCursor::new(from)).left();
+            let right = x + galley.pos_from_cursor(CCursor::new(to)).left();
+            let part = egui::Rect::from_min_max(
+                egui::pos2(left, rect.top() + 2.0),
+                egui::pos2(right, rect.bottom() - 2.0),
+            );
+            painter.rect_filled(part, 3.0, strong);
+        }
+    }
+    painter.galley(egui::pos2(x, top), galley, color);
 }
 
 #[cfg(test)]
@@ -550,9 +862,11 @@ mod tests {
         assert_eq!(file.decision(), None);
 
         file.accepted[1] = false;
+        assert!(!file.rejected_all());
         assert_eq!(file.decision(), Some(Decision::Write("f.txt".into(), two)));
         file.set_all(false);
         assert_eq!(file.decision(), Some(Decision::Revert("f.txt".into())));
+        assert!(file.rejected_all());
     }
 
     #[test]

@@ -1,0 +1,896 @@
+//! The window's parts: the sidebar, the header over the thread, the welcome
+//! screen, the composer, the status bar, and where each one goes.
+
+use std::path::PathBuf;
+
+use anvil_agent::Outcome;
+use anvil_llm::Health;
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::{
+    self, Align, Atoms, Button, Frame, Id, Key, Label, Layout, Margin, Modifiers, RichText,
+    ScrollArea, Stroke, TextEdit, Ui, Vec2, Widget, vec2,
+};
+
+use super::{App, Mode, complete, folder_name, mention, pick_profile, suggest};
+use crate::changes::{self, Request};
+use crate::palette::{Command, Palette};
+use crate::status::budget_meter;
+use crate::task::{Task, ago};
+use crate::theme;
+use crate::thread::Item;
+use crate::view::{self, Click};
+use crate::widgets::{self, Icon, Tone};
+
+/// The composer's field, to give it the focus and move its cursor.
+fn composer_id() -> Id {
+    Id::unique("composer field")
+}
+
+/// What the welcome screen suggests; a click puts it in the composer.
+const IDEAS: [&str; 4] = [
+    "Make the tests pass",
+    "Explain how this project works",
+    "Find a bug and fix it",
+    "Add a test for ",
+];
+
+/// The least the thread and the Changes panel can do with.
+const THREAD_MIN: f32 = 420.0;
+const CHANGES_MIN: f32 = 320.0;
+
+impl App {
+    /// The whole window, outside in: what's drawn first takes its space
+    /// first, and the thread gets what's left.
+    pub(super) fn window(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        egui::Panel::bottom("status")
+            .exact_size(30.0)
+            .frame(
+                Frame::new()
+                    .fill(t.sidebar)
+                    .inner_margin(Margin::symmetric(14, 0)),
+            )
+            .show(ui, |ui| self.status_bar(ui, ctx));
+
+        // A side panel is as wide as its contents were last frame, so each
+        // fills its width (`fill`): it keeps the size you dragged it to.
+        let fill = |ui: &mut Ui| ui.set_min_width(ui.available_width());
+        egui::Panel::left("tasks")
+            .resizable(true)
+            .default_size(256.0)
+            .size_range(212.0..=360.0)
+            .frame(Frame::new().fill(t.sidebar).inner_margin(Margin {
+                left: 10,
+                right: 10,
+                top: 14,
+                bottom: 0,
+            }))
+            .show(ui, |ui| {
+                fill(ui);
+                self.sidebar(ui, ctx);
+            });
+
+        let on_task = self.current.is_some_and(|index| index < self.tasks.len());
+        let room = ui.available_width();
+        self.narrow = room < THREAD_MIN + CHANGES_MIN;
+        if on_task && !self.narrow {
+            let mut show = self.prefs.show_changes;
+            egui::Panel::right("changes")
+                .resizable(true)
+                .default_size((room * 0.43).clamp(CHANGES_MIN, 640.0))
+                .size_range(CHANGES_MIN..=(room - THREAD_MIN))
+                .frame(Frame::new().fill(t.bg))
+                .show_collapsible(ui, &mut show, |ui| {
+                    fill(ui);
+                    self.changes(ui);
+                });
+            self.prefs.show_changes = show;
+        }
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(t.bg))
+            .show(ui, |ui| {
+                if on_task && self.narrow && self.changes_over {
+                    self.changes(ui);
+                } else if on_task {
+                    self.task(ui, ctx);
+                } else {
+                    self.welcome(ui, ctx);
+                }
+            });
+    }
+
+    /// The task you're on: its header, its thread, the composer under it.
+    fn task(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        egui::Panel::top("header")
+            .exact_size(54.0)
+            .frame(Frame::new().fill(t.bg).inner_margin(Margin {
+                left: 24,
+                right: 14,
+                top: 0,
+                bottom: 0,
+            }))
+            .show(ui, |ui| self.header(ui, ctx));
+        egui::Panel::bottom("composer")
+            .show_separator_line(false)
+            .frame(Frame::new().fill(t.bg).inner_margin(Margin {
+                left: 0,
+                right: 0,
+                top: 8,
+                bottom: 10,
+            }))
+            .show(ui, |ui| {
+                view::column(ui, view::COLUMN, |ui| {
+                    self.news(ui);
+                    self.composer(ui, ctx);
+                    ui.add_space(6.0);
+                    hints(ui, "@ pins a file  ·  Ctrl+Enter sends  ·  Esc stops");
+                });
+            });
+        self.thread(ui);
+    }
+
+    /// Problems worth seeing now, above the composer.
+    fn news(&mut self, ui: &mut Ui) {
+        if let Some(error) = &self.error {
+            if widgets::banner(ui, Tone::Bad, error, true) {
+                self.error = None;
+            }
+            ui.add_space(8.0);
+        }
+    }
+
+    fn thread(&mut self, ui: &mut Ui) {
+        let always = &mut self.prefs.always;
+        let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
+            return;
+        };
+        let finished = matches!(task.thread.outcome, Some(Outcome::Finished { .. }));
+        let waiting = task.waiting();
+        let click = view::show(
+            ui,
+            &mut task.view,
+            &task.thread,
+            waiting,
+            finished,
+            &mut task.reply,
+        );
+        match click {
+            Some(Click::Decide(yes)) => task.decide(yes),
+            Some(Click::AlwaysAllow(command)) => {
+                if !always.contains(&command) {
+                    always.push(command);
+                }
+                task.decide(true);
+            }
+            Some(Click::Answer) => task.answer(),
+            None => {}
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        let shown = *self.changes_shown();
+        let Some(task) = self.current.and_then(|index| self.tasks.get(index)) else {
+            return;
+        };
+        let (title, status) = (task.title.clone(), task.status());
+        let (added, removed) = task.review.totals();
+        let mut command = None;
+        let mut palette = false;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Right to left: the buttons take their width first, and the
+            // title gets what's left.
+            let mut words = Atoms::new((widgets::atom(Icon::Panel, 15.0), "Changes"));
+            if added + removed > 0 {
+                let count = |text: String, color| RichText::new(text).size(12.0).color(color);
+                words.push_right(count(format!("+{added}"), t.good));
+                words.push_right(count(format!("−{removed}"), t.bad));
+            }
+            let toggle = ui
+                .scope(|ui| {
+                    if shown {
+                        ui.visuals_mut().widgets.inactive.weak_bg_fill = t.raised;
+                    }
+                    ui.add(Button::new(words))
+                })
+                .inner
+                .on_hover_text("Show or hide the changes");
+            if toggle.clicked() {
+                command = Some(Command::ToggleChanges);
+            }
+            palette = widgets::icon_button(ui, Icon::Search, "Every command (Ctrl+K)").clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let text = theme::semibold(&title).size(14.5);
+                // As wide as it is, but never over the badge.
+                let badge = 130.0;
+                let wide = text_width(ui, &text) + 2.0;
+                let room = (ui.available_width() - badge).max(0.0);
+                let size = vec2(wide.min(room), 30.0);
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Label::new(text).truncate());
+                });
+                let color = theme::status_color(status, ui.visuals().dark_mode);
+                widgets::pill(ui, color, theme::status_name(status));
+            });
+        });
+        if palette {
+            self.palette = Some(Palette::default());
+        }
+        if let Some(command) = command {
+            self.run(command, ctx);
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let mut command = None;
+        // The foot first: it stays at the bottom, the tasks get the rest.
+        egui::Panel::bottom("sidebar-foot")
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let settings = (widgets::atom(Icon::Gear, 15.0), "Settings");
+                    if widgets::ghost_button(ui, settings).clicked() {
+                        command = Some(Command::Settings);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let icon = if ui.visuals().dark_mode {
+                            Icon::Sun
+                        } else {
+                            Icon::Moon
+                        };
+                        let name = "Switch between dark and light";
+                        if widgets::icon_button(ui, icon, name).clicked() {
+                            command = Some(Command::ToggleTheme);
+                        }
+                    });
+                });
+            });
+
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            widgets::brand_mark(ui, 22.0);
+            ui.label(theme::semibold("Anvil").size(16.0));
+        });
+        ui.add_space(12.0);
+        let t = theme::of(ui);
+        let new_task = Button::new((widgets::atom(Icon::Plus, 14.0), "New task"))
+            .shortcut_text(RichText::new("Ctrl N").size(11.0).color(t.text_3))
+            .min_size(vec2(ui.available_width(), 36.0));
+        if ui.add(new_task).clicked() {
+            command = Some(Command::NewTask);
+        }
+        ui.add_space(16.0);
+        self.project_picker(ui);
+        ui.add_space(16.0);
+        self.task_list(ui);
+        if let Some(command) = command {
+            self.run(command, ctx);
+        }
+    }
+
+    fn project_picker(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            widgets::section(ui, "Project");
+        });
+        let shown = self
+            .prefs
+            .project
+            .as_deref()
+            .map_or("none".to_string(), folder_name);
+        let mut chosen = None;
+        let picker = widgets::picker("project")
+            .selected_text(shown)
+            .width(ui.available_width())
+            .truncate()
+            .show_ui(ui, |ui| {
+                ui.set_min_width(240.0);
+                for project in &self.prefs.projects {
+                    let current = self.prefs.project.as_ref() == Some(project);
+                    let item = Button::selectable(current, folder_name(project)).right_text(
+                        RichText::new(parent_name(project))
+                            .size(12.0)
+                            .color(theme::of(ui).text_3),
+                    );
+                    if ui
+                        .add(item)
+                        .on_hover_text(project.display().to_string())
+                        .clicked()
+                    {
+                        chosen = Some(project.clone());
+                    }
+                }
+                ui.separator();
+                let open = Button::selectable(
+                    false,
+                    (widgets::atom(Icon::FolderOpen, 15.0), "Open a folder…"),
+                );
+                if ui.add(open).clicked() {
+                    self.opening = true;
+                    self.focus_path = true;
+                }
+            })
+            .response;
+        widgets::name_widget(&picker, egui::Role::ComboBox, "Project");
+
+        if self.opening {
+            ui.add_space(2.0);
+            // Right to left: the button takes its width first, the field the
+            // rest. (Sized by hand, the row was 2 points too wide and the
+            // panel grew to fit it, every frame.)
+            let row = vec2(ui.available_width(), 32.0);
+            let layout = Layout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(row, layout, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let open = widgets::icon_button(ui, Icon::Check, "Open this folder");
+                let field = ui.add(
+                    TextEdit::singleline(&mut self.project_input)
+                        .hint_text("C:\\path\\to\\folder")
+                        .margin(Margin::symmetric(8, 5))
+                        .desired_width(ui.available_width()),
+                );
+                if std::mem::take(&mut self.focus_path) {
+                    field.request_focus();
+                }
+                let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+                let path = self.project_input.trim();
+                if (open.clicked() || entered) && !path.is_empty() {
+                    chosen = Some(PathBuf::from(path));
+                    self.project_input.clear();
+                    self.opening = false;
+                }
+            });
+        }
+        if let Some(project) = chosen {
+            self.open_project(project);
+        }
+    }
+
+    fn task_list(&mut self, ui: &mut Ui) {
+        let t = theme::of(ui);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            widgets::section(ui, "Tasks");
+            if !self.tasks.is_empty() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    let count = self.tasks.len().to_string();
+                    ui.label(RichText::new(count).size(11.0).color(t.text_3));
+                });
+            }
+        });
+        if self.tasks.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                let text = "Nothing yet. Describe a task to start one.";
+                ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_3)).wrap());
+            });
+            return;
+        }
+        let mut projects: Vec<PathBuf> = Vec::new();
+        for task in &self.tasks {
+            if !projects.contains(&task.project) {
+                projects.push(task.project.clone());
+            }
+        }
+        let mut select = None;
+        ScrollArea::vertical().show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for project in &projects {
+                // With one project, its name is right above already.
+                let grouped = projects.len() > 1;
+                let mut open = true;
+                if grouped {
+                    let id = ui.make_persistent_id(project);
+                    open = ui.data(|data| data.get_temp(id)).unwrap_or(true);
+                    let name = folder_name(project);
+                    let (header, ()) = widgets::row(ui, false, 26.0, &name, |ui| {
+                        let icon = if open {
+                            Icon::ChevronDown
+                        } else {
+                            Icon::ChevronRight
+                        };
+                        widgets::icon(ui, icon, 11.0, t.text_3);
+                        let text = RichText::new(&name).size(12.0).color(t.text_2);
+                        ui.add(Label::new(text).truncate());
+                    });
+                    if header.clicked() {
+                        open = !open;
+                        ui.data_mut(|data| data.insert_temp(id, open));
+                    }
+                }
+                if !open {
+                    continue;
+                }
+                for (index, task) in self.tasks.iter().enumerate().rev() {
+                    if &task.project == project && task_row(ui, task, self.current == Some(index)) {
+                        select = Some(index);
+                    }
+                }
+                ui.add_space(6.0);
+            }
+        });
+        if select.is_some() {
+            self.current = select;
+        }
+    }
+
+    /// The first screen: the composer in the middle, and ideas to start from.
+    fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        let height_id = Id::unique("welcome height");
+        let height: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(330.0);
+        // A little above the middle, where the eye lands.
+        let above = ((ui.available_height() - height) * 0.42).max(24.0);
+        ui.add_space(above);
+        let top = ui.cursor().top();
+        view::column(ui, 680.0, |ui| {
+            if self.demo {
+                let text = "Demo: a scripted run with made-up events. No model, no server.";
+                widgets::banner(ui, Tone::Info, text, false);
+                ui.add_space(18.0);
+            } else if let Some(error) = &self.config_error {
+                widgets::banner(
+                    ui,
+                    Tone::Warning,
+                    &format!("No model to run: {error}. `anvil-gui --demo` runs without one."),
+                    false,
+                );
+                ui.add_space(18.0);
+            }
+            ui.vertical_centered(|ui| {
+                ui.label(theme::semibold("What should Anvil do?").size(26.0));
+                ui.add_space(4.0);
+                let project = self
+                    .prefs
+                    .project
+                    .as_deref()
+                    .map_or("no project yet".to_string(), folder_name);
+                let mode = self.prefs.mode;
+                let text = format!("in `{project}`  ·  {}", mode.help());
+                ui.add(Label::new(widgets::inline_code(ui, &text, 13.5, t.text_2)).wrap());
+            });
+            ui.add_space(22.0);
+            self.news(ui);
+            self.composer(ui, ctx);
+            ui.add_space(14.0);
+            let mut idea = None;
+            let chips = IDEAS.map(|text| {
+                // One that ends with a space wants you to finish it.
+                let shown = match text.strip_suffix(' ') {
+                    Some(start) => format!("{start}…"),
+                    None => text.to_string(),
+                };
+                (text, RichText::new(shown).size(13.0).color(t.text_2))
+            });
+            // Centered by hand: a wrapping row can't be.
+            let wide: f32 = chips
+                .iter()
+                .map(|(_, label)| text_width(ui, label) + 24.0)
+                .sum();
+            let wide = wide + 8.0 * (IDEAS.len() - 1) as f32;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.spacing_mut().button_padding.x = 12.0;
+                let before = (ui.available_width() - wide) / 2.0;
+                if before > 8.0 {
+                    ui.add_space(before - 8.0);
+                }
+                for (text, label) in chips {
+                    let chip = Button::new(label).corner_radius(16);
+                    if ui.add(chip.min_size(vec2(0.0, 32.0))).clicked() {
+                        idea = Some(text);
+                    }
+                }
+            });
+            if let Some(idea) = idea {
+                self.composer = idea.to_string();
+                self.focus_composer = true;
+                cursor_to_end(ctx, &self.composer);
+            }
+            ui.add_space(20.0);
+            hints(
+                ui,
+                "@ pins a file  ·  Ctrl+Enter sends  ·  Esc stops  ·  Ctrl+K has every command",
+            );
+        });
+        let used = ui.cursor().top() - top;
+        if (used - height).abs() > 1.0 {
+            ui.data_mut(|data| data.insert_temp(height_id, used));
+            ctx.request_repaint();
+        }
+    }
+
+    /// The card you type in: the text, then the mode, the model and the
+    /// button that sends (or stops).
+    fn composer(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        let id = composer_id();
+        let focused = ctx.memory(|memory| memory.has_focus(id));
+        let found: Vec<String> = mention(&self.composer)
+            .map(|partial| suggest(&self.files, partial, 6))
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        if focused
+            && let Some(first) = found.first()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab))
+        {
+            complete(&mut self.composer, first);
+            cursor_to_end(ctx, &self.composer);
+        }
+        if !found.is_empty() {
+            self.file_suggestions(ui, ctx, &found);
+        }
+
+        let border = if focused { t.text_3 } else { t.border_strong };
+        Frame::new()
+            .fill(t.surface)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(16)
+            .shadow(theme::shadow(ui.visuals().dark_mode, 2, 12))
+            .inner_margin(Margin {
+                left: 16,
+                right: 10,
+                top: 13,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ScrollArea::vertical()
+                    .max_height(240.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        // Each message is a task of its own.
+                        let hint = if self.current.is_some() {
+                            "Start another task…"
+                        } else {
+                            "Describe a task…"
+                        };
+                        let hint = RichText::new(hint).color(t.text_3);
+                        let field = TextEdit::multiline(&mut self.composer)
+                            .id(id)
+                            .frame(Frame::NONE)
+                            .margin(Margin::ZERO)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            // Tab then picks a suggestion instead of leaving.
+                            .lock_focus(!found.is_empty())
+                            .hint_text(hint)
+                            .ui(ui);
+                        if std::mem::take(&mut self.focus_composer) {
+                            field.request_focus();
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let modes = [Mode::Ask, Mode::Agent, Mode::Auto]
+                        .map(|mode| (mode, mode.name(), mode.help()));
+                    widgets::segmented(ui, &mut self.prefs.mode, &modes);
+                    self.model_picker(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let running = self
+                            .current
+                            .and_then(|index| self.tasks.get(index))
+                            .is_some_and(Task::running);
+                        if running {
+                            let stop =
+                                widgets::round_button(ui, Icon::Stop, "Stop (Esc)", t.text, t.bg);
+                            if stop.clicked() {
+                                self.run(Command::Stop, ctx);
+                            }
+                        } else {
+                            let ready = !self.composer.trim().is_empty();
+                            let (fill, ink) = if ready {
+                                (t.accent_fill, egui::Color32::WHITE)
+                            } else {
+                                (t.raised, t.text_3)
+                            };
+                            let send = widgets::round_button(ui, Icon::ArrowUp, "Send", fill, ink)
+                                .on_hover_text("Ctrl+Enter");
+                            if send.clicked() && ready {
+                                self.send(ctx);
+                            }
+                        }
+                        ui.add_space(2.0);
+                        if widgets::icon_button(ui, Icon::Sliders, "Settings").clicked() {
+                            self.run(Command::Settings, ctx);
+                        }
+                    });
+                });
+            });
+    }
+
+    /// The files the @ being typed could mean. A click (or Tab, for the
+    /// first) puts one in the text.
+    fn file_suggestions(&mut self, ui: &mut Ui, ctx: &egui::Context, found: &[String]) {
+        let t = theme::of(ui);
+        let mut pick = None;
+        Frame::new()
+            .fill(t.surface)
+            .stroke(Stroke::new(1.0, t.border_strong))
+            .corner_radius(12)
+            .inner_margin(Margin::same(5))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, path) in found.iter().enumerate() {
+                    let (row, ()) = widgets::row(ui, index == 0, 30.0, path, |ui| {
+                        widgets::icon(ui, Icon::File, 14.0, t.text_3);
+                        ui.add(Label::new(widgets::path_text(ui, path, 13.0)).truncate());
+                        if index == 0 {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                widgets::kbd(ui, "Tab");
+                            });
+                        }
+                    });
+                    if row.clicked() {
+                        pick = Some(path.clone());
+                    }
+                }
+            });
+        ui.add_space(6.0);
+        if let Some(path) = pick {
+            complete(&mut self.composer, &path);
+            self.focus_composer = true;
+            cursor_to_end(ctx, &self.composer);
+        }
+    }
+
+    fn model_picker(&mut self, ui: &mut Ui) {
+        let t = theme::of(ui);
+        let Some((config, _)) = &self.config else {
+            let text = if self.demo {
+                "scripted demo"
+            } else {
+                "no model"
+            };
+            ui.label(RichText::new(text).size(12.5).color(t.text_3));
+            return;
+        };
+        let current =
+            pick_profile(config, self.prefs.profile.as_deref()).map(|(name, _)| name.to_string());
+        let mut chosen = None;
+        let picker = ui
+            .scope(|ui| {
+                // A plain word until the pointer is over it.
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+                widgets.inactive.bg_stroke = Stroke::NONE;
+                widgets.inactive.fg_stroke.color = t.text_2;
+                widgets.hovered.bg_stroke = Stroke::NONE;
+                widgets::picker("model")
+                    .selected_text(RichText::new(current.clone().unwrap_or_default()).size(13.0))
+                    .show_ui(ui, |ui| {
+                        ui.set_min_width(260.0);
+                        for (name, profile) in &config.profiles {
+                            let selected = current.as_deref() == Some(name.as_str());
+                            let model = RichText::new(&profile.model).size(12.0).color(t.text_3);
+                            let item =
+                                Button::selectable(selected, name.as_str()).right_text(model);
+                            if ui.add(item).clicked() {
+                                chosen = Some((name.clone(), profile.base_url.clone()));
+                            }
+                        }
+                    })
+                    .response
+            })
+            .inner
+            .on_hover_text("The model for new tasks: a profile in anvil.toml");
+        widgets::name_widget(&picker, egui::Role::ComboBox, "Model");
+        if let Some((name, url)) = chosen {
+            self.prefs.profile = Some(name);
+            if let Some(server) = &self.server {
+                server.set_url(&url);
+            }
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        let small = |text: String| RichText::new(text).size(12.0).color(t.text_2);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            ui.spacing_mut().button_padding = vec2(7.0, 1.0);
+            let mut command = None;
+            match &mut self.server {
+                Some(server) => {
+                    let ours = server.ours();
+                    // Started, but it doesn't answer yet.
+                    let starting = ours && server.health() == Health::Down;
+                    let (color, words) = match server.health() {
+                        _ if starting => (t.warn, "llama-server is starting"),
+                        Health::Ready => (t.good, "llama-server ready"),
+                        Health::Loading => (t.warn, "llama-server is loading the model"),
+                        Health::Down => (t.text_3, "llama-server stopped"),
+                    };
+                    let hover = if let Some(error) = &server.error {
+                        error.clone()
+                    } else if server.health() != Health::Down && !ours {
+                        "Started outside Anvil: stop it where you started it".to_string()
+                    } else {
+                        format!("Log: {}", server.log.display())
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        if starting || server.health() == Health::Loading {
+                            ui.add(egui::Spinner::new().size(11.0).color(color));
+                        } else {
+                            let (dot, _) =
+                                ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, color);
+                        }
+                        ui.label(small(words.to_string())).on_hover_text(&hover);
+                        let button = |ui: &mut Ui, text: &str, name: &str| {
+                            let text = RichText::new(text).size(12.0);
+                            let response = ui.add(Button::new(text).small());
+                            widgets::name_widget(&response, egui::Role::Button, name);
+                            response.clicked()
+                        };
+                        if ours {
+                            if button(ui, "Stop", "Stop llama-server") {
+                                command = Some(Command::StopServer);
+                            }
+                        } else if server.health() == Health::Down
+                            && button(ui, "Start", "Start llama-server")
+                        {
+                            command = Some(Command::StartServer);
+                        }
+                    });
+                }
+                None => {
+                    let text = if self.demo {
+                        "Demo, no server"
+                    } else {
+                        "No server"
+                    };
+                    ui.label(small(text.to_string()));
+                }
+            }
+            if let Some((_, profile)) = self.profile() {
+                ui.label(small(profile.model.clone()))
+                    .on_hover_text("The model new tasks run on");
+            }
+            if let Some(task) = self.current.and_then(|index| self.tasks.get(index)) {
+                if let Some(stats) = &task.thread.last {
+                    if let Some(speed) = stats.tokens_per_second {
+                        ui.label(small(format!("{speed:.0} tok/s")))
+                            .on_hover_text("The latest reply's generation speed");
+                    }
+                    if let (Some(cached), Some(prompt)) = (stats.cached_tokens, stats.prompt_tokens)
+                        && prompt > 0
+                    {
+                        let rate = 100.0 * f64::from(cached) / f64::from(prompt);
+                        ui.label(small(format!("{rate:.0}% cached"))).on_hover_text(format!(
+                            "{cached} of the latest prompt's {prompt} tokens came from the KV cache"
+                        ));
+                    }
+                }
+                if task.thread.budget.total > 0 {
+                    budget_meter(ui, &task.thread.budget);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some((used, total)) = self.gpu.memory() {
+                    let gib = |mib: u32| f64::from(mib) / 1024.0;
+                    ui.label(small(format!(
+                        "VRAM {:.1} / {:.1} GB",
+                        gib(used),
+                        gib(total)
+                    )))
+                    .on_hover_text("GPU memory in use (nvidia-smi)");
+                }
+            });
+            if let Some(command) = command {
+                self.run(command, ctx);
+            }
+        });
+    }
+
+    fn changes(&mut self, ui: &mut Ui) {
+        let handle = self.handle.clone();
+        let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
+            return;
+        };
+        if task.thread.changes_stale && !task.review.busy() {
+            task.thread.changes_stale = false;
+            if task.demo {
+                task.review.load_demo();
+            } else if let Some(sandbox) = &task.sandbox {
+                task.review.reload(sandbox, &handle);
+            }
+        }
+        let has_sandbox = task.sandbox.is_some() || task.demo;
+        let state = changes::State {
+            running: task.running(),
+            can_apply: !task.running() && has_sandbox && !task.settled,
+            can_undo: task.applied,
+            settled: task.settled,
+            no_sandbox: !has_sandbox && !task.settled,
+        };
+        let split = &mut self.prefs.split_diff;
+        let request = changes::panel(ui, &mut task.review, state, split);
+        match request {
+            Some(Request::Apply) => self.run(Command::Apply, ui.ctx()),
+            Some(Request::Discard) => self.run(Command::Discard, ui.ctx()),
+            Some(Request::Undo) => self.run(Command::UndoApply, ui.ctx()),
+            Some(Request::Reload) => self.review(Request::Reload),
+            Some(Request::Hide) => *self.changes_shown() = false,
+            None => {}
+        }
+    }
+}
+
+/// A task in the sidebar: its status, its title, and when it started. True
+/// if clicked.
+fn task_row(ui: &mut Ui, task: &Task, selected: bool) -> bool {
+    let t = theme::of(ui);
+    let status = task.status();
+    let (row, ()) = widgets::row(ui, selected, 48.0, &task.title, |ui| {
+        let rect = ui.max_rect();
+        let dot = egui::Rect::from_min_size(rect.min + vec2(0.0, 11.0), Vec2::splat(12.0));
+        widgets::at(ui, dot, |ui| widgets::status_dot(ui, status));
+        let mut line = |top: f32, height: f32, text: RichText| {
+            let place = egui::Rect::from_min_max(
+                rect.min + vec2(20.0, top),
+                egui::pos2(rect.right(), rect.top() + top + height),
+            );
+            widgets::at(ui, place, |ui| ui.add(Label::new(text).truncate()));
+        };
+        line(6.0, 20.0, RichText::new(&task.title).size(13.5));
+        // The step it's on says more than "running" alone.
+        let steps = task.thread.items.iter().rev().find_map(|item| match item {
+            Item::Card(card) => Some(card.step),
+            _ => None,
+        });
+        let mut about = theme::status_name(status).to_string();
+        if task.running()
+            && let Some(step) = steps
+        {
+            about = format!("{about} · step {step}");
+        }
+        if let Some(started) = task.started {
+            about = format!("{about} · {}", ago(started.elapsed()));
+        }
+        line(26.0, 16.0, RichText::new(about).size(12.0).color(t.text_3));
+    });
+    row.clicked()
+}
+
+/// A line of shortcuts, small and centered.
+fn hints(ui: &mut Ui, text: &str) {
+    let color = theme::of(ui).text_3;
+    ui.vertical_centered(|ui| {
+        ui.add(Label::new(RichText::new(text).size(12.0).color(color)).truncate());
+    });
+}
+
+fn text_width(ui: &Ui, text: &RichText) -> f32 {
+    egui::WidgetText::from(text.clone())
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
+}
+
+/// "Documents" for `C:\Users\Rod\Documents\Anvil`.
+fn parent_name(path: &std::path::Path) -> String {
+    path.parent().map(folder_name).unwrap_or_default()
+}
+
+/// Puts the composer's cursor after its last letter (egui keeps it where it
+/// was when the text is changed from outside).
+fn cursor_to_end(ctx: &egui::Context, text: &str) {
+    let id = composer_id();
+    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+    let end = CCursor::new(text.chars().count());
+    state.cursor.set_char_range(Some(CCursorRange::one(end)));
+    TextEdit::store_state(ctx, id, state);
+}
