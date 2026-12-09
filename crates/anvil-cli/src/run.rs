@@ -275,7 +275,10 @@ fn describe(action: &Action) -> String {
             Some(path) => format!("search `{pattern}` in {path}"),
             None => format!("search `{pattern}`"),
         },
-        Action::Tool(ToolCall::ListDir { path }) => format!("list_dir {path}"),
+        Action::Tool(ToolCall::ListDir { path, depth }) => match depth {
+            Some(depth) if *depth > 1 => format!("list_dir {path} ({depth} levels)"),
+            _ => format!("list_dir {path}"),
+        },
         Action::Tool(ToolCall::Edit { path, search, .. }) if search.is_empty() => {
             format!("edit: create {path}")
         }

@@ -820,6 +820,39 @@ mod tests {
     }
 
     #[test]
+    fn fuzzy_matching_refuses_to_guess_between_twins() {
+        let fx = Fixture::new();
+        // Made with the edit tool itself: an empty search creates the file.
+        let twins = "pub fn scale_a(x: i32) -> i32 {\n    let factor = 2;\n    x * factor\n}\n\n\
+                     pub fn scale_b(x: i32) -> i32 {\n    let factor = 2;\n    x * factor\n}\n";
+        edit(&fx, "src/twins.rs", "", twins).unwrap();
+
+        // `scale_c` is in neither, so steps 1 (exact) and 2 (whitespace) find
+        // nothing. Prediction: step 3 (fuzzy) scores both blocks above the 90%
+        // bar (one letter differs), sees they don't overlap, and refuses with
+        // "matches 2 places ... (similar text) (starting on lines 1, 6)".
+        let search = "pub fn scale_c(x: i32) -> i32 {\n    let factor = 2;\n    x * factor\n}";
+        let error = edit(&fx, "src/twins.rs", search, "pub fn scale_c() {}")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with(
+                "The search text matches 2 places in src/twins.rs (similar text) \
+                 (starting on lines 1, 6)."
+            ),
+            "{error}"
+        );
+
+        // Even when one twin is closer (scale_a matches the name), both are above
+        // the bar, so it's still refused: "closer" isn't "certain".
+        let closer = "pub fn scale_a(x: i32) -> i32 {\n    let factor = 3;\n    x * factor\n}";
+        let error = edit(&fx, "src/twins.rs", closer, "pub fn scale_a() {}").unwrap_err();
+        assert!(error.to_string().contains("(similar text)"), "{error}");
+
+        assert_eq!(fx.read("src/twins.rs"), twins); // untouched both times
+    }
+
+    #[test]
     fn a_miss_shows_the_most_similar_lines() {
         let fx = Fixture::new();
         let error = edit(

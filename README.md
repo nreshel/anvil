@@ -77,7 +77,7 @@ no answer means no). The five tools:
 | Tool | What it does |
 |------|--------------|
 | `read_file` | a file's lines, numbered; at most `read_max_lines` per call |
-| `list_dir` | a folder's entries, without what `.gitignore` hides |
+| `list_dir` | a folder's entries (up to 3 levels deep), without what `.gitignore` hides |
 | `search` | ripgrep's engine; lowercase ignores case; an invalid regex is searched as plain text |
 | `edit` | replaces one piece of text: exact match, then ignoring whitespace, then fuzzy; an empty `search` creates a new file |
 | `run_command` | runs the command line through `[tools] shell`, with a time and output limit |

@@ -114,7 +114,10 @@ impl Toolbox {
                 start_line,
                 end_line,
             } => read::read_file(root, settings, path, *start_line, *end_line),
-            ToolCall::ListDir { path } => list::list_dir(root, settings, path),
+            // `check()` above made sure depth is 1 to 3, so `as usize` can't lose anything.
+            ToolCall::ListDir { path, depth } => {
+                list::list_dir(root, settings, path, depth.unwrap_or(1) as usize)
+            }
             ToolCall::Search { pattern, path } => {
                 search::search(root, settings, pattern, path.as_deref())
             }
@@ -155,7 +158,10 @@ mod tests {
         let fx = Fixture::new();
         let cancel = CancellationToken::new();
         let calls = [
-            ToolCall::ListDir { path: ".".into() },
+            ToolCall::ListDir {
+                path: ".".into(),
+                depth: None,
+            },
             ToolCall::ReadFile {
                 path: "README.md".into(),
                 start_line: None,

@@ -12,6 +12,8 @@
 //! Every way out of the loop is a `return` with an [`Outcome`]; every way to go
 //! round again is a `continue` after adding a message the model should read.
 
+use std::collections::VecDeque;
+
 use anvil_llm::{
     Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, LlmError, Message,
     Sampling, Strategy, StreamEvent, StructuredError, chat_json,
@@ -132,6 +134,9 @@ impl<B: Backend> Agent<B> {
         let mut limit = self.settings.max_steps;
         let mut last_call: Option<ToolCall> = None;
         let mut repeats = 0;
+        // The last four calls, oldest first, to catch A, B, A, B. A `VecDeque`
+        // is a queue: push at the back, drop from the front, both cheap.
+        let mut recent: VecDeque<ToolCall> = VecDeque::with_capacity(4);
         // True after an edit, until the verify command passes.
         let mut unverified = false;
 
@@ -200,7 +205,10 @@ impl<B: Backend> Agent<B> {
                         return Ok(Outcome::Unanswered { question });
                     }
                     history.push(Message::user(prompt::answer(reply.trim())));
+                    // The user's answer is new information: old calls may be
+                    // worth making again.
                     last_call = None;
+                    recent.clear();
                     continue;
                 }
                 Action::Tool(call) => call,
@@ -229,6 +237,23 @@ impl<B: Backend> Agent<B> {
                 continue;
             }
 
+            // Going back and forth: A, B, A, B. The fourth call can't show
+            // anything the second didn't, and a model that has made the same
+            // pair twice is circling, not slipping: stop, no warning first.
+            recent.push_back(call.clone());
+            if recent.len() > 4 {
+                recent.pop_front();
+            }
+            if back_and_forth(&recent) {
+                return Ok(Outcome::Stuck {
+                    reason: format!(
+                        "the model went back and forth between the same {} and {} calls",
+                        recent[0].name(),
+                        recent[1].name()
+                    ),
+                });
+            }
+
             if self.needs_approval(&call) {
                 let asked = call.clone();
                 let allowed = self
@@ -247,7 +272,10 @@ impl<B: Backend> Agent<B> {
             if matches!(result, Err(ToolError::Cancelled)) {
                 return Ok(Outcome::Cancelled);
             }
-            let (mut text, short) = prompt::result(step, &call, &result);
+            // `step <= limit` always (the check at the top of the loop), so
+            // this can't go below 0; `saturating_sub` says so anyway.
+            let left = limit.saturating_sub(step);
+            let (mut text, short) = prompt::result(step, left, &call, &result);
             let edited = result.is_ok() && matches!(call, ToolCall::Edit { .. });
             send(events, AgentEvent::ToolResult { call, result });
 
@@ -408,6 +436,12 @@ impl<B: Backend> Agent<B> {
         // `Err` means the sender was dropped unanswered: that's a no.
         reply.await.unwrap_or(false)
     }
+}
+
+/// True when the last four calls are A, B, A, B, with A and B different
+/// (A, A, A, A is the same-call rule's job, and it stops that sooner).
+pub(crate) fn back_and_forth(recent: &VecDeque<ToolCall>) -> bool {
+    recent.len() == 4 && recent[0] == recent[2] && recent[1] == recent[3] && recent[0] != recent[1]
 }
 
 /// Sends an event. If nobody is listening any more there's no one to tell, so

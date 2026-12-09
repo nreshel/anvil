@@ -1,21 +1,25 @@
 //! list_dir: what's in a folder, skipping what .gitignore hides.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ignore::WalkBuilder;
 
 use crate::error::ToolError;
-use crate::paths::{ProjectRoot, join_shown};
+use crate::paths::ProjectRoot;
 use crate::text::{count, human_size};
 use crate::{Settings, ToolOutput};
 
+/// Lists `path` and, for `depth` 2 or more, what's inside its subfolders too.
+/// `depth` 1 is the folder's own entries.
 pub(crate) fn list_dir(
     root: &ProjectRoot,
     settings: &Settings,
     path: &str,
+    depth: usize,
 ) -> Result<ToolOutput, ToolError> {
     let path = root.resolve(path)?;
     match fs::metadata(&path.full) {
@@ -34,8 +38,12 @@ pub(crate) fn list_dir(
 
     let mut folders = Vec::new();
     let mut files = Vec::new();
-    // max_depth 1: the folder's own entries, not what's inside its subfolders.
-    for entry in walker(&path.full).max_depth(Some(1)).build() {
+    // For the ".gitignore hid N" count: every folder whose entries we listed,
+    // and how many entries we listed in each.
+    let mut opened = vec![path.full.clone()];
+    let mut listed_in: HashMap<PathBuf, usize> = HashMap::new();
+    // max_depth 1 is the folder's own entries; 2 adds its subfolders' entries.
+    for entry in walker(&path.full).max_depth(Some(depth)).build() {
         // A walker entry is a `Result`: one unreadable entry shouldn't stop the list.
         let entry = match entry {
             Ok(entry) => entry,
@@ -49,12 +57,22 @@ pub(crate) fn list_dir(
         }
         // Full project paths ("src/util/", not "util/"): the model can pass them
         // straight to the next tool, without joining folder and name itself.
-        let shown = join_shown(&path.shown, &entry.file_name().to_string_lossy());
+        // Made from the entry's whole path: folder + name would turn
+        // src/util/mod.rs into src/mod.rs once we go deeper than one level.
+        let shown = root.shown_for(entry.path());
+        if let Some(parent) = entry.path().parent() {
+            // `entry` API: get the count for this key, inserting 0 first if missing.
+            *listed_in.entry(parent.to_path_buf()).or_default() += 1;
+        }
+        let kind = entry.file_type();
+        // The walker doesn't follow links, so only a real folder gets opened.
+        if kind.is_some_and(|kind| kind.is_dir()) && entry.depth() < depth {
+            opened.push(entry.path().to_path_buf());
+        }
         // A link's own type is "link"; `path().is_dir()` follows it, so a
         // linked folder is listed as a folder.
-        let is_dir = entry
-            .file_type()
-            .is_some_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
+        let is_dir =
+            kind.is_some_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
         if is_dir {
             folders.push(format!("{shown}/"));
         } else {
@@ -63,18 +81,24 @@ pub(crate) fn list_dir(
         }
     }
 
-    // How many entries .gitignore hid: everything on disk, minus what we listed,
-    // minus .git. The model should know `target/` exists even if it isn't shown.
-    let on_disk = fs::read_dir(&path.full).map_or(0, |entries| {
-        entries
-            .filter_map(Result::ok)
-            .filter(|entry| !is_git_dir(&entry.file_name()))
-            .count()
-    });
-    let hidden = on_disk.saturating_sub(folders.len() + files.len());
+    // How many entries .gitignore hid: in each folder we opened, everything on
+    // disk, minus what we listed, minus .git. The model should know `target/`
+    // exists even if it isn't shown.
+    let hidden: usize = opened
+        .iter()
+        .map(|folder| {
+            let listed = listed_in.get(folder).copied().unwrap_or(0);
+            on_disk(folder).saturating_sub(listed)
+        })
+        .sum();
 
+    let levels = if depth > 1 {
+        format!(" ({depth} levels)")
+    } else {
+        String::new()
+    };
     let heading = format!(
-        "{}: {}, {}",
+        "{}: {}, {}{levels}",
         path.shown,
         count(folders.len(), "folder", "folders"),
         count(files.len(), "file", "files")
@@ -104,6 +128,16 @@ pub(crate) fn list_dir(
     })
 }
 
+/// How many entries a folder has on disk, not counting .git.
+fn on_disk(folder: &Path) -> usize {
+    fs::read_dir(folder).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| !is_git_dir(&entry.file_name()))
+            .count()
+    })
+}
+
 /// ripgrep's walker with Anvil's rules, for list_dir and search:
 /// - obey .gitignore, even before `git init` (`require_git(false)`);
 /// - ignore the user's global gitignore, so results are the same on every machine;
@@ -130,7 +164,13 @@ mod tests {
     use crate::fixture::Fixture;
 
     fn list(fx: &Fixture, path: &str) -> String {
-        list_dir(fx.root(), fx.settings(), path).unwrap().text
+        list_deep(fx, path, 1)
+    }
+
+    fn list_deep(fx: &Fixture, path: &str, depth: usize) -> String {
+        list_dir(fx.root(), fx.settings(), path, depth)
+            .unwrap()
+            .text
     }
 
     #[test]
@@ -165,6 +205,33 @@ mod tests {
     }
 
     #[test]
+    fn deeper_levels_keep_their_full_paths() {
+        let fx = Fixture::new();
+        let two = list_deep(&fx, "src", 2);
+        let lines: Vec<&str> = two.lines().collect();
+        assert_eq!(lines[0], "src: 1 folder, 3 files (2 levels)", "{two}");
+        // Folder + name would have made this "src/mod.rs".
+        assert!(lines.contains(&"src/util/mod.rs  (43 B)"), "{two}");
+
+        // One level less: the subfolder is listed, but not what's inside it.
+        let text = list_deep(&fx, ".", 2);
+        assert!(text.contains("\nsrc/util/\n"), "{text}");
+        assert!(!text.contains("src/util/mod.rs"), "{text}");
+    }
+
+    #[test]
+    fn hidden_entries_are_counted_in_every_opened_folder() {
+        let fx = Fixture::new();
+        // *.log is ignored everywhere, so this one is hidden too.
+        std::fs::write(fx.dir.path().join("src/debug.log"), "x").unwrap();
+        // One level: only the project folder's target/ and build.log.
+        assert!(list(&fx, ".").ends_with("[2 more hidden by .gitignore]"));
+        // Two levels: src/ was opened, so its debug.log counts as well.
+        let text = list_deep(&fx, ".", 2);
+        assert!(text.ends_with("[3 more hidden by .gitignore]"), "{text}");
+    }
+
+    #[test]
     fn long_listings_are_cut() {
         let fx = Fixture::with(|s| s.list_max_entries = 3);
         let text = list(&fx, ".");
@@ -174,7 +241,7 @@ mod tests {
     #[test]
     fn a_file_is_not_a_folder() {
         let fx = Fixture::new();
-        let error = list_dir(fx.root(), fx.settings(), "README.md").unwrap_err();
+        let error = list_dir(fx.root(), fx.settings(), "README.md", 1).unwrap_err();
         assert!(error.to_string().contains("use read_file"), "{error}");
     }
 }

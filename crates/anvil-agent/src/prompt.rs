@@ -76,26 +76,37 @@ pub fn shell_name(shell: &[String]) -> String {
 
 /// A tool's result as the model reads it, and its one-line short form for
 /// when the conversation grows too long.
+///
+/// `left` is how many steps the model has after this one: small models lose
+/// track of time, so the full form says it. The short form doesn't: it only
+/// shows up in old messages, where "22 steps left" is out of date and would
+/// contradict the newest count. The step number never goes stale, so it stays.
 pub fn result(
     step: u32,
+    left: u32,
     call: &ToolCall,
     result: &Result<ToolOutput, ToolError>,
 ) -> (String, String) {
+    let left = match left {
+        1 => "1 step left".to_string(),
+        left => format!("{left} steps left"),
+    };
+    let name = call.name();
     match result {
         Ok(output) => (
-            format!("Result of step {step} ({}):\n{}", call.name(), output.text),
+            format!("Result of step {step} ({name}), {left}:\n{}", output.text),
             format!(
-                "[Result of step {step} ({}): {}. Removed to save space; repeat the \
+                "[Result of step {step} ({name}): {}. Removed to save space; repeat the \
                  call if you need it again.]",
-                call.name(),
                 output.summary
             ),
         ),
-        // Errors are short and written for the model (Milestone 3): send them as they are.
-        Err(error) => {
-            let text = format!("Step {step} ({}) failed: {error}", call.name());
-            (text.clone(), text)
-        }
+        // Errors are short and written for the model (Milestone 3): send them
+        // as they are. Shortening one only drops the count.
+        Err(error) => (
+            format!("Step {step} ({name}) failed, {left}: {error}"),
+            format!("Step {step} ({name}) failed: {error}"),
+        ),
     }
 }
 
@@ -158,6 +169,35 @@ mod tests {
         assert_eq!(shell_name(&git_bash), "bash");
         assert_eq!(shell_name(&words(&["cmd", "/C"])), "cmd");
         assert_eq!(shell_name(&words(&["nu", "-c"])), "nu");
+    }
+
+    #[test]
+    fn only_the_full_result_counts_the_steps_left() {
+        let call = ToolCall::RunCommand {
+            command: "cargo test".into(),
+        };
+        let ok = Ok(ToolOutput {
+            exit_code: Some(0),
+            summary: "Ran cargo test".into(),
+            text: "all passed".into(),
+        });
+        let (full, short) = result(3, 22, &call, &ok);
+        assert!(
+            full.starts_with("Result of step 3 (run_command), 22 steps left:\n"),
+            "{full}"
+        );
+        assert!(!short.contains("left"), "{short}");
+
+        let failed = Err(ToolError::Rejected("no".into()));
+        let (full, short) = result(9, 1, &call, &failed);
+        assert!(
+            full.starts_with("Step 9 (run_command) failed, 1 step left:"),
+            "{full}"
+        );
+        assert!(
+            short.starts_with("Step 9 (run_command) failed: "),
+            "{short}"
+        );
     }
 
     #[test]

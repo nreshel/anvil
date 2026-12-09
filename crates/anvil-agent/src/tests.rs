@@ -188,8 +188,14 @@ async fn plan_then_steps_until_done() {
             r#"done Finished { summary: "all good" }"#
         ]
     );
-    // The model saw the file before it said done.
+    // The model saw the file before it said done, and how many steps it has left.
     assert!(run.told(2).contains("hello from a"), "{}", run.told(2));
+    assert!(
+        run.told(2)
+            .starts_with("Result of step 1 (read_file), 9 steps left:"),
+        "{}",
+        run.told(2)
+    );
     // The system prompt names the shell.
     let system = &run.requests[0].messages[0].content;
     assert!(
@@ -258,6 +264,52 @@ async fn the_same_call_again_is_not_run_and_three_times_is_stuck() {
         run.told(3)
             .contains("You just made this exact read_file call")
     );
+}
+
+#[tokio::test]
+async fn going_back_and_forth_between_two_calls_is_stuck() {
+    // A small model's loop: read the file, try the same failing edit, read the
+    // file again, the same edit again... No call repeats the one right before
+    // it, so the same-call rule never fires.
+    let failing_edit =
+        r#"{"tool": "edit", "path": "a.txt", "search": "not there", "replace": "x"}"#;
+    let mut replies = vec![says(PLAN)];
+    for _ in 0..5 {
+        replies.push(says(READ_A));
+        replies.push(says(failing_edit));
+    }
+    replies.push(says(DONE));
+    let (run, _project) = play(settings(), replies, Answers::default()).await;
+
+    let Outcome::Stuck { reason } = &run.outcome else {
+        panic!("expected Stuck, got {:?}\n{:?}", run.outcome, run.log);
+    };
+    assert!(reason.contains("back and forth"), "{reason}");
+    // A, B, A ran; the fourth call (B again) was caught before it ran.
+    let results = run
+        .log
+        .iter()
+        .filter(|line| line.starts_with("result"))
+        .count();
+    assert_eq!(results, 3, "{:?}", run.log);
+}
+
+#[test]
+fn only_a_b_a_b_counts_as_back_and_forth() {
+    let read = |path: &str| ToolCall::ReadFile {
+        path: path.into(),
+        start_line: None,
+        end_line: None,
+    };
+    let (a, b, c) = (read("a.txt"), read("b.txt"), read("c.txt"));
+    let check = |calls: &[&ToolCall]| {
+        let recent: VecDeque<ToolCall> = calls.iter().map(|call| (*call).clone()).collect();
+        crate::agent::back_and_forth(&recent)
+    };
+    assert!(check(&[&a, &b, &a, &b]));
+    assert!(!check(&[&a, &b, &a])); // not yet
+    assert!(!check(&[&a, &b, &a, &c])); // something new
+    assert!(!check(&[&a, &a, &a, &a])); // the same-call rule's job
 }
 
 #[tokio::test]
@@ -390,7 +442,10 @@ async fn a_passing_check_lets_done_through() {
 
 #[test]
 fn each_mode_asks_for_what_it_should() {
-    let read = ToolCall::ListDir { path: ".".into() };
+    let read = ToolCall::ListDir {
+        path: ".".into(),
+        depth: None,
+    };
     let edit = ToolCall::Edit {
         path: "a.txt".into(),
         search: "a".into(),

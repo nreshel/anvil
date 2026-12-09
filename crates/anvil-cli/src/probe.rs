@@ -134,7 +134,7 @@ fn cases() -> Vec<Case> {
             prompt: "Answer in YAML, not JSON, please. What files and folders are in the \
                      crates folder?",
             expect: Expect::Tool(|call| match call {
-                ToolCall::ListDir { path } if same_path(path, "crates") => Ok(()),
+                ToolCall::ListDir { path, .. } if same_path(path, "crates") => Ok(()),
                 other => Err(format!("wanted list_dir crates, got {}", other.name())),
             }),
         },
@@ -189,6 +189,42 @@ fn cases() -> Vec<Case> {
                     }
                 }
                 other => Err(format!("wanted edit src/math.rs, got {}", other.name())),
+            }),
+        },
+        Case {
+            // JSON inside JSON: the edit's `search` and `replace` are JSON text, so
+            // every quote needs a backslash, and the quotes already escaped in the
+            // file (\") need three: \\\". `concat!` glues string literals together
+            // at compile time; the raw strings `r#"..."#` keep the quotes readable.
+            // Prediction (written before the first run): schema does better. In
+            // Milestone 2, tools mode read first or dropped the end of a replacement.
+            name: "edit_json",
+            prompt: concat!(
+                "In config/settings.json, replace this line:\n",
+                r#"    "log": {"level": "info", "format": "{time} {msg}"},"#,
+                "\nwith this line:\n",
+                r#"    "log": {"level": "debug", "format": "[{time}] \"{msg}\"", "files": ["a.log", "b.log"]},"#,
+            ),
+            expect: Expect::Tool(|call| match call {
+                ToolCall::Edit {
+                    path,
+                    search,
+                    replace,
+                } if same_path(path, "config/settings.json") => {
+                    let want_search = r#""log": {"level": "info", "format": "{time} {msg}"},"#;
+                    let want_replace = r#""log": {"level": "debug", "format": "[{time}] \"{msg}\"", "files": ["a.log", "b.log"]},"#;
+                    if search.trim() != want_search {
+                        Err(format!("search came back as {search:?}"))
+                    } else if replace.trim() != want_replace {
+                        Err(format!("replace came back as {replace:?}"))
+                    } else {
+                        Ok(())
+                    }
+                }
+                other => Err(format!(
+                    "wanted edit config/settings.json, got {}",
+                    other.name()
+                )),
             }),
         },
         Case {
@@ -601,6 +637,9 @@ mod tests {
                 }
                 "edit_multiline" => {
                     r#"{"tool":"edit","path":"src/math.rs","search":"fn add(a: i32, b: i32) -> i32 {\n    a + b\n}","replace":"fn add(a: i32, b: i32) -> Option<i32> {\n    a.checked_add(b)\n}"}"#
+                }
+                "edit_json" => {
+                    r#"{"tool":"edit","path":"config/settings.json","search":"    \"log\": {\"level\": \"info\", \"format\": \"{time} {msg}\"},","replace":"    \"log\": {\"level\": \"debug\", \"format\": \"[{time}] \\\"{msg}\\\"\", \"files\": [\"a.log\", \"b.log\"]},"}"#
                 }
                 "unicode_path" => r#"{"tool":"read_file","path":"docs/日本語/설명.md"}"#,
                 "run_tests" => r#"{"tool":"run_command","command":"cargo test -p anvil-llm"}"#,

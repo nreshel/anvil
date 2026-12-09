@@ -518,7 +518,7 @@ action) and retryable. The tools "invalid" replies had extra fields (`depth`, `m
 | 22 | **Not built: "think first, then answer" (option B).** | Not needed at 0 unfinished in 120 runs. Revisit if a model stalls. |
 | 23 | **One tool call per reply** (`tool_choice: required`, `parallel_tool_calls: false`). | Design rule 6: one step per loop. |
 | 24 | **"Unfinished" and "no answer" are different errors.** | Out of tokens vs. answered in the wrong form: the agent may react differently (more tokens vs. a retry). |
-| 25 | **Empty optional values (`"path": ""`) are rejected for now.** | Exercise 1 below. |
+| 25 | ~~**Empty optional values (`"path": ""`) are rejected for now.**~~ Replaced by decision 50. | Exercise 1 below. |
 | 26 | **Project moved to `Documents\Anvil`; build output stays in `C:\llm\target\anvil`.** | The path is short now, so decision 8's workaround isn't needed, but gigabytes of build files don't belong in Documents. |
 | 27 | **GitHub CLI from GitHub's official zip** in `C:\llm\tools\gh` (on your user PATH). | The installer needed an administrator prompt that got stuck; the zip needs no admin rights. Checksum verified. |
 
@@ -916,3 +916,144 @@ failing edit, read the file again...
 - Then decide: is it worth catching? If yes, keep the last few calls (a `VecDeque` of size 4 is
   enough) and stop when the last four are A, B, A, B. If no, write down why in the test's
   comment.
+
+## The exercises from Milestones 2–4, worked (2026-12-08)
+
+You asked me to do the six open exercises straight through, so these are worked answers
+rather than your attempts. They're on the branch `exercises`. Each says what changed, the
+answer to the exercise's question, and what the model did with it.
+
+### Milestone 2, exercise 1: empty means "not given"
+
+- **Changed:** `search`'s `path` reads `""` (or only spaces) as `None`, through
+  `#[serde(deserialize_with = "empty_as_none")]` ([call.rs](crates/anvil-tools/src/call.rs)).
+- **"Which other fields should get it?"** None. It's the only *optional* text field. In the
+  required ones (`read_file`'s path, `run_command`'s command, ...) an empty value is a real
+  mistake, and `check()` should tell the model so. In `edit`, empty means something:
+  `search: ""` creates a file, and `replace: ""` deletes the text.
+- **Rust:**
+  - `deserialize_with` hands one field to your own function. Its signature is
+    `fn(D) -> Result<T, D::Error>` with `D: Deserializer<'de>`. You never need to know
+    where the data comes from (a string, a `serde_json::Value`, ...); `'de` is just passed
+    along.
+  - The body lets serde do the normal work, `Option::<String>::deserialize(d)?`, then
+    adjusts the result with `Option::filter`.
+  - The trap: with `deserialize_with`, serde no longer treats a *missing* `Option` field
+    as `None` by itself. `#[serde(default)]` must stay on the field.
+- **Measured:** `chatty_bait` in tools mode, with `--show-all`. The model still writes
+  `"path": ""` in 7 of 10 replies, the same as in Milestone 2. Then those 7 were rejected;
+  now all 10 are good.
+
+### Milestone 2, exercise 2: JSON inside JSON
+
+- **Changed:** a new probe case `edit_json` ([probe.rs](crates/anvil-cli/src/probe.rs)). It
+  edits a line of `config/settings.json` that already contains `\"{msg}\"`. Inside the
+  edit's JSON, those quotes need *three* backslashes: `\\\"`.
+- **Rust:** `concat!` joins string literals at compile time. Raw strings `r#"..."#` keep the
+  quotes readable.
+- **Prediction (written before running):** schema does better, because in Milestone 2 tools
+  mode read first and dropped endings.
+- **Result:** the prediction was wrong; it's about a tie.
+
+  | | schema | tools |
+  |--|--------|-------|
+  | run of 10 | 9 | 10 |
+  | run of 3 | 3 | 1 |
+  | run of 10 | 8 | 10 |
+  | **total** | **20 of 23** | **21 of 23** |
+
+  The triple escaping was right in every reply I looked at. The misses I saw were:
+  - a dropped trailing comma, in both schema and tools mode;
+  - one tools run that read the file first.
+
+  So the part that's hard for a human wasn't the part the model got wrong.
+- **Small samples lie:** tools mode went 10 of 10, then 1 of 3, minutes apart.
+
+### Milestone 3, exercise 1: a depth option for list_dir
+
+- **Changed:**
+  - `list_dir` takes `"depth": 1` to `3`. The limit sits in the schema (schemars `range`)
+    and again in `check()`, since Ollama ignores schema limits.
+  - The 3 is a constant, `MAX_LIST_DEPTH`. It's part of the tool's contract with the model,
+    like the probe plan's 8 steps, so it isn't in anvil.toml.
+  - The heading says "(2 levels)".
+- **"Why `shown_for`, not `join_shown`?"** `join_shown(folder, name)` glues the listed
+  folder to the entry's own name. One level deeper, `src/util/mod.rs` would come out as
+  `src/mod.rs`, a path that doesn't exist. `shown_for(entry.path())` starts from the
+  entry's whole path, so it's right at any depth.
+- **A bug the exercise didn't mention:** "[N more hidden by .gitignore]" compared the
+  folder's own entries on disk with *everything* listed. With depth 2 the listing is longer,
+  so the count would have dropped to 0. It now counts each folder the listing opened.
+  - Rust: `HashMap::entry(key).or_default()` gets a count, or starts it at 0 if the key is
+    missing.
+- **"Why does `unknown_fields_and_tools_are_rejected` fail?"** `depth` used to be its
+  example of an unknown field. Now it's a real field, so `deny_unknown_fields` has nothing
+  to object to and the parse succeeds. The test now uses `recursive`.
+- **"Did anything get worse?"** No. With 3 runs per case it was too noisy to say, so the
+  full probe ran 10 times per case. These are the 12 cases Milestone 2 measured, leaving
+  out the new `edit_json`:
+
+  | | schema good | tools good | tools rejected |
+  |--|------------|------------|----------------|
+  | Milestone 2 | 113 of 120 (94%) | 91 of 120 (76%) | 7 |
+  | Now | 110 of 120 (92%) | 98 of 120 (82%) | **0** |
+
+  - All 10 of schema's misses are `run_tests`: plain `cargo test`, which the model writes
+    because it doesn't know this is a workspace. That's the repo map's job (Milestone 5).
+  - Tools mode improved because of exercise 1.
+  - One 3-run listed the folder (`"depth": 1`) instead of searching. It didn't happen
+    again in 10 runs.
+
+### Milestone 3, exercise 2: fuzzy matching refuses to guess
+
+- **Changed:** a test, `fuzzy_matching_refuses_to_guess_between_twins`
+  ([edit.rs](crates/anvil-tools/src/edit.rs)).
+  - The edit tool itself creates `src/twins.rs`, which holds `scale_a` and `scale_b`;
+    they differ in one letter.
+  - The search asks for `scale_c`.
+- **Prediction:** steps 1 (exact) and 2 (whitespace) find nothing. Step 3 (fuzzy) scores
+  both blocks above 90%, sees that they don't overlap, and refuses with "matches 2 places in
+  src/twins.rs (similar text) (starting on lines 1, 6)". That's what happened.
+- **Extra case:** a search that matches `scale_a`'s name but changes a number is refused
+  too. Both twins are still above the bar, and closer isn't the same as certain.
+
+### Milestone 4, exercise 1: a step counter
+
+- **Changed:**
+  - The model now reads "Result of step 3 (read_file), 22 steps left:", or "Step 9 (edit)
+    failed, 1 step left: ...".
+  - `prompt::result` takes `left`, which `work()` computes as `limit - step`.
+- **"Should the short form have it?"** No. The short form only ever appears in *old*
+  messages. Its "22 steps left" would be out of date and contradict the newest count. The
+  step number never goes stale, so it stays.
+- **And the cache?** Each message is written once and never changed, so the counter doesn't
+  break llama-server's cache (rule 8).
+- Not yet tried live.
+
+### Milestone 4, exercise 2: catch a loop of two
+
+- **"What does the current code do?"** I ran the new test against the old code to find
+  out. All 10 steps ran: 5 reads and 5 identical failing edits. Then it asked whether to
+  go on, and the outcome was `StepLimit { steps: 10 }`. The same-call rule never fired,
+  because no call matched the one *right* before it. In `ask` mode you would have approved
+  the same failing edit 5 times.
+- **Worth catching?** Yes. `recent` is a `VecDeque` of the last 4 calls. When they read
+  A, B, A, B (with A ≠ B), the run stops as `Stuck` before the fourth call runs.
+- **Trade-off:** the same-call rule warns once before it stops; this one stops at once. A
+  single repeat can be a slip, but making the same pair of calls twice is a pattern.
+- **Reset:** `recent` is cleared after you answer an `ask_user`, because new information
+  can make old calls worth repeating.
+- **Rust:** a `VecDeque` is a queue: `push_back` and `pop_front` are both cheap, and it
+  can be indexed like a `Vec` (`recent[0]`).
+- Not yet seen live.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 50 | **`""` in an optional text field means "not given"** (replaces decision 25). Required fields keep `""` for `check()`. | Measured: tools mode rejected 7 of 10 for this; now 0. |
+| 51 | **`list_dir` depth 1 to 3**, a constant in the code; the hidden count covers every opened folder. | Part of the tool's contract with the model, like the plan's 8 steps. |
+| 52 | **Steps left in the full result only.** | In a shortened (old) message the count would be stale and contradict the new one. |
+| 53 | **A, B, A, B is stuck at once**; cleared after the user answers. | By then it's a pattern, not a slip, and the fourth call can't show anything new. |
+
+Tests: 121 on Windows (8 new), and anvil-tools' 58 on Linux in WSL. Clippy and fmt are clean.
