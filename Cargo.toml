@@ -53,6 +53,7 @@ similar = "3.2.1"
 tempfile = "3.27.0"
 
 # Our own crates, so members can depend on each other by name.
+anvil-agent = { path = "crates/anvil-agent" }
 anvil-config = { path = "crates/anvil-config" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-tools = { path = "crates/anvil-tools" }

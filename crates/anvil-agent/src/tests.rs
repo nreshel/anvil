@@ -1,0 +1,423 @@
+//! The loop's tests, with a scripted model: no server, the same result every
+//! time, and each test reads like a conversation.
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anvil_llm::{
+    Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, LlmError, Sampling, Stats,
+    Strategy, StreamEvent, ToolCallReply,
+};
+use anvil_tools::{ToolCall, Toolbox};
+use tokio::sync::mpsc;
+
+use crate::{Agent, AgentEvent, Approval, Outcome, Settings};
+
+/// A fake model: hands out prepared replies in order, and keeps every request
+/// so a test can check what the model was shown.
+struct Script {
+    replies: Mutex<VecDeque<ChatResponse>>,
+    /// `Arc`: shared with the test, which reads it after the agent is gone.
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+impl Backend for Script {
+    fn chat(
+        &self,
+        request: &ChatRequest,
+        _cancel: &CancellationToken,
+        _on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> impl Future<Output = Result<ChatResponse, LlmError>> + Send {
+        self.requests.lock().unwrap().push(request.clone());
+        let next = self.replies.lock().unwrap().pop_front();
+        // The work is done before the future starts, so it borrows nothing.
+        async move { next.ok_or_else(|| LlmError::BadResponse("the script ran out".into())) }
+    }
+}
+
+/// A reply with this JSON as its answer.
+fn says(json: &str) -> ChatResponse {
+    ChatResponse {
+        content: json.to_string(),
+        reasoning: String::new(),
+        tool_calls: Vec::new(),
+        finish: FinishReason::Stop,
+        stats: Stats::default(),
+    }
+}
+
+const PLAN: &str = r#"{"steps": ["look", "finish"]}"#;
+const READ_A: &str = r#"{"tool": "read_file", "path": "a.txt"}"#;
+const DONE: &str = r#"{"tool": "done", "summary": "all good"}"#;
+
+fn settings() -> Settings {
+    Settings {
+        max_steps: 10,
+        max_repeats: 3,
+        max_retries: 1,
+        reply_max_tokens: 1000,
+        budget_tokens: 10_000,
+        approval: Approval::Full,
+        verify_command: None,
+        strategy: Strategy::Schema,
+        sampling: Sampling::default(),
+    }
+}
+
+fn toolbox(project: &Path) -> Toolbox {
+    let shell = if cfg!(windows) {
+        vec!["cmd".to_string(), "/C".to_string()]
+    } else {
+        vec!["sh".to_string(), "-c".to_string()]
+    };
+    let settings = anvil_tools::Settings {
+        read_max_lines: 100,
+        max_line_chars: 200,
+        list_max_entries: 50,
+        search_max_matches: 20,
+        fuzzy_min_similarity: 0.9,
+        shell,
+        command_timeout: Duration::from_secs(30),
+        command_max_output_bytes: 4000,
+    };
+    Toolbox::new(project, settings).unwrap()
+}
+
+/// How the test answers the agent's questions.
+#[derive(Clone, Default)]
+struct Answers {
+    approve: bool,
+    more_steps: bool,
+    reply: String,
+}
+
+/// What a run did: its outcome, its events in short form, and every request.
+struct Run {
+    outcome: Outcome,
+    log: Vec<String>,
+    requests: Vec<ChatRequest>,
+}
+
+impl Run {
+    /// The last message of request `n`: what the model was just told.
+    fn told(&self, n: usize) -> &str {
+        &self.requests[n].messages.last().unwrap().content
+    }
+}
+
+async fn play(
+    settings: Settings,
+    replies: Vec<ChatResponse>,
+    answers: Answers,
+) -> (Run, tempfile::TempDir) {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("a.txt"), "hello from a\n").unwrap();
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let script = Script {
+        replies: Mutex::new(replies.into()),
+        requests: Arc::clone(&requests),
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings);
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    let task = tokio::spawn(agent.run("test task".into(), events, CancellationToken::new()));
+
+    // The listener: write each event down, answer the ones that ask.
+    let mut log = Vec::new();
+    while let Some(event) = incoming.recv().await {
+        let line = match event {
+            AgentEvent::Reasoning(_) | AgentEvent::Token(_) => continue,
+            AgentEvent::Plan(steps) => format!("plan {}", steps.len()),
+            AgentEvent::Step { number, action } => {
+                let json = serde_json::to_value(&action).unwrap();
+                format!("step {number} {}", json["tool"].as_str().unwrap())
+            }
+            AgentEvent::ApprovalNeeded { call, answer } => {
+                answer.send(answers.approve).unwrap();
+                format!("approval {}", call.name())
+            }
+            AgentEvent::ToolResult { call, result } => {
+                let ok = if result.is_ok() { "ok" } else { "error" };
+                format!("result {} {ok}", call.name())
+            }
+            AgentEvent::Verified { passed, .. } => format!("verified {passed}"),
+            AgentEvent::Problem(_) => "problem".to_string(),
+            AgentEvent::Question { answer, .. } => {
+                answer.send(answers.reply.clone()).unwrap();
+                "question".to_string()
+            }
+            AgentEvent::StepLimit { steps, answer } => {
+                answer.send(answers.more_steps).unwrap();
+                format!("limit {steps}")
+            }
+            AgentEvent::Done(outcome) => format!("done {outcome:?}"),
+        };
+        log.push(line);
+    }
+    // The channel closes when the agent drops its sender: the run is over.
+    let outcome = task.await.unwrap().unwrap();
+    let requests = requests.lock().unwrap().clone();
+    (
+        Run {
+            outcome,
+            log,
+            requests,
+        },
+        project,
+    )
+}
+
+#[tokio::test]
+async fn plan_then_steps_until_done() {
+    let (run, _project) = play(
+        settings(),
+        vec![says(PLAN), says(READ_A), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 read_file",
+            "result read_file ok",
+            "step 2 done",
+            r#"done Finished { summary: "all good" }"#
+        ]
+    );
+    // The model saw the file before it said done.
+    assert!(run.told(2).contains("hello from a"), "{}", run.told(2));
+    // The system prompt names the shell.
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("run_command runs one command line with"),
+        "{system}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_call_goes_back_to_the_model() {
+    let missing = r#"{"tool": "read_file", "path": "b.txt"}"#;
+    let (run, _project) = play(
+        settings(),
+        vec![says(PLAN), says(missing), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert!(run.log.contains(&"result read_file error".to_string()));
+    let told = run.told(2);
+    assert!(
+        told.contains("failed") && told.contains("b.txt does not exist"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
+async fn the_step_limit_asks_before_going_on() {
+    let limited = Settings {
+        max_steps: 1,
+        ..settings()
+    };
+    let replies = || vec![says(PLAN), says(READ_A), says(DONE)];
+
+    let (run, _project) = play(limited.clone(), replies(), Answers::default()).await;
+    assert_eq!(run.outcome, Outcome::StepLimit { steps: 1 });
+    assert!(run.log.contains(&"limit 1".to_string()), "{:?}", run.log);
+
+    let go_on = Answers {
+        more_steps: true,
+        ..Answers::default()
+    };
+    let (run, _project) = play(limited, replies(), go_on).await;
+    assert!(matches!(run.outcome, Outcome::Finished { .. }));
+}
+
+#[tokio::test]
+async fn the_same_call_again_is_not_run_and_three_times_is_stuck() {
+    let (run, _project) = play(
+        settings(),
+        vec![says(PLAN), says(READ_A), says(READ_A), says(READ_A)],
+        Answers::default(),
+    )
+    .await;
+    assert!(
+        matches!(run.outcome, Outcome::Stuck { .. }),
+        "{:?}",
+        run.outcome
+    );
+    let results = run
+        .log
+        .iter()
+        .filter(|line| line.starts_with("result"))
+        .count();
+    assert_eq!(results, 1, "{:?}", run.log);
+    assert!(
+        run.told(3)
+            .contains("You just made this exact read_file call")
+    );
+}
+
+#[tokio::test]
+async fn an_unusable_reply_is_asked_for_again_with_a_nudge() {
+    let (run, _project) = play(
+        settings(),
+        vec![says(PLAN), says(""), says(READ_A), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert!(matches!(run.outcome, Outcome::Finished { .. }));
+    assert!(run.log.contains(&"problem".to_string()));
+    // The second try carries the nudge ...
+    assert!(run.told(2).contains("could not be used"), "{}", run.told(2));
+    // ... but it isn't kept: the next request doesn't have it.
+    let kept = run.requests[3]
+        .messages
+        .iter()
+        .any(|message| message.content.contains("could not be used"));
+    assert!(!kept);
+}
+
+#[tokio::test]
+async fn retries_run_out() {
+    let (run, _project) = play(
+        settings(),
+        vec![says(PLAN), says(""), says("")],
+        Answers::default(),
+    )
+    .await;
+    let Outcome::Stuck { reason } = run.outcome else {
+        panic!("expected Stuck, got {:?}", run.outcome);
+    };
+    assert!(reason.contains("no usable reply in 2 tries"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_made_up_tool_call_is_used_if_it_fits() {
+    let made_up = ChatResponse {
+        tool_calls: vec![ToolCallReply {
+            name: "repo_browser.read_file".into(),
+            arguments: r#"{"path": "a.txt"}"#.into(),
+        }],
+        finish: FinishReason::ToolCalls,
+        ..says("")
+    };
+    let (run, _project) = play(
+        settings(),
+        vec![says(PLAN), made_up, says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(run.log[1], "step 1 read_file");
+    assert!(!run.log.contains(&"problem".to_string()));
+}
+
+#[tokio::test]
+async fn a_refused_edit_changes_nothing() {
+    let ask = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let (run, project) = play(
+        ask,
+        vec![says(PLAN), says(edit), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert!(run.log.contains(&"approval edit".to_string()));
+    assert!(!run.log.iter().any(|line| line.starts_with("result")));
+    assert!(run.told(2).contains("The user said no"), "{}", run.told(2));
+    let text = std::fs::read_to_string(project.path().join("a.txt")).unwrap();
+    assert_eq!(text, "hello from a\n");
+}
+
+#[tokio::test]
+async fn a_failing_check_blocks_done() {
+    let checked = Settings {
+        approval: Approval::Auto,
+        verify_command: Some("exit 1".into()),
+        ..settings()
+    };
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let ask = r#"{"tool": "ask_user", "question": "help?"}"#;
+    let (run, _project) = play(
+        checked,
+        vec![says(PLAN), says(edit), says(DONE), says(ask)],
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 edit",
+            "result edit ok",
+            "verified false",
+            "step 2 done",
+            "verified false",
+            "step 3 ask_user",
+            "question",
+            r#"done Unanswered { question: "help?" }"#
+        ]
+    );
+    assert!(run.told(2).contains("`exit 1` failed"), "{}", run.told(2));
+    assert!(run.told(3).contains("Not done yet"), "{}", run.told(3));
+}
+
+#[tokio::test]
+async fn a_passing_check_lets_done_through() {
+    let checked = Settings {
+        verify_command: Some("echo checked".into()),
+        ..settings()
+    };
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let (run, _project) = play(
+        checked,
+        vec![says(PLAN), says(edit), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert!(
+        run.log.contains(&"verified true".to_string()),
+        "{:?}",
+        run.log
+    );
+    assert!(matches!(run.outcome, Outcome::Finished { .. }));
+}
+
+#[test]
+fn each_mode_asks_for_what_it_should() {
+    let read = ToolCall::ListDir { path: ".".into() };
+    let edit = ToolCall::Edit {
+        path: "a.txt".into(),
+        search: "a".into(),
+        replace: "b".into(),
+    };
+    let check = ToolCall::RunCommand {
+        command: "cargo check".into(),
+    };
+    let other = ToolCall::RunCommand {
+        command: "rm -rf target".into(),
+    };
+    let project = tempfile::tempdir().unwrap();
+    let asks = |approval| {
+        let settings = Settings {
+            approval,
+            verify_command: Some("cargo check".into()),
+            ..settings()
+        };
+        let script = Script {
+            replies: Mutex::default(),
+            requests: Arc::default(),
+        };
+        let agent = Agent::new(script, toolbox(project.path()), settings);
+        [&read, &edit, &check, &other].map(|call| agent.needs_approval(call))
+    };
+    //                                read   edit   check  other
+    assert_eq!(asks(Approval::Ask), [false, true, true, true]);
+    assert_eq!(asks(Approval::Auto), [false, false, false, true]);
+    assert_eq!(asks(Approval::Full), [false, false, false, false]);
+}

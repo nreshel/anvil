@@ -1,0 +1,311 @@
+//! `anvil run "fix the failing test"`: the agent loop (Milestone 4).
+//!
+//! The agent works in its own task and sends events; this file is the
+//! listener. It prints what happens and answers the agent's questions by
+//! asking you on the terminal.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, ValueEnum};
+use tokio::sync::mpsc;
+
+use anvil_agent::{Action, Agent, AgentEvent, Approval, Finish, Outcome, Settings};
+use anvil_config::{AgentConfig, Config, Profile, REASONING_EFFORTS};
+use anvil_llm::Strategy;
+use anvil_tools::{ToolCall, Toolbox};
+
+use crate::act::{StrategyArg, cancel_on_ctrl_c, profile_strategy, tool_settings};
+use crate::chat::{Style, client_for, sampling_for};
+
+#[derive(Args)]
+pub struct RunArgs {
+    /// What the agent should do, e.g. "make the tests pass"
+    #[arg(required = true)]
+    task: Vec<String>,
+
+    /// The project folder the agent works in [default: the current folder]
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
+
+    /// What runs without asking [default: [agent] approval]
+    #[arg(long, value_enum)]
+    approval: Option<ApprovalArg>,
+
+    /// Command that checks the work after each edit; "" for none [default:
+    /// [agent] verify_command]
+    #[arg(long, value_name = "COMMAND")]
+    verify: Option<String>,
+
+    /// Steps before asking whether to go on [default: [agent] max_steps]
+    #[arg(long)]
+    max_steps: Option<u32>,
+
+    /// How to make the server force each reply into shape [default: the
+    /// profile's structured_output]
+    #[arg(long, value_enum)]
+    strategy: Option<StrategyArg>,
+
+    /// Override the profile's reasoning effort for this run
+    #[arg(long, value_parser = REASONING_EFFORTS)]
+    reasoning_effort: Option<String>,
+
+    /// Also show the model's reasoning (dimmed)
+    #[arg(long)]
+    show_reasoning: bool,
+
+    /// Print every tool result in full (an edit's diff is always printed)
+    #[arg(long)]
+    show_results: bool,
+}
+
+/// `--approval` on the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ApprovalArg {
+    /// Every edit and command asks first
+    Ask,
+    /// Edits and the verify command run on their own; other commands ask
+    Auto,
+    /// ⚠ Nothing asks: the model can run any command in the project
+    Full,
+}
+
+impl From<ApprovalArg> for Approval {
+    fn from(arg: ApprovalArg) -> Self {
+        match arg {
+            ApprovalArg::Ask => Approval::Ask,
+            ApprovalArg::Auto => Approval::Auto,
+            ApprovalArg::Full => Approval::Full,
+        }
+    }
+}
+
+impl From<anvil_config::Approval> for ApprovalArg {
+    fn from(approval: anvil_config::Approval) -> Self {
+        match approval {
+            anvil_config::Approval::Ask => ApprovalArg::Ask,
+            anvil_config::Approval::Auto => ApprovalArg::Auto,
+            anvil_config::Approval::Full => ApprovalArg::Full,
+        }
+    }
+}
+
+/// The agent's settings: anvil.toml, with this run's flags on top.
+fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settings> {
+    let agent: &AgentConfig = &config.agent;
+    let max_steps = args.max_steps.unwrap_or(agent.max_steps);
+    if max_steps == 0 {
+        bail!("--max-steps must be more than 0");
+    }
+    let approval = args.approval.unwrap_or(agent.approval.into());
+    let verify = args.verify.as_ref().unwrap_or(&agent.verify_command).trim();
+    let strategy = args
+        .strategy
+        .map_or_else(|| profile_strategy(profile), Strategy::from);
+    Ok(Settings {
+        max_steps,
+        max_repeats: agent.max_repeats,
+        max_retries: agent.max_retries,
+        reply_max_tokens: agent.reply_max_tokens,
+        // `as usize`: u32 always fits in usize on the 64-bit systems we build for.
+        budget_tokens: config.context.budget_tokens as usize,
+        approval: approval.into(),
+        // `bool::then`: Some(...) if true, None if false.
+        verify_command: (!verify.is_empty()).then(|| verify.to_string()),
+        strategy,
+        sampling: sampling_for(profile, None, None, args.reasoning_effort.as_deref())?,
+    })
+}
+
+pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()> {
+    let project = match &args.project {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir().context("cannot read the current folder")?,
+    };
+    let toolbox = Toolbox::new(&project, tool_settings(&config.tools))?;
+    let settings = settings(config, profile, &args)?;
+    let style = Style::detect();
+
+    // What this run may do, before it starts.
+    let verify = settings.verify_command.as_deref().unwrap_or("none");
+    let approval = match settings.approval {
+        Approval::Ask => "ask",
+        Approval::Auto => "auto",
+        Approval::Full => "full",
+    };
+    eprintln!(
+        "{}Project {} · approval {approval} · verify `{verify}` · up to {} steps{}",
+        style.dim(),
+        toolbox.project().display(),
+        settings.max_steps,
+        style.reset()
+    );
+    if settings.approval == Approval::Full {
+        eprintln!(
+            "{}⚠  Full control: nothing asks first. The model can change any file and run \
+             any command in {}.{}",
+            style.bold(),
+            toolbox.project().display(),
+            style.reset()
+        );
+    }
+
+    let max_steps = settings.max_steps;
+    let agent = Agent::new(client_for(profile)?, toolbox, settings);
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    // The agent moves into its own task. `run` takes it by value, so nothing
+    // here can touch it any more: all we have left is the event channel.
+    let worker = tokio::spawn(agent.run(args.task.join(" "), events, cancel_on_ctrl_c()));
+
+    let mut printer = Printer {
+        style,
+        show_reasoning: args.show_reasoning,
+        show_results: args.show_results,
+        max_steps,
+        reasoning: false,
+    };
+    while let Some(event) = incoming.recv().await {
+        printer.show(event).await?;
+    }
+    // The channel closed, so the agent is done. `?` twice: the first for the
+    // task itself (did it panic?), the second for the agent's own error.
+    worker.await.context("the agent stopped unexpectedly")??;
+    Ok(())
+}
+
+struct Printer {
+    style: Style,
+    show_reasoning: bool,
+    show_results: bool,
+    max_steps: u32,
+    /// In the middle of printing reasoning: end the line before anything else.
+    reasoning: bool,
+}
+
+impl Printer {
+    async fn show(&mut self, event: AgentEvent) -> Result<()> {
+        let (dim, bold, reset) = (self.style.dim(), self.style.bold(), self.style.reset());
+        if let AgentEvent::Reasoning(text) = &event {
+            if self.show_reasoning {
+                eprint!("{dim}{text}{reset}");
+                self.reasoning = true;
+            }
+            return Ok(());
+        }
+        if self.reasoning && !matches!(event, AgentEvent::Token(_)) {
+            eprintln!();
+            self.reasoning = false;
+        }
+        match event {
+            AgentEvent::Reasoning(_) | AgentEvent::Token(_) => {}
+            AgentEvent::Plan(steps) => {
+                eprintln!("{bold}Plan{reset}");
+                for (n, step) in steps.iter().enumerate() {
+                    eprintln!("  {}. {step}", n + 1);
+                }
+            }
+            AgentEvent::Step { number, action } => {
+                eprintln!("\n{bold}{number}.{reset} {}", describe(&action));
+            }
+            AgentEvent::ApprovalNeeded { call, answer } => {
+                let yes = ask_yes_no(format!("   Allow this {}?", call.name())).await?;
+                // The agent may have stopped meanwhile (Ctrl+C); then nobody hears.
+                let _ = answer.send(yes);
+            }
+            AgentEvent::ToolResult { call, result } => match result {
+                Ok(output) => {
+                    eprintln!("   {dim}{}{reset}", output.summary);
+                    if self.show_results || matches!(call, ToolCall::Edit { .. }) {
+                        println!("{}", output.text);
+                    }
+                }
+                Err(error) => eprintln!("   ✗ {error}"),
+            },
+            AgentEvent::Verified {
+                passed, summary, ..
+            } => {
+                let mark = if passed { "✓" } else { "✗" };
+                eprintln!("   {mark} check: {summary}");
+            }
+            AgentEvent::Problem(text) => eprintln!("   {dim}! {text}{reset}"),
+            AgentEvent::Question { question, answer } => {
+                eprintln!("\n{bold}Anvil asks:{reset} {question}");
+                let reply = ask_line("Your answer (empty to stop): ".to_string()).await?;
+                let _ = answer.send(reply);
+            }
+            AgentEvent::StepLimit { steps, answer } => {
+                let question = format!(
+                    "\n{steps} steps used. Keep going for {} more?",
+                    self.max_steps
+                );
+                let yes = ask_yes_no(question).await?;
+                let _ = answer.send(yes);
+            }
+            AgentEvent::Done(outcome) => match outcome {
+                Outcome::Finished { summary } => println!("\n{bold}Done:{reset} {summary}"),
+                Outcome::Unanswered { question } => {
+                    eprintln!("\nStopped: no answer to \"{question}\"");
+                }
+                Outcome::StepLimit { steps } => eprintln!("\nStopped after {steps} steps."),
+                Outcome::Stuck { reason } => eprintln!("\nStuck: {reason}. Stopped."),
+                Outcome::Cancelled => eprintln!("\nStopped."),
+            },
+        }
+        Ok(())
+    }
+}
+
+/// One line about an action, e.g. "read_file src/main.rs (lines 1-40)".
+fn describe(action: &Action) -> String {
+    match action {
+        Action::Tool(ToolCall::ReadFile {
+            path,
+            start_line,
+            end_line,
+        }) => match (start_line, end_line) {
+            (None, None) => format!("read_file {path}"),
+            (start, end) => format!(
+                "read_file {path} (lines {}-{})",
+                start.unwrap_or(1),
+                end.map_or("end".to_string(), |end| end.to_string())
+            ),
+        },
+        Action::Tool(ToolCall::Search { pattern, path }) => match path {
+            Some(path) => format!("search `{pattern}` in {path}"),
+            None => format!("search `{pattern}`"),
+        },
+        Action::Tool(ToolCall::ListDir { path }) => format!("list_dir {path}"),
+        Action::Tool(ToolCall::Edit { path, search, .. }) if search.is_empty() => {
+            format!("edit: create {path}")
+        }
+        Action::Tool(ToolCall::Edit { path, .. }) => format!("edit {path}"),
+        Action::Tool(ToolCall::RunCommand { command }) => format!("run_command `{command}`"),
+        Action::Finish(Finish::Done { .. }) => "done".to_string(),
+        Action::Finish(Finish::AskUser { .. }) => "ask_user".to_string(),
+    }
+}
+
+/// Asks a yes/no question on the terminal. No answer at all means no.
+async fn ask_yes_no(question: String) -> Result<bool> {
+    let answer = ask_line(format!("{question} [y/N] ")).await?;
+    Ok(matches!(answer.as_str(), "y" | "Y" | "yes"))
+}
+
+/// Prints `prompt` and reads one line from stdin.
+///
+/// Reading stdin blocks the thread until you press Enter. `spawn_blocking`
+/// runs it on a thread set aside for blocking work, so tokio's own threads
+/// (which the agent's task runs on) stay free.
+async fn ask_line(prompt: String) -> Result<String> {
+    let line = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+        eprint!("{prompt}");
+        std::io::stderr().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        Ok(line.trim().to_string())
+    })
+    .await
+    .context("the input thread stopped")??;
+    Ok(line)
+}

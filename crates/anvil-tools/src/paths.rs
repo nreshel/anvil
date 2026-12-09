@@ -70,10 +70,9 @@ impl ProjectRoot {
             Some(Component::Prefix(_) | Component::RootDir)
         );
         let relative = if rooted {
-            let inside = path
-                .strip_prefix(&self.dir)
-                .or_else(|_| path.strip_prefix(&self.real))
-                .map_err(|_| outside(given))?;
+            let inside = strip_folder(path, &self.dir)
+                .or_else(|| strip_folder(path, &self.real))
+                .ok_or_else(|| outside(given))?;
             inside.to_string_lossy().replace('\\', "/")
         } else {
             slashed.clone()
@@ -92,7 +91,9 @@ impl ProjectRoot {
                         return Err(outside(given));
                     }
                 }
-                name if name.eq_ignore_ascii_case(".git") => {
+                // Windows quietly drops trailing dots and spaces from a name, so
+                // ".git." and ".git " open the real .git folder there.
+                name if windows_name(name).eq_ignore_ascii_case(".git") => {
                     return Err(ToolError::Forbidden(
                         "Anvil doesn't read or change anything inside .git; \
                          use git commands with run_command instead"
@@ -130,12 +131,23 @@ impl ProjectRoot {
         // `ancestors()` yields the path itself, then its parent, and so on. The
         // project folder is one of them and always exists, so the loop finds one.
         for existing in full.ancestors() {
-            if let Ok(real) = existing.canonicalize() {
-                return if real.starts_with(&self.real) {
-                    Ok(())
-                } else {
-                    Err(outside(given))
-                };
+            match existing.canonicalize() {
+                Ok(real) => {
+                    return if real.starts_with(&self.real) {
+                        Ok(())
+                    } else {
+                        Err(outside(given))
+                    };
+                }
+                // Something is there (`symlink_metadata` doesn't follow links)
+                // but it can't be followed: a link to a missing target. Writing
+                // through it would create the target, wherever that is. Refuse.
+                Err(_) if existing.symlink_metadata().is_ok() => {
+                    return Err(ToolError::Forbidden(format!(
+                        "{given}: goes through a link whose target doesn't exist"
+                    )));
+                }
+                Err(_) => {}
             }
         }
         Err(outside(given))
@@ -207,6 +219,37 @@ fn outside(given: &str) -> ToolError {
     ))
 }
 
+/// `path` with the leading `folder` removed, or None if it doesn't start
+/// with it. Windows paths ignore letter case ("c:\Users" is "C:\users"), so
+/// there the parts are compared without it.
+fn strip_folder<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
+    let mut rest = path.components();
+    for want in folder.components() {
+        let got = rest.next()?;
+        let same = if cfg!(windows) {
+            got.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&want.as_os_str().to_string_lossy())
+        } else {
+            got == want
+        };
+        if !same {
+            return None;
+        }
+    }
+    Some(rest.as_path())
+}
+
+/// The name Windows actually opens: it drops trailing dots and spaces.
+/// Elsewhere a name is what it says.
+fn windows_name(name: &str) -> &str {
+    if cfg!(windows) {
+        name.trim_end_matches(['.', ' '])
+    } else {
+        name
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::error::ToolError;
@@ -271,33 +314,69 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_link_pointing_outside_is_caught() {
-        let fx = Fixture::new();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::fs::write(elsewhere.path().join("secret.txt"), "not yours").unwrap();
-        let link = fx.dir.path().join("sneaky");
-        // Windows: a junction (a folder link) needs no admin rights, unlike a
-        // symlink. `#[cfg]` picks the code for the system we're compiling for.
+    /// Makes `link` point at the folder `target`. Windows: a junction (a
+    /// folder link) needs no admin rights, unlike a symlink. `#[cfg]` picks
+    /// the code for the system we're compiling for.
+    fn folder_link(link: &std::path::Path, target: &std::path::Path) {
         #[cfg(windows)]
         {
             let status = std::process::Command::new("cmd")
                 .args(["/C", "mklink", "/J"])
-                .arg(&link)
-                .arg(elsewhere.path())
+                .arg(link)
+                .arg(target)
                 .stdout(std::process::Stdio::null())
                 .status()
                 .unwrap();
             assert!(status.success());
         }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[test]
+    fn a_link_pointing_outside_is_caught() {
+        let fx = Fixture::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("secret.txt"), "not yours").unwrap();
+        folder_link(&fx.dir.path().join("sneaky"), elsewhere.path());
 
         // The text "sneaky/secret.txt" looks harmless; only the disk shows where it goes.
         let error = fx.root().resolve("sneaky/secret.txt").unwrap_err();
         assert!(matches!(error, ToolError::Forbidden(_)), "{error}");
         // A file that doesn't exist yet, behind the link, is caught too.
         assert!(fx.root().resolve("sneaky/new.txt").is_err());
+    }
+
+    #[test]
+    fn a_link_to_nowhere_is_caught() {
+        let fx = Fixture::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let gone = elsewhere.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        folder_link(&fx.dir.path().join("dangling"), &gone);
+        // Now the target disappears; the link stays behind, pointing nowhere.
+        std::fs::remove_dir(&gone).unwrap();
+
+        for given in ["dangling", "dangling/new.txt"] {
+            let error = fx.root().resolve(given).unwrap_err();
+            assert!(matches!(error, ToolError::Forbidden(_)), "{given}: {error}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_name_tricks_are_caught() {
+        let fx = Fixture::new();
+        // Windows drops trailing dots and spaces, so these all open .git.
+        for given in [".git.", ".git ", ".git. ./HEAD"] {
+            let error = fx.root().resolve(given).unwrap_err();
+            assert!(error.to_string().contains(".git"), "{given}: {error}");
+        }
+        // Letter case doesn't matter in a Windows path.
+        let inside = fx.dir.path().join("src").join("main.rs");
+        let shouting = inside.display().to_string().to_uppercase();
+        let path = fx.root().resolve(&shouting).unwrap();
+        assert_eq!(path.shown.to_lowercase(), "src/main.rs");
     }
 
     #[test]

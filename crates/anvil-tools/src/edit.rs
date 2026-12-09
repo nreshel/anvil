@@ -95,6 +95,7 @@ pub(crate) fn edit(
     }
     notes.push_str(&found.note());
     Ok(ToolOutput {
+        exit_code: None,
         summary: format!("Edited {} +{added} -{removed}", path.shown),
         text: format!(
             "Edited {} (+{added} -{removed}).{notes}\n{}",
@@ -120,6 +121,7 @@ fn create(path: &ProjectPath, content: &str) -> Result<ToolOutput, ToolError> {
     fs::write(&path.full, content).map_err(|error| ToolError::io("write", &path.shown, &error))?;
     let lines = content.lines().count();
     Ok(ToolOutput {
+        exit_code: None,
         summary: format!("Created {} +{lines}", path.shown),
         text: format!(
             "Created {} ({}).",
@@ -308,8 +310,9 @@ impl Miss {
 
 /// The three matching steps.
 fn find(text: &str, search: &str, min_similarity: f64) -> Result<Found, Miss> {
-    // Step 1: exact. `match_indices` finds every place the text appears.
-    let starts: Vec<usize> = text.match_indices(search).map(|(at, _)| at).collect();
+    // Step 1: exact. Every place the text starts, overlapping ones included:
+    // "}\n}" appears twice in "}\n}\n}", and picking either would be a guess.
+    let starts = overlapping_starts(text, search);
     // Matching on a slice's shape: exactly one, none, or more.
     match starts.as_slice() {
         [start] => {
@@ -448,14 +451,42 @@ fn fuzzy_candidates(loose_file: &[String], wanted: &[String]) -> Vec<(f64, usize
     scored
 }
 
+/// Where `search` starts in `text`, counting overlapping places. After a hit
+/// at `at`, the next look starts one character later (not after the whole
+/// hit, which is what `match_indices` does).
+fn overlapping_starts(text: &str, search: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    if search.is_empty() {
+        return starts; // "" is "found" everywhere; callers never ask for it
+    }
+    let mut from = 0;
+    while let Some(found) = text[from..].find(search) {
+        let at = from + found;
+        starts.push(at);
+        // Step over one whole character: `at + 1` could land inside a
+        // multi-byte one, and slicing there would panic.
+        let step = text[at..].chars().next().map_or(1, char::len_utf8);
+        from = at + step;
+    }
+    starts
+}
+
 /// When no block came close: the place where the search text's first line fits
 /// best, as a hint for the model.
 fn closest_by_first_line(loose_file: &[String], wanted: &[String]) -> Option<Closest> {
     let first_wanted = wanted.first()?;
+    let wanted_chars = first_wanted.chars().count();
     let (score, first) = loose_file
         .iter()
         .enumerate()
         .filter(|(_, line)| !line.is_empty())
+        // A cheap upper bound first: two texts of a and b characters share at
+        // most min(a, b), so their ratio is at most 2·min/(a+b). Lines that
+        // can't reach 0.5 skip the expensive comparison.
+        .filter(|(_, line)| {
+            let (a, b) = (line.chars().count(), wanted_chars);
+            4 * a.min(b) >= a + b
+        })
         .map(|(index, line)| (similarity(line, first_wanted), index))
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     // `bool::then`: Some(...) if true, None if false.
@@ -718,6 +749,31 @@ mod tests {
             "{error}"
         );
         assert_eq!(fx.read("src/config.rs"), CONFIG_RS); // untouched
+    }
+
+    #[test]
+    fn overlapping_matches_count_as_two() {
+        let fx = Fixture::new();
+        std::fs::write(
+            fx.dir.path().join("braces.rs"),
+            "}
+}
+}
+",
+        )
+        .unwrap();
+        let error = edit(
+            &fx,
+            "braces.rs",
+            "}
+}",
+            "};
+}",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("matches 2 places"), "{error}");
+        assert_eq!(super::overlapping_starts("aaa", "aa"), [0, 1]);
+        assert_eq!(super::overlapping_starts("ééé", "éé"), [0, 2]);
     }
 
     #[test]

@@ -5,10 +5,12 @@
 //! Milestone 2: `anvil act` turns a request into a typed tool call, and
 //! `anvil probe` measures how reliably that works on hard prompts.
 //! Milestone 3: `anvil act --run` runs the tool call in a project folder.
+//! Milestone 4: `anvil run` works on a task step by step until it's done.
 
 mod act;
 mod chat;
 mod probe;
+mod run;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
+use anvil_agent::AgentError;
 use anvil_config::{Config, ConfigError, REASONING_EFFORTS};
 use anvil_llm::{LlmError, StructuredError};
 use anvil_tools::ToolError;
@@ -46,6 +49,8 @@ struct Cli {
 enum Command {
     /// Chat with the model. Without a prompt, starts an interactive chat.
     Chat(ChatArgs),
+    /// Work on a task step by step: plan, act, check, until done
+    Run(run::RunArgs),
     /// Ask the model for the single next tool call; --run runs it
     Act(act::ActArgs),
     /// Measure structured output on hard prompts
@@ -112,6 +117,10 @@ async fn run(cli: Cli) -> Result<()> {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
             chat::run(name, profile, args).await
         }
+        Command::Run(args) => {
+            let (_, profile) = config.profile(cli.profile.as_deref())?;
+            run::run(&config, profile, args).await
+        }
         Command::Act(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
             act::run(profile, &config.tools, args).await
@@ -166,6 +175,9 @@ pub fn report(err: &anyhow::Error) {
 fn hint(err: &anyhow::Error) -> Option<&'static str> {
     for cause in err.chain() {
         if let Some(llm) = cause.downcast_ref::<LlmError>() {
+            return llm_hint(llm);
+        }
+        if let Some(AgentError::Llm(llm)) = cause.downcast_ref::<AgentError>() {
             return llm_hint(llm);
         }
         if let Some(structured) = cause.downcast_ref::<StructuredError>() {

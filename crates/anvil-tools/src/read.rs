@@ -26,6 +26,7 @@ pub(crate) fn read_file(
     let total = lines.len();
     if total == 0 {
         return Ok(ToolOutput {
+            exit_code: None,
             summary: format!("Read {} (empty)", path.shown),
             text: format!("{} is empty.", path.shown),
         });
@@ -63,6 +64,7 @@ pub(crate) fn read_file(
         ));
     }
     Ok(ToolOutput {
+        exit_code: None,
         summary: format!("Read {}, lines {first}-{last} of {total}", path.shown),
         text: out.join("\n"),
     })

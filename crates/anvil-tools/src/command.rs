@@ -83,12 +83,17 @@ pub(crate) async fn run_command(
     let stdout = collect(stdout).await;
     let stderr = collect(stderr).await;
 
+    let exit_code = match ended {
+        Ended::Exited(code) => code,
+        _ => None,
+    };
     let (status, short) = match ended {
         Ended::Cancelled => return Err(ToolError::Cancelled),
         Ended::TimedOut => (
             format!(
-                "stopped after {} s: still running at the time limit ([tools] command_timeout_secs)",
-                settings.command_timeout.as_secs()
+                // `{:.1}` keeps sub-second limits honest ("0.5 s", not "0 s").
+                "stopped after {:.1} s: still running at the time limit ([tools] command_timeout_secs)",
+                settings.command_timeout.as_secs_f64()
             ),
             "timed out".to_string(),
         ),
@@ -108,6 +113,7 @@ pub(crate) async fn run_command(
     Ok(ToolOutput {
         summary: format!("Ran `{}`: {short} in {seconds:.1} s", cut_line(command, 80)),
         text,
+        exit_code,
     })
 }
 
@@ -329,7 +335,7 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-        assert!(out.text.contains("stopped after 1 s"), "{}", out.text);
+        assert!(out.text.contains("stopped after 1.0 s"), "{}", out.text);
         assert!(out.summary.contains("timed out"), "{}", out.summary);
     }
 

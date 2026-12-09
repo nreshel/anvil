@@ -50,7 +50,12 @@ pub(crate) fn list_dir(
         // Full project paths ("src/util/", not "util/"): the model can pass them
         // straight to the next tool, without joining folder and name itself.
         let shown = join_shown(&path.shown, &entry.file_name().to_string_lossy());
-        if entry.file_type().is_some_and(|kind| kind.is_dir()) {
+        // A link's own type is "link"; `path().is_dir()` follows it, so a
+        // linked folder is listed as a folder.
+        let is_dir = entry
+            .file_type()
+            .is_some_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
+        if is_dir {
             folders.push(format!("{shown}/"));
         } else {
             let size = entry.metadata().map_or(0, |meta| meta.len());
@@ -93,6 +98,7 @@ pub(crate) fn list_dir(
         out.push(format!("[{hidden} more hidden by .gitignore]"));
     }
     Ok(ToolOutput {
+        exit_code: None,
         summary,
         text: out.join("\n"),
     })

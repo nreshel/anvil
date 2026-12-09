@@ -164,9 +164,13 @@ pub async fn run(profile: &Profile, tools: &ToolsConfig, args: ActArgs) -> Resul
     print_stats(&reply.response, args.max_tokens, style);
 
     // `let ... else`: continue only with a toolbox (--run) and a call that passed check.
-    let (Some(toolbox), Ok(())) = (toolbox, checked) else {
+    let Some(toolbox) = toolbox else {
         return Ok(());
     };
+    if checked.is_err() {
+        eprintln!("not run: the call didn't pass the check");
+        return Ok(());
+    }
     if !approved(&call, toolbox.project())? {
         eprintln!("not run");
         return Ok(());

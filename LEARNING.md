@@ -698,15 +698,14 @@ As I remember their code (not checked line by line):
 
 ### Still open
 
-- **The model isn't told which shell runs its commands.** It guessed bash right; Milestone 4's
-  system prompt should say so.
+- ~~The model isn't told which shell runs its commands.~~ Done in Milestone 4.
 - **WSL builds are Linux builds** of files on C: (slower), and they skip `#[cfg(windows)]`
   code, so run_command's Windows-only parts are checked only by Windows cargo.
 - A file with **mixed** line endings comes back all `\r\n` after an edit.
 - read_file reads a whole file before cutting it: fine for source files, not for a 2 GB log.
 - Fuzzy matching only looks near anchor lines. A copy with every line slightly wrong gets the
   "closest lines" hint instead (safe, but one more round trip).
-- Ollama's "no answer" (Milestone 2) is still waiting for the agent loop.
+- ~~Ollama's "no answer" (Milestone 2) is still waiting for the agent loop.~~ Done in Milestone 4.
 - Resolved from Milestone 2: the git repository and the private GitHub repo exist.
 
 ### Try it yourself
@@ -751,3 +750,169 @@ both at least 90% similar is an error".
 - Hints: a candidate block needs an *anchor*, a search line of 4+ characters that matches
   a file line exactly. The two blocks must not overlap. Assert that the error contains
   `(similar text)` and that the file didn't change.
+
+## Milestone 4: the agent loop (2026-12-08)
+
+### What we built and why
+
+Until now `anvil act` asked for one tool call and stopped. `anvil run` keeps going: the
+model writes a plan, then takes one action per step, sees the result, and picks the next
+one, until it says `done` (and the check passes), asks you something, or runs out of steps.
+
+- **New crate `anvil-agent`** ([lib.rs](crates/anvil-agent/src/lib.rs)). It knows the model
+  (anvil-llm) and the tools (anvil-tools), but not the terminal: everything it has to say goes
+  out as an `AgentEvent`. The CLI prints the events; the GUI (Milestone 9) will draw them.
+- **Plan, then actions** (your choice). Two schemas: `Plan { steps }` once, then `Action`
+  per step: one of the five tools, `done { summary }` or `ask_user { question }`
+  ([action.rs](crates/anvil-agent/src/action.rs)). All seven look like tool calls on the
+  wire, so both strategies (schema and native tools) work unchanged.
+- **Verify** (your choice). `[agent] verify_command` (`cargo check --quiet`) runs after
+  every successful edit, and its result goes under the edit's result. `done` is refused
+  while the last check failed: "done" is the model's opinion, the check is the fact.
+- **Three approval modes** (your idea): `ask`, `auto` for low-risk work (edits and the
+  verify command just run), `full` with a ⚠ warning.
+- **Limits.** `max_steps` then ask you whether to go on; the same call `max_repeats` times
+  in a row is stuck (the second one isn't even run: nothing changed, so it can't help);
+  `max_retries` extra tries for an unusable reply.
+- **The history fits the budget** ([history.rs](crates/anvil-agent/src/history.rs)). When
+  the prompt would go over `[context] budget_tokens`, the oldest tool results become one-line
+  notes, oldest first, and stay that way so the KV cache isn't thrown away every turn.
+- **The open items from Milestones 2 and 3**, done: the system prompt names the shell
+  ("bash on Linux (WSL)", from `[tools] shell`); tool errors go back to the model as text; an
+  empty or broken reply is asked for again with a one-off nudge; a made-up tool call
+  ("repo_browser.read_file", Ollama) is used if its arguments fit.
+- **Review fixes for Milestone 3**, found by the code review before we started: a link to a
+  missing target let edit write outside the project; `.git.` and `.git ` opened `.git` on
+  Windows; overlapping exact matches ("}\n}" in "}\n}\n}") were counted as one; plus five
+  small ones. Each has a test now.
+
+### Concepts: Rust
+
+- **Channels.** `tokio::sync::mpsc` is a queue between tasks: many senders, one receiver.
+  When every sender is dropped, `recv()` returns `None`, so the CLI's
+  `while let Some(event) = incoming.recv().await` ends by itself when the agent finishes.
+  We use the *unbounded* kind because the model's tokens arrive in a plain (not async)
+  callback, and a plain function can't wait for room in a full queue.
+- **oneshot: an answer channel.** An event that needs a reply carries a
+  `oneshot::Sender<bool>`. The agent waits on the receiver; the CLI asks you and calls
+  `answer.send(yes)`. If the CLI drops the sender without answering, the agent's `await`
+  gets an `Err`, which [agent.rs](crates/anvil-agent/src/agent.rs) reads as "no"
+  (`unwrap_or(false)`). Nothing hangs.
+- **Moving work into a task.** `Agent::run(self, ...)` takes `self` by value, so
+  `tokio::spawn(agent.run(...))` *moves* the agent into the task. `spawn` demands
+  `Send + 'static`: the task may run on any thread and outlive the caller. The doc example
+  in lib.rs is compiled by `cargo test`, which proves `Agent<OpenAiClient>` qualifies. That's
+  where Milestone 1's `-> impl Future + Send` in the `Backend` trait pays off.
+- **`JoinHandle` and `??`.** `worker.await` gives `Result<Result<Outcome, AgentError>,
+  JoinError>`: the outer one says whether the task itself ran (it could panic), the inner one
+  is the agent's own answer. Two `?` unwrap both.
+- **Implementing traits by hand.** `Action` writes its own `Deserialize` (look at the `tool`
+  field, then let `Finish` or `ToolCall` read the rest, so the model gets "missing field
+  `path`" instead of "did not match any variant") and its own `JsonSchema` (merge two
+  `oneOf` lists into one).
+- **`spawn_blocking`.** Reading stdin blocks a thread until you press Enter. `run.rs` does
+  it on tokio's thread for blocking work, so the runtime's own threads stay free.
+- **A fake `Backend` for tests** ([tests.rs](crates/anvil-agent/src/tests.rs)). The trait
+  from Milestone 1 makes this possible: a `Script` hands out prepared replies and records
+  every request. Ten loop tests run in 0.07 s with no server, and each reads like a
+  conversation.
+- **`Option::take`** in history.rs: moves the short text out and leaves `None`, so an entry
+  can be shortened only once.
+- **`match` on a tuple** (`needs_approval`): `(mode, call)` together, first matching arm wins.
+
+### Concepts: agent loops
+
+- **Plan first** gives the model a script to follow and gives you something to stop early.
+  Small models drift without one.
+- **One action per reply** keeps each reply small and each result fresh. The model never
+  acts on a guess about a result it hasn't seen.
+- **Check against reality.** Models often say "done" when the work isn't. The verify command
+  turns that into a fact, and the failing output is exactly what the model needs next.
+- **Stopping rules matter more than smartness.** Every way out of the loop is an `Outcome`:
+  finished, unanswered, step limit, stuck, cancelled. Repeats and empty replies are the usual
+  ways small models get stuck.
+- **History costs tokens and cache.** Old results are the cheapest thing to drop (the model
+  can ask again). Dropping them oldest-first, once, keeps the prompt's start unchanged, so
+  llama-server reuses its KV cache (rule 8).
+
+### Measured and tried (2026-12-08, gpt-oss-20b, reasoning low)
+
+Demo: a copy of toml-peek with one new failing test (a header followed by `# comment`), task
+"one test fails; make cargo test pass by fixing the code, not the test", `--approval auto
+--verify "cargo test --quiet"`.
+
+| Run | Steps | What happened |
+|-----|-------|---------------|
+| 1 | 18 | My test setup was broken (the new test's string ran over three lines). The model edited the test, against the task, went round in circles, then fixed it and the code. The check passed. Shows that the check catches what the model's "done" doesn't. |
+| 2 | 4 | Clean test file: `cargo test` → read_file → edit → check ✓ → done. |
+| 3 | 4 | Same, after the prompt change below. A cleaner edit (`split_once('#')`). |
+
+Run 2's edit added a comment-stripping `.map` but left the old `.map`/`.filter` below it:
+correct, but redundant. That's why an edit always prints its diff.
+
+A question ("what does section_headers do?") first went wrong: the model looked up the code,
+then used `ask_user` to offer an explanation instead of giving it, and numbered its plan steps
+itself ("1. 1. Locate..."). Two lines fixed both: the system prompt now says a question is
+answered in `done`'s summary and `ask_user` is only for decisions or being stuck, and the
+plan's schema description says "without a number". After that: 3 of 3 runs answered in 3
+steps (search or list, read, done).
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 42 | **Plan, then one `Action` per step** (your choice). `done` and `ask_user` are written like tool calls. | One flat tagged schema works with both strategies. |
+| 43 | **The verify command checks every edit and guards `done`** (your choice). | Check against reality, not the model's opinion. |
+| 44 | **Approval modes `ask` / `auto` / `full` ⚠** (your idea). Reads never ask; the verify command runs without asking in `auto`. | Low-risk work shouldn't need a click per edit; full control is there, clearly marked. |
+| 45 | **Events over an mpsc channel, answers over oneshot** (your choice). | The GUI needs exactly this; the agent knows nothing about terminals. |
+| 46 | **A repeat isn't run again**; `max_repeats` in a row is stuck. | Nothing changed in between, so the same call can't give a new result. |
+| 47 | **Retries add a one-off nudge, not kept in the history.** | The history stays clean and the cache stays valid. |
+| 48 | **`ToolOutput.exit_code`** (run_command only). | The check's pass or fail is a typed value, not text parsed from a summary. |
+| 49 | **anvil-agent has its own `Settings` and `Approval`**; the CLI maps anvil.toml onto them. | Same rule as decision 37: libraries don't read the config file. |
+
+### Still open
+
+- The tokens estimate is characters / 4. The server's real prompt count could replace it.
+- One verify command for every project. Per-project config (an `anvil.toml` next to the
+  project) comes with Milestone 5 or 6.
+- Ctrl+C while a `[y/N]` question waits: the question still waits for Enter, then the run
+  stops.
+- The model can plan badly (run 2's plan had one step) and nothing checks the plan's quality.
+- Ollama's made-up tool call is handled in code and tests, but not tried live this time.
+
+### Try it yourself
+
+```powershell
+.\scripts\start-llama-server.ps1
+cargo run -p anvil-cli -- run --project exercises\toml-peek "add a test for a file with only comments, and make sure it passes"
+cargo run -p anvil-cli -- run --project exercises\toml-peek --approval auto --show-results "what does section_headers do?"
+```
+
+The first one asks before each edit and command (`ask` is the default). The second shows
+every result in full and should end with `done` and no edits.
+
+### Exercises (Milestone 4)
+
+#### 1. A step counter in the prompt
+
+Small models lose track of time. Tell the model how many steps it has left: "Result of step
+3 (read_file), 22 steps left:".
+
+- `prompt::result` in [prompt.rs](crates/anvil-agent/src/prompt.rs) builds that header. Give
+  it the number left; `work()` in agent.rs knows `step` and `limit`.
+- Should the short form (used when the history is shortened) have it too? Why or why not?
+  (Hint: what does an old message's step count mean later?)
+- Update the test that checks what the model was told, and add one assertion for the new
+  text.
+
+#### 2. Catch a loop of two
+
+`max_repeats` catches A, A, A. A small model can also go A, B, A, B: read a file, try the same
+failing edit, read the file again...
+
+- Predict first: in agent.rs, what does the current code do with A, B, A, B, A, B?
+- Write a test in [tests.rs](crates/anvil-agent/src/tests.rs) with a script that alternates
+  `READ_A` and a failing edit, and see what happens.
+- Then decide: is it worth catching? If yes, keep the last few calls (a `VecDeque` of size 4 is
+  enough) and stop when the last four are A, B, A, B. If no, write down why in the test's
+  comment.

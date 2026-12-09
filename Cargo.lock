@@ -62,9 +62,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "anvil-agent"
+version = "0.1.0"
+dependencies = [
+ "anvil-llm",
+ "anvil-tools",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "anvil-cli"
 version = "0.1.0"
 dependencies = [
+ "anvil-agent",
  "anvil-config",
  "anvil-llm",
  "anvil-tools",

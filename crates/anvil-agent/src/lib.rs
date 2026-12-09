@@ -1,0 +1,29 @@
+//! The agent loop (Milestone 4): plan first, then act and verify one step at a
+//! time, with a step cap, as a stream of typed events.
+//!
+//! ```no_run
+//! # async fn demo(agent: anvil_agent::Agent<anvil_llm::OpenAiClient>) {
+//! let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+//! let cancel = anvil_llm::CancellationToken::new();
+//! // The agent works in its own task; we listen.
+//! let run = tokio::spawn(agent.run("fix the failing test".into(), events, cancel));
+//! while let Some(event) = incoming.recv().await {
+//!     println!("{event:?}");
+//! }
+//! let outcome = run.await;
+//! # }
+//! ```
+
+mod action;
+mod agent;
+mod event;
+mod history;
+mod prompt;
+
+#[cfg(test)]
+mod tests;
+
+pub use action::{Action, Finish, Plan};
+pub use agent::{Agent, AgentError, Approval, Events, Settings};
+pub use event::{AgentEvent, Outcome};
+pub use prompt::shell_name;

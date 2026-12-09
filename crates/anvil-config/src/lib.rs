@@ -36,6 +36,7 @@ pub struct Config {
     pub server: ServerConfig,
     pub context: ContextConfig,
     pub tools: ToolsConfig,
+    pub agent: AgentConfig,
     /// All model profiles by name. A `BTreeMap` keeps them sorted, so listings are stable.
     pub profiles: BTreeMap<String, Profile>,
 }
@@ -79,6 +80,36 @@ pub struct ToolsConfig {
     pub command_timeout_secs: u64,
     /// Output kept per stream (stdout and stderr): its first and last half.
     pub command_max_output_bytes: usize,
+}
+
+/// `[agent]`: how the agent loop runs (Milestone 4).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    /// Most actions in one run before the agent stops and asks you.
+    pub max_steps: u32,
+    /// The same call this many times in a row means the model is stuck.
+    pub max_repeats: u32,
+    /// Extra tries when a reply comes back empty or unusable.
+    pub max_retries: u32,
+    /// Most tokens per model reply, reasoning included.
+    pub reply_max_tokens: u32,
+    pub approval: Approval,
+    /// Checks the work after each edit and before "done". Empty: no check.
+    #[serde(default)]
+    pub verify_command: String,
+}
+
+/// What the agent may do without asking. In the file: "ask", "auto" or "full".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Approval {
+    /// Ask before every edit and command.
+    Ask,
+    /// Edits run on their own; other commands still ask.
+    Auto,
+    /// Nothing asks. The model can run any command in your project.
+    Full,
 }
 
 /// Which kind of server a profile talks to. In the file: `"llama-server"` or `"ollama"`.
@@ -240,6 +271,23 @@ impl ToolsConfig {
     }
 }
 
+impl AgentConfig {
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.max_steps == 0 {
+            problems.push("[agent] max_steps must be more than 0".to_string());
+        }
+        // 1 would stop at the first call: nothing is a repeat yet.
+        if self.max_repeats < 2 {
+            problems.push("[agent] max_repeats must be 2 or more".to_string());
+        }
+        if self.reply_max_tokens == 0 {
+            problems.push("[agent] reply_max_tokens must be more than 0".to_string());
+        }
+        problems
+    }
+}
+
 fn bullets(lines: &[String]) -> String {
     lines
         .iter()
@@ -319,6 +367,7 @@ impl Config {
             problems.push("[context] budget_tokens must be more than 0".to_string());
         }
         problems.extend(self.tools.problems());
+        problems.extend(self.agent.problems());
 
         for (name, p) in &self.profiles {
             let at = format!("[profiles.{name}]");
@@ -422,6 +471,14 @@ shell = ["bash", "-lc"]
 command_timeout_secs = 300
 command_max_output_bytes = 16000
 
+[agent]
+max_steps = 25
+max_repeats = 3
+max_retries = 2
+reply_max_tokens = 4096
+approval = "ask"
+verify_command = "cargo check"
+
 [profiles.local]
 backend = "llama-server"
 base_url = "http://127.0.0.1:8080/v1"
@@ -524,6 +581,28 @@ model = "m:20b"
                 .iter()
                 .any(|p| p.contains("gpu_layers only applies"))
         );
+    }
+
+    #[test]
+    fn agent_settings_are_checked() {
+        let config = parse(VALID).unwrap();
+        assert_eq!(config.agent.approval, Approval::Ask);
+        assert_eq!(config.agent.verify_command, "cargo check");
+
+        let text = VALID
+            .replace("max_steps = 25", "max_steps = 0")
+            .replace("max_repeats = 3", "max_repeats = 1");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&text) else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 2, "{problems:#?}");
+
+        // A misspelled mode is caught by the type, with the allowed values.
+        let text = VALID.replace("approval = \"ask\"", "approval = \"yolo\"");
+        let Err(ConfigError::Parse { source, .. }) = parse(&text) else {
+            panic!("expected a Parse error");
+        };
+        assert!(source.to_string().contains("ask"), "{source}");
     }
 
     #[test]

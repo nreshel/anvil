@@ -10,6 +10,7 @@ name = "anvil"
 path = "src/main.rs"
 
 [dependencies]
+anvil-agent.workspace = true
 anvil-config.workspace = true
 anvil-llm.workspace = true
 anvil-tools.workspace = true

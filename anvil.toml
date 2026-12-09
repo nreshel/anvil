@@ -55,6 +55,28 @@ command_timeout_secs = 300
 # since errors are usually at the end. About 4K tokens.
 command_max_output_bytes = 16000
 
+[agent]
+# The agent loop (Milestone 4): plan, then one action per step, until done.
+# Most actions in one run. At the limit the agent stops and asks whether to go on.
+max_steps = 25
+# The same call this many times in a row means the model is stuck: stop and ask.
+max_repeats = 3
+# Extra tries when a reply comes back empty or unusable (Ollama sometimes answers
+# with a made-up tool instead of JSON).
+max_retries = 2
+# Most tokens per model reply, reasoning included.
+reply_max_tokens = 4096
+# What runs without asking you:
+#   "ask"  - every edit and every command asks first (reads never ask)
+#   "auto" - edits run on their own; commands other than verify_command still ask
+#   "full" - nothing asks. ⚠ The model can run any command in your project.
+# Override for one run with `anvil run --approval <mode>`.
+approval = "ask"
+# Run after each edit and before the agent may say it's done; a failure goes back
+# to the model. Runs in [tools] shell, in the project folder, and never asks (you
+# wrote it). Empty: no check. Override with `anvil run --verify "<command>"`.
+verify_command = "cargo check --quiet"
+
 # ---------------------------------------------------------------------------
 # Model profiles: one per model + backend combination. Every setting is yours
 # to edit; `anvil chat` also takes --temperature, --top-p and --reasoning-effort

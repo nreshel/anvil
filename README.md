@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 3 (the five tools) done. See [LEARNING.md](LEARNING.md) for
+**Status:** Milestone 4 (the agent loop) done. See [LEARNING.md](LEARNING.md) for
 what we learned and decided.
 
 ## Requirements (Windows)
@@ -87,6 +87,30 @@ the `[tools]` section of [anvil.toml](anvil.toml). Commands run in WSL's Ubuntu 
 which needs its own Rust for `cargo` commands (`rustup` inside Ubuntu); a Git Bash line is
 there to switch to.
 
+## Run the agent
+
+```powershell
+cargo run -p anvil-cli -- run --project C:\path\to\a\project "make cargo test pass"
+```
+
+The agent writes a short plan, then takes one action per step: a tool call, `done`, or
+`ask_user` (a question for you). Each tool result goes back to the model, errors included.
+After every edit the `verify_command` runs (default `cargo check --quiet`), and `done` is
+only accepted once it passes. Every step is printed; an edit always shows its diff.
+
+What may run without asking (`--approval`, default `[agent] approval`):
+
+| Mode | Asks before |
+|------|-------------|
+| `ask` | every edit and every command |
+| `auto` | commands other than the verify command (edits just run) |
+| `full` ⚠ | nothing: the model can run any command in the project |
+
+It stops and asks you after `max_steps` steps, and gives up when the model repeats the
+same call or can't produce a usable reply. Ctrl+C stops it. Other flags: `--verify
+"<command>"` (`""` for none), `--max-steps`, `--show-reasoning`, `--show-results`. The
+limits are in the `[agent]` section of [anvil.toml](anvil.toml).
+
 ## Check the server
 
 ```powershell
@@ -112,11 +136,12 @@ anvil.toml             all configuration: server, budgets, one profile per model
 crates/anvil-config    reads and checks anvil.toml
 crates/anvil-llm       streaming chat client for OpenAI-compatible servers, structured replies
 crates/anvil-tools     the agent's five tools: the calls and their schema, and what each one does
-crates/anvil-cli       the `anvil` command: chat, act, probe, profiles
+crates/anvil-agent     the agent loop: plan, act, verify, as a stream of events
+crates/anvil-cli       the `anvil` command: run, chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone
 ```
 
-Still to come: `anvil-context`, `anvil-agent`, `anvil-sandbox`, `anvil-gui`.
+Still to come: `anvil-context`, `anvil-sandbox`, `anvil-gui`.

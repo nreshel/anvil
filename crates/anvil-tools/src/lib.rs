@@ -63,6 +63,9 @@ pub struct ToolOutput {
     pub summary: String,
     /// The whole result, for the model.
     pub text: String,
+    /// run_command only: the command's exit code. `None` for the other tools,
+    /// and for a command that was stopped (time limit, signal).
+    pub exit_code: Option<i32>,
 }
 
 /// Runs tool calls inside one project folder.

@@ -97,6 +97,7 @@ pub(crate) fn search(
     };
     if matches.is_empty() {
         return Ok(ToolOutput {
+            exit_code: None,
             summary: format!("Searched `{pattern}`{place}: no matches"),
             text: format!("No matches for `{pattern}`{place}{note}."),
         });
@@ -115,6 +116,7 @@ pub(crate) fn search(
         );
     }
     Ok(ToolOutput {
+        exit_code: None,
         summary: format!("Searched `{pattern}`{place}: {found}"),
         text: out.join("\n"),
     })

@@ -1,0 +1,25 @@
+[package]
+name = "anvil-agent"
+description = "The agent loop: plan, then act and verify one step at a time, as a stream of events"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anvil-llm.workspace = true
+anvil-tools.workspace = true
+# Plan and Action derive their schema and parser, like ToolCall does.
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# sync: the event channel (mpsc) and the answer channels (oneshot).
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+# rt + macros: #[tokio::test] and tokio::spawn in the tests.
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[lints]
+workspace = true
