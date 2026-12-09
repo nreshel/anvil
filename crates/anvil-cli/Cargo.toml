@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 anvil-agent.workspace = true
 anvil-config.workspace = true
+anvil-context.workspace = true
 anvil-llm.workspace = true
 anvil-tools.workspace = true
 # The probe's `Plan` type derives its schema and parser, like `ToolCall` does.

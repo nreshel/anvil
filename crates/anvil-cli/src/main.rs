@@ -6,9 +6,11 @@
 //! `anvil probe` measures how reliably that works on hard prompts.
 //! Milestone 3: `anvil act --run` runs the tool call in a project folder.
 //! Milestone 4: `anvil run` works on a task step by step until it's done.
+//! Milestone 5: `anvil map` shows the repo map a run starts with.
 
 mod act;
 mod chat;
+mod map;
 mod probe;
 mod run;
 
@@ -51,6 +53,8 @@ enum Command {
     Chat(ChatArgs),
     /// Work on a task step by step: plan, act, check, until done
     Run(run::RunArgs),
+    /// Show the repo map a run would start with for a task
+    Map(map::MapArgs),
     /// Ask the model for the single next tool call; --run runs it
     Act(act::ActArgs),
     /// Measure structured output on hard prompts
@@ -120,6 +124,10 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Run(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
             run::run(&config, profile, args).await
+        }
+        Command::Map(args) => {
+            let (_, profile) = config.profile(cli.profile.as_deref())?;
+            map::run(&config, profile, args).await
         }
         Command::Act(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;

@@ -14,7 +14,7 @@ use anvil_llm::{
 use anvil_tools::{ToolCall, Toolbox};
 use tokio::sync::mpsc;
 
-use crate::{Agent, AgentEvent, Approval, Outcome, Settings};
+use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Settings};
 
 /// A fake model: hands out prepared replies in order, and keeps every request
 /// so a test can check what the model was shown.
@@ -60,6 +60,11 @@ fn settings() -> Settings {
         max_retries: 1,
         reply_max_tokens: 1000,
         budget_tokens: 10_000,
+        repo_map_tokens: 1000,
+        map: MapSettings {
+            max_file_bytes: 100_000,
+            max_signature_chars: 200,
+        },
         approval: Approval::Full,
         verify_command: None,
         strategy: Strategy::Schema,
@@ -99,6 +104,8 @@ struct Run {
     outcome: Outcome,
     log: Vec<String>,
     requests: Vec<ChatRequest>,
+    /// The prompt's fixed start, from the Context event.
+    fixed_tokens: usize,
 }
 
 impl Run {
@@ -113,8 +120,24 @@ async fn play(
     replies: Vec<ChatResponse>,
     answers: Answers,
 ) -> (Run, tempfile::TempDir) {
+    play_task("test task", &[], settings, replies, answers).await
+}
+
+/// `play`, with a task of your own and more files in the project.
+async fn play_task(
+    task: &str,
+    files: &[(&str, &str)],
+    settings: Settings,
+    replies: Vec<ChatResponse>,
+    answers: Answers,
+) -> (Run, tempfile::TempDir) {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("a.txt"), "hello from a\n").unwrap();
+    for (path, text) in files {
+        let full = project.path().join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let script = Script {
@@ -123,13 +146,23 @@ async fn play(
     };
     let agent = Agent::new(script, toolbox(project.path()), settings);
     let (events, mut incoming) = mpsc::unbounded_channel();
-    let task = tokio::spawn(agent.run("test task".into(), events, CancellationToken::new()));
+    let task = tokio::spawn(agent.run(task.into(), events, CancellationToken::new()));
 
     // The listener: write each event down, answer the ones that ask.
     let mut log = Vec::new();
+    let mut fixed_tokens = 0;
     while let Some(event) = incoming.recv().await {
+        if let AgentEvent::Context {
+            fixed_tokens: n, ..
+        } = &event
+        {
+            fixed_tokens = *n;
+        }
         let line = match event {
             AgentEvent::Reasoning(_) | AgentEvent::Token(_) => continue,
+            AgentEvent::Context { pinned, .. } if pinned.is_empty() => continue,
+            AgentEvent::Context { pinned, .. } => format!("pinned {}", pinned.join(" ")),
+            AgentEvent::Compacted { folded, .. } => format!("compacted, {folded} folded"),
             AgentEvent::Plan(steps) => format!("plan {}", steps.len()),
             AgentEvent::Step { number, action } => {
                 let json = serde_json::to_value(&action).unwrap();
@@ -165,9 +198,88 @@ async fn play(
             outcome,
             log,
             requests,
+            fixed_tokens,
         },
         project,
     )
+}
+
+#[tokio::test]
+async fn the_map_and_pinned_files_start_the_prompt() {
+    let files = [
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", "pub fn parse_config() {}\n"),
+    ];
+    let (run, _project) = play_task(
+        "fix parse_config in @src/lib.rs and @missing.rs",
+        &files,
+        settings(),
+        vec![says(PLAN), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    // The missing file is a problem (before the Context event); the other is pinned.
+    assert_eq!(
+        run.log[..2],
+        ["problem", "pinned src/lib.rs"],
+        "{:?}",
+        run.log
+    );
+
+    // The map, the pinned files, then the task, in the first user message.
+    let first = &run.requests[0].messages[1].content;
+    assert!(first.starts_with("Repo map:"), "{first}");
+    assert!(first.contains("- Cargo.toml: Rust package demo"), "{first}");
+    assert!(
+        first.contains("src/lib.rs\n  1: pub fn parse_config()"),
+        "{first}"
+    );
+    assert!(first.contains("src/lib.rs (lines 1-1 of 1):"), "{first}");
+    assert!(first.contains("@missing.rs was not pinned"), "{first}");
+    assert!(first.contains("\n\nTask: fix parse_config"), "{first}");
+    // Not in the system prompt.
+    assert!(!run.requests[0].messages[0].content.contains("Repo map:"));
+
+    // The same first message in every request (design rule 8).
+    assert_eq!(&run.requests[1].messages[1].content, first);
+}
+
+#[tokio::test]
+async fn old_steps_are_folded_when_the_budget_runs_out() {
+    // Five different calls that fail (no such files), then done.
+    let mut replies = vec![says(PLAN)];
+    for name in ["b", "c", "d", "e", "f"] {
+        let json = format!(r#"{{"tool": "read_file", "path": "{name}.txt"}}"#);
+        replies.push(says(&json));
+    }
+    replies.push(says(DONE));
+
+    // First with plenty of room, to learn how big the fixed start is.
+    let (roomy, _project) = play(settings(), replies.clone(), Answers::default()).await;
+    assert!(!roomy.log.iter().any(|line| line.starts_with("compacted")));
+
+    // Then with room for the fixed start and about three steps.
+    let tight = Settings {
+        budget_tokens: roomy.fixed_tokens + 200,
+        ..settings()
+    };
+    let (run, _project) = play(tight, replies, Answers::default()).await;
+    assert!(
+        matches!(run.outcome, Outcome::Finished { .. }),
+        "{:?}",
+        run.outcome
+    );
+    let compacted = run.log.iter().find(|line| line.starts_with("compacted"));
+    assert!(compacted.is_some(), "{:?}", run.log);
+
+    let last = run.requests.last().unwrap();
+    let text: Vec<&str> = last.messages.iter().map(|m| m.content.as_str()).collect();
+    let all = text.join("\n");
+    assert!(all.contains("Earlier steps, in short"), "{all}");
+    assert!(all.contains("- Step 1: read_file b.txt: failed:"), "{all}");
+    // The last two steps are still whole.
+    assert!(all.contains(r#""path": "f.txt""#), "{all}");
+    assert!(all.contains(r#""path": "e.txt""#), "{all}");
 }
 
 #[tokio::test]

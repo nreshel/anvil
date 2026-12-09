@@ -15,6 +15,31 @@ use crate::action::Action;
 
 #[derive(Debug)]
 pub enum AgentEvent {
+    /// Before the plan: what the prompt starts with (Milestone 5).
+    Context {
+        /// Tokens the repo map takes; 0 if it's off or nothing fit.
+        map_tokens: usize,
+        /// Definitions the map shows, of all it found.
+        map_shown: usize,
+        map_total: usize,
+        /// Files the task pinned with `@path`.
+        pinned: Vec<String>,
+        /// The fixed start of the prompt (system prompt, map, pinned files,
+        /// task), of the whole budget.
+        fixed_tokens: usize,
+        budget_tokens: usize,
+        /// False if the server couldn't count and these are estimates.
+        exact: bool,
+    },
+    /// The history was compacted to stay within the budget.
+    Compacted {
+        before: usize,
+        after: usize,
+        /// Old results replaced by one line each.
+        shortened: usize,
+        /// Old steps folded into the "Earlier steps" list.
+        folded: usize,
+    },
     /// A piece of the model's private reasoning, as it streams in.
     Reasoning(String),
     /// A piece of the reply as it streams in (JSON, under a schema).

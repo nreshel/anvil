@@ -217,4 +217,24 @@ pub trait Backend {
         cancel: &CancellationToken,
         on_event: &mut (dyn FnMut(StreamEvent) + Send),
     ) -> impl Future<Output = Result<ChatResponse, LlmError>> + Send;
+
+    /// How many tokens `text` is for this model, counted by the server
+    /// (Milestone 5). `Ok(None)` means this backend can't count; callers then
+    /// use [`estimate_tokens`].
+    ///
+    /// A trait method with a body is a *default*: implementations get it for
+    /// free and may replace it. Only llama-server replaces it; Ollama and the
+    /// test fakes keep "can't count".
+    fn count_tokens(
+        &self,
+        _text: &str,
+    ) -> impl Future<Output = Result<Option<usize>, LlmError>> + Send {
+        async { Ok(None) }
+    }
+}
+
+/// A rough token count, for when the server can't count: about 4 characters
+/// per token for English and code. Code full of symbols can be 30% more.
+pub fn estimate_tokens(text: &str) -> usize {
+    text.len().div_ceil(4)
 }

@@ -128,6 +128,18 @@ pub(crate) fn list_dir(
     })
 }
 
+/// Every file in the project that list_dir and search would show: .gitignore
+/// obeyed, .git skipped, links not followed. Sorted by name in each folder, so
+/// the order is the same every run. The repo map (Milestone 5) uses this.
+pub fn project_files(dir: &Path) -> Vec<PathBuf> {
+    walker(dir)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(ignore::DirEntry::into_path)
+        .collect()
+}
+
 /// How many entries a folder has on disk, not counting .git.
 fn on_disk(folder: &Path) -> usize {
     fs::read_dir(folder).map_or(0, |entries| {
@@ -229,6 +241,23 @@ mod tests {
         // Two levels: src/ was opened, so its debug.log counts as well.
         let text = list_deep(&fx, ".", 2);
         assert!(text.ends_with("[3 more hidden by .gitignore]"), "{text}");
+    }
+
+    #[test]
+    fn project_files_skips_what_list_dir_hides() {
+        let fx = Fixture::new();
+        let shown: Vec<String> = super::project_files(fx.dir.path())
+            .iter()
+            .map(|path| fx.root().shown_for(path))
+            .collect();
+        assert!(shown.contains(&"src/util/mod.rs".to_string()), "{shown:?}");
+        // .gitignore hides target/ and *.log; .git is never entered.
+        assert!(
+            !shown.iter().any(|path| path.starts_with("target")
+                || path.ends_with(".log")
+                || path.starts_with(".git/")),
+            "{shown:?}"
+        );
     }
 
     #[test]

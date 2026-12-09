@@ -13,7 +13,9 @@
 //! round again is a `continue` after adding a message the model should read.
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
+use anvil_context::{Fitted, History, MapSettings, RepoMap, Step, TokenCounts, mentions};
 use anvil_llm::{
     Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, LlmError, Message,
     Sampling, Strategy, StreamEvent, StructuredError, chat_json,
@@ -24,9 +26,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::action::{Action, Finish, Plan};
+use crate::action::{Action, Finish, Plan, describe_call};
 use crate::event::{AgentEvent, Outcome};
-use crate::history::History;
 use crate::prompt;
 
 /// What may run without asking you (`[agent] approval`).
@@ -48,6 +49,9 @@ pub struct Settings {
     pub max_retries: u32,
     pub reply_max_tokens: u32,
     pub budget_tokens: usize,
+    /// The repo map's share of the budget; 0 turns the map off.
+    pub repo_map_tokens: usize,
+    pub map: MapSettings,
     pub approval: Approval,
     pub verify_command: Option<String>,
     pub strategy: Strategy,
@@ -73,6 +77,14 @@ pub struct Agent<B> {
     backend: B,
     toolbox: Toolbox,
     settings: Settings,
+}
+
+/// Pinned files: the paths that made it in, and what the model reads (each
+/// file as read_file shows it, or why it was left out).
+#[derive(Default)]
+struct Pins {
+    paths: Vec<String>,
+    texts: Vec<String>,
 }
 
 /// What asking the model gave.
@@ -113,9 +125,33 @@ impl<B: Backend> Agent<B> {
         cancel: &CancellationToken,
     ) -> Result<Outcome, AgentError> {
         let verify = self.settings.verify_command.as_deref();
+        // One cache for every token count of the run.
+        let mut counts = TokenCounts::new();
+
+        // 0. The fixed start: the system prompt, then one message with the repo
+        //    map, the pinned files and the task. Built once and never changed
+        //    during the run, so the server's cache keeps it (design rule 8).
+        //    The map is not in the system prompt: there, it made the model
+        //    claim results instead of running anything (LEARNING.md, M5).
+        let map = self.repo_map(task, &mut counts).await;
         let system = prompt::system(&self.toolbox.settings().shell, verify);
-        let mut history = History::new(system, self.settings.budget_tokens);
-        history.push(Message::user(prompt::task(task)));
+        let used = counts.count(&self.backend, &system).await + map.tokens;
+        let pins = self.pins(task, used, &mut counts, events, cancel).await;
+        let mut history = History::new(system, self.settings.budget_tokens, counts);
+        history.push(Message::user(prompt::task(task, &map.text, &pins.texts)));
+        let fixed_tokens = history.tokens(&self.backend).await;
+        send(
+            events,
+            AgentEvent::Context {
+                map_tokens: map.tokens,
+                map_shown: map.shown,
+                map_total: map.total,
+                pinned: pins.paths,
+                fixed_tokens,
+                budget_tokens: self.settings.budget_tokens,
+                exact: !history.estimated(),
+            },
+        );
 
         // 1. The plan.
         let plan = match self.ask::<Plan>(&mut history, events, cancel).await? {
@@ -158,14 +194,23 @@ impl<B: Backend> Agent<B> {
             }
             step += 1;
 
-            let action = match self.ask::<Action>(&mut history, events, cancel).await? {
-                Reply::Got { value, json } => {
-                    history.push(Message::assistant(json));
-                    value
-                }
+            // The action goes into the history with what comes back, as one
+            // step (`finished` below), once we know what that is.
+            let (action, json) = match self.ask::<Action>(&mut history, events, cancel).await? {
+                Reply::Got { value, json } => (value, json),
                 Reply::Cancelled => return Ok(Outcome::Cancelled),
                 Reply::GaveUp(reason) => return Ok(Outcome::Stuck { reason }),
             };
+            // A closure: a small function written in place. It can use `step`
+            // and `json` from here without having them passed in.
+            let finished =
+                |result: String, short: Option<String>, what: &str, outcome: &str| Step {
+                    number: step,
+                    action: json.clone(),
+                    result,
+                    short,
+                    note: prompt::note(step, what, outcome),
+                };
             send(
                 events,
                 AgentEvent::Step {
@@ -183,7 +228,12 @@ impl<B: Backend> Agent<B> {
                             return Ok(Outcome::Cancelled);
                         };
                         if !passed {
-                            history.push(Message::user(prompt::not_done(command, &output)));
+                            history.push_step(finished(
+                                prompt::not_done(command, &output),
+                                None,
+                                "done",
+                                &format!("refused, `{command}` failed"),
+                            ));
                             continue;
                         }
                     }
@@ -201,10 +251,16 @@ impl<B: Backend> Agent<B> {
                     );
                     // A dropped sender (the listener went away) reads as no answer.
                     let reply = reply.await.unwrap_or_default();
-                    if reply.trim().is_empty() {
+                    let reply = reply.trim();
+                    if reply.is_empty() {
                         return Ok(Outcome::Unanswered { question });
                     }
-                    history.push(Message::user(prompt::answer(reply.trim())));
+                    history.push_step(finished(
+                        prompt::answer(reply),
+                        None,
+                        &format!("ask_user \"{question}\""),
+                        &format!("the user answered \"{reply}\""),
+                    ));
                     // The user's answer is new information: old calls may be
                     // worth making again.
                     last_call = None;
@@ -230,10 +286,11 @@ impl<B: Backend> Agent<B> {
                     ),
                 });
             }
+            let what = describe_call(&call);
             if repeats > 1 {
                 let text = prompt::repeated(&call);
                 send(events, AgentEvent::Problem(text.clone()));
-                history.push(Message::user(text));
+                history.push_step(finished(text, None, &what, "the same call again, not run"));
                 continue;
             }
 
@@ -263,7 +320,12 @@ impl<B: Backend> Agent<B> {
                     })
                     .await;
                 if !allowed {
-                    history.push(Message::user(prompt::refused(&call)));
+                    history.push_step(finished(
+                        prompt::refused(&call),
+                        None,
+                        &what,
+                        "the user said no",
+                    ));
                     continue;
                 }
             }
@@ -276,6 +338,10 @@ impl<B: Backend> Agent<B> {
             // this can't go below 0; `saturating_sub` says so anyway.
             let left = limit.saturating_sub(step);
             let (mut text, short) = prompt::result(step, left, &call, &result);
+            let mut outcome = match &result {
+                Ok(output) => output.summary.clone(),
+                Err(error) => format!("failed: {error}"),
+            };
             let edited = result.is_ok() && matches!(call, ToolCall::Edit { .. });
             send(events, AgentEvent::ToolResult { call, result });
 
@@ -287,10 +353,93 @@ impl<B: Backend> Agent<B> {
                     };
                     unverified = !passed;
                     text.push_str(&prompt::verified(command, passed, &output));
+                    let verdict = if passed { "passed" } else { "failed" };
+                    outcome.push_str(&format!("; `{command}` {verdict}"));
                 }
             }
-            history.push_shortenable(Message::user(text), short);
+            history.push_step(finished(text, Some(short), &what, &outcome));
         }
+    }
+
+    /// The repo map for this task, cut to `repo_map_tokens`.
+    ///
+    /// Scanning reads and parses every source file: blocking work, which would
+    /// hold up one of tokio's few async threads. `spawn_blocking` runs it on a
+    /// thread kept for such work. It needs owned values (`'static`): the
+    /// thread may outlive this call, so it can't borrow from it.
+    async fn repo_map(&self, task: &str, counts: &mut TokenCounts) -> Fitted {
+        if self.settings.repo_map_tokens == 0 {
+            return Fitted::default();
+        }
+        let started = Instant::now();
+        let project = self.toolbox.project().to_path_buf();
+        let (task, settings) = (task.to_string(), self.settings.map.clone());
+        let scanned =
+            tokio::task::spawn_blocking(move || RepoMap::scan(&project, &task, &settings)).await;
+        let map = match scanned {
+            Ok(map) => map,
+            // The scan panicked: a bug, but no reason to lose the run.
+            Err(error) => {
+                tracing::warn!(%error, "the repo map failed; going on without it");
+                return Fitted::default();
+            }
+        };
+        let fitted = map
+            .fit(self.settings.repo_map_tokens, counts, &self.backend)
+            .await;
+        tracing::debug!(
+            elapsed = ?started.elapsed(),
+            tokens = fitted.tokens,
+            shown = fitted.shown,
+            total = fitted.total,
+            "repo map"
+        );
+        fitted
+    }
+
+    /// The files the task pins with `@path`, each read as read_file shows it.
+    ///
+    /// One that can't be read is left out, and so is one that would make the
+    /// prompt's fixed start (`used` so far) more than half the budget: the
+    /// conversation needs the other half. Both you and the model hear why.
+    async fn pins(
+        &self,
+        task: &str,
+        mut used: usize,
+        counts: &mut TokenCounts,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> Pins {
+        let room = self.settings.budget_tokens / 2;
+        let mut pins = Pins::default();
+        for path in mentions(task) {
+            let call = ToolCall::ReadFile {
+                path: path.clone(),
+                start_line: None,
+                end_line: None,
+            };
+            let why = match self.toolbox.run(&call, cancel).await {
+                Ok(output) => {
+                    let tokens = counts.count(&self.backend, &output.text).await;
+                    if used + tokens <= room {
+                        used += tokens;
+                        pins.paths.push(path);
+                        pins.texts.push(output.text);
+                        continue;
+                    }
+                    format!(
+                        "it is {tokens} tokens, and only {} are left for pinned files \
+                         (half the budget, less the system prompt and repo map)",
+                        room.saturating_sub(used)
+                    )
+                }
+                Err(error) => error.to_string(),
+            };
+            let text = prompt::pin_left_out(&path, &why);
+            send(events, AgentEvent::Problem(text.clone()));
+            pins.texts.push(text);
+        }
+        pins
     }
 
     /// Asks the model for a `T`, trying again (up to `max_retries` more times)
@@ -305,7 +454,19 @@ impl<B: Backend> Agent<B> {
         let mut nudge: Option<String> = None;
         let mut problem = String::new();
         for attempt in 1..=tries {
-            let mut messages = history.messages();
+            let prompt = history.prompt(&self.backend).await;
+            if let Some(done) = prompt.compaction {
+                send(
+                    events,
+                    AgentEvent::Compacted {
+                        before: done.before,
+                        after: done.after,
+                        shortened: done.shortened,
+                        folded: done.folded,
+                    },
+                );
+            }
+            let mut messages = prompt.messages;
             if let Some(text) = &nudge {
                 messages.push(Message::user(text.clone()));
             }

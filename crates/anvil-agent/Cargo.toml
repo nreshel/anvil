@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+anvil-context.workspace = true
 anvil-llm.workspace = true
 anvil-tools.workspace = true
 # Plan and Action derive their schema and parser, like ToolCall does.
@@ -14,7 +15,8 @@ schemars.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).
-tokio = { workspace = true, features = ["sync"] }
+# rt: spawn_blocking, for the repo map's file reading and parsing.
+tokio = { workspace = true, features = ["sync", "rt"] }
 
 [dev-dependencies]
 tempfile.workspace = true

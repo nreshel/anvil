@@ -51,10 +51,20 @@ grep-regex = "0.1.15"
 similar = "3.2.1"
 # Tests only: throwaway fixture repos in temporary folders that delete themselves.
 tempfile = "3.27.0"
+# Parses source code into syntax trees, fast and even with errors in the code: the
+# repo map's definitions and signatures (design rule 5). It's a C library; its build
+# script compiles it with the Visual Studio C compiler.
+tree-sitter = "0.27.2"
+# One grammar per language we map (decision 4): Rust, Python, JavaScript, TypeScript.
+tree-sitter-rust = "0.24.2"
+tree-sitter-python = "0.25.0"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-typescript = "0.23.2"
 
 # Our own crates, so members can depend on each other by name.
 anvil-agent = { path = "crates/anvil-agent" }
 anvil-config = { path = "crates/anvil-config" }
+anvil-context = { path = "crates/anvil-context" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-tools = { path = "crates/anvil-tools" }
 

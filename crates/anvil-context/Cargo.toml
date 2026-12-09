@@ -1,0 +1,29 @@
+[package]
+name = "anvil-context"
+description = "What goes into a prompt: the repo map, pinned files, token counts and the history"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# Messages and the Backend trait (token counts).
+anvil-llm.workspace = true
+# The project's files, walked with the same .gitignore rules as list_dir and search.
+anvil-tools.workspace = true
+# Package names from Cargo.toml / pyproject.toml (toml) and package.json (serde_json).
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tree-sitter.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-typescript.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# rt + macros: #[tokio::test] for the async token counting.
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

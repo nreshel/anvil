@@ -11,13 +11,14 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use tokio::sync::mpsc;
 
-use anvil_agent::{Action, Agent, AgentEvent, Approval, Finish, Outcome, Settings};
+use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Settings, describe};
 use anvil_config::{AgentConfig, Config, Profile, REASONING_EFFORTS};
 use anvil_llm::Strategy;
 use anvil_tools::{ToolCall, Toolbox};
 
 use crate::act::{StrategyArg, cancel_on_ctrl_c, profile_strategy, tool_settings};
 use crate::chat::{Style, client_for, sampling_for};
+use crate::map::map_settings;
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -41,6 +42,11 @@ pub struct RunArgs {
     /// Steps before asking whether to go on [default: [agent] max_steps]
     #[arg(long)]
     max_steps: Option<u32>,
+
+    /// The repo map's share of the budget; 0 turns it off [default: [context]
+    /// repo_map_tokens]
+    #[arg(long, value_name = "TOKENS")]
+    map_tokens: Option<u32>,
 
     /// How to make the server force each reply into shape [default: the
     /// profile's structured_output]
@@ -98,6 +104,13 @@ fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settin
     if max_steps == 0 {
         bail!("--max-steps must be more than 0");
     }
+    let map_tokens = args.map_tokens.unwrap_or(config.context.repo_map_tokens);
+    if map_tokens > config.context.budget_tokens / 2 {
+        bail!(
+            "--map-tokens must be at most half of [context] budget_tokens ({})",
+            config.context.budget_tokens
+        );
+    }
     let approval = args.approval.unwrap_or(agent.approval.into());
     let verify = args.verify.as_ref().unwrap_or(&agent.verify_command).trim();
     let strategy = args
@@ -110,6 +123,8 @@ fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settin
         reply_max_tokens: agent.reply_max_tokens,
         // `as usize`: u32 always fits in usize on the 64-bit systems we build for.
         budget_tokens: config.context.budget_tokens as usize,
+        repo_map_tokens: map_tokens as usize,
+        map: map_settings(&config.context),
         approval: approval.into(),
         // `bool::then`: Some(...) if true, None if false.
         verify_command: (!verify.is_empty()).then(|| verify.to_string()),
@@ -199,6 +214,42 @@ impl Printer {
         }
         match event {
             AgentEvent::Reasoning(_) | AgentEvent::Token(_) => {}
+            AgentEvent::Context {
+                map_tokens,
+                map_shown,
+                map_total,
+                pinned,
+                fixed_tokens,
+                budget_tokens,
+                exact,
+            } => {
+                let map = if map_tokens == 0 {
+                    "no repo map".to_string()
+                } else {
+                    format!("repo map {map_tokens} tokens ({map_shown} of {map_total} definitions)")
+                };
+                let pinned = if pinned.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · pinned {}", pinned.join(", "))
+                };
+                let estimated = if exact { "" } else { ", estimated" };
+                eprintln!(
+                    "{dim}Context: {map}{pinned} · prompt starts at {fixed_tokens} of \
+                     {budget_tokens} tokens{estimated}{reset}"
+                );
+            }
+            AgentEvent::Compacted {
+                before,
+                after,
+                shortened,
+                folded,
+            } => {
+                eprintln!(
+                    "   {dim}(history {before} -> {after} tokens: {shortened} old results \
+                     shortened, {folded} old steps folded){reset}"
+                );
+            }
             AgentEvent::Plan(steps) => {
                 eprintln!("{bold}Plan{reset}");
                 for (n, step) in steps.iter().enumerate() {
@@ -253,39 +304,6 @@ impl Printer {
             },
         }
         Ok(())
-    }
-}
-
-/// One line about an action, e.g. "read_file src/main.rs (lines 1-40)".
-fn describe(action: &Action) -> String {
-    match action {
-        Action::Tool(ToolCall::ReadFile {
-            path,
-            start_line,
-            end_line,
-        }) => match (start_line, end_line) {
-            (None, None) => format!("read_file {path}"),
-            (start, end) => format!(
-                "read_file {path} (lines {}-{})",
-                start.unwrap_or(1),
-                end.map_or("end".to_string(), |end| end.to_string())
-            ),
-        },
-        Action::Tool(ToolCall::Search { pattern, path }) => match path {
-            Some(path) => format!("search `{pattern}` in {path}"),
-            None => format!("search `{pattern}`"),
-        },
-        Action::Tool(ToolCall::ListDir { path, depth }) => match depth {
-            Some(depth) if *depth > 1 => format!("list_dir {path} ({depth} levels)"),
-            _ => format!("list_dir {path}"),
-        },
-        Action::Tool(ToolCall::Edit { path, search, .. }) if search.is_empty() => {
-            format!("edit: create {path}")
-        }
-        Action::Tool(ToolCall::Edit { path, .. }) => format!("edit {path}"),
-        Action::Tool(ToolCall::RunCommand { command }) => format!("run_command `{command}`"),
-        Action::Finish(Finish::Done { .. }) => "done".to_string(),
-        Action::Finish(Finish::AskUser { .. }) => "ask_user".to_string(),
     }
 }
 

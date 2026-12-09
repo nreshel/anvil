@@ -60,6 +60,12 @@ pub struct ServerConfig {
 #[serde(deny_unknown_fields)]
 pub struct ContextConfig {
     pub budget_tokens: u32,
+    /// The repo map's share of the budget (Milestone 5). 0 turns the map off.
+    pub repo_map_tokens: u32,
+    /// Bigger files are left out of the map: usually generated or minified.
+    pub map_max_file_bytes: u64,
+    /// Longer signatures are cut in the map.
+    pub map_signature_chars: usize,
 }
 
 /// `[tools]`: limits for the five tools (Milestone 3). The limits keep one tool
@@ -363,8 +369,25 @@ impl Config {
                 self.profile, self.profile
             ));
         }
-        if self.context.budget_tokens == 0 {
+        let context = &self.context;
+        if context.budget_tokens == 0 {
             problems.push("[context] budget_tokens must be more than 0".to_string());
+        }
+        // The conversation needs room too: the map gets at most half.
+        if context.repo_map_tokens > context.budget_tokens / 2 {
+            problems.push(format!(
+                "[context] repo_map_tokens ({}) must be at most half of budget_tokens ({})",
+                context.repo_map_tokens, context.budget_tokens
+            ));
+        }
+        if context.map_max_file_bytes == 0 {
+            problems.push("[context] map_max_file_bytes must be more than 0".to_string());
+        }
+        if context.map_signature_chars < 20 {
+            problems.push(format!(
+                "[context] map_signature_chars ({}) must be at least 20",
+                context.map_signature_chars
+            ));
         }
         problems.extend(self.tools.problems());
         problems.extend(self.agent.problems());
@@ -460,6 +483,9 @@ parallel = 1
 
 [context]
 budget_tokens = 16384
+repo_map_tokens = 2048
+map_max_file_bytes = 262144
+map_signature_chars = 160
 
 [tools]
 read_max_lines = 300
@@ -626,6 +652,24 @@ model = "m:20b"
                 .iter()
                 .any(|p| p.contains("shell must name a program"))
         );
+    }
+
+    #[test]
+    fn context_settings_are_checked() {
+        let config = parse(VALID).unwrap();
+        assert_eq!(config.context.repo_map_tokens, 2048);
+
+        let text = VALID
+            .replace("repo_map_tokens = 2048", "repo_map_tokens = 9000")
+            .replace("map_signature_chars = 160", "map_signature_chars = 5");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&text) else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 2, "{problems:#?}");
+        assert!(problems.iter().any(|p| p.contains("at most half")));
+
+        // 0 turns the map off: allowed.
+        assert!(parse(&VALID.replace("repo_map_tokens = 2048", "repo_map_tokens = 0")).is_ok());
     }
 
     #[test]

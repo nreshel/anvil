@@ -32,6 +32,9 @@ pub struct OpenAiClient {
     http: reqwest::Client,
     /// Full URL of the chat endpoint, e.g. `http://127.0.0.1:8080/v1/chat/completions`.
     url: String,
+    /// llama-server's token counter, e.g. `http://127.0.0.1:8080/tokenize`. It's
+    /// not part of the OpenAI API, so it sits at the root, not under `/v1`.
+    tokenize_url: String,
     model: String,
     dialect: Dialect,
 }
@@ -47,9 +50,11 @@ impl OpenAiClient {
             .no_proxy()
             .build()
             .map_err(LlmError::Setup)?;
+        let base = base_url.trim_end_matches('/');
         Ok(Self {
             http,
-            url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+            url: format!("{base}/chat/completions"),
+            tokenize_url: format!("{}/tokenize", base.trim_end_matches("/v1")),
             model: model.to_string(),
             dialect,
         })
@@ -214,6 +219,59 @@ impl Backend for OpenAiClient {
             }
         }
     }
+
+    /// llama-server's `POST /tokenize` turns text into the model's tokens; we
+    /// only need how many. Ollama has no such endpoint: it can't count.
+    async fn count_tokens(&self, text: &str) -> Result<Option<usize>, LlmError> {
+        if self.dialect != Dialect::LlamaServer {
+            return Ok(None);
+        }
+        let response = self
+            .http
+            .post(&self.tokenize_url)
+            .json(&TokenizeRequest {
+                content: text,
+                // Just the text: no start-of-text token in front of it.
+                add_special: false,
+            })
+            .send()
+            .await
+            .map_err(|source| match self.send_error(source) {
+                // Name the URL we actually called, not the chat one.
+                LlmError::Connect { reason, .. } => LlmError::Connect {
+                    url: self.tokenize_url.clone(),
+                    reason,
+                },
+                other => other,
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(LlmError::Http {
+                url: self.tokenize_url.clone(),
+                status: status.as_u16(),
+                body: shorten(&body, 500),
+            });
+        }
+        let reply: TokenizeReply = response
+            .json()
+            .await
+            .map_err(|error| LlmError::BadResponse(format!("tokenize: {error}")))?;
+        Ok(Some(reply.tokens.len()))
+    }
+}
+
+#[derive(Serialize)]
+struct TokenizeRequest<'a> {
+    content: &'a str,
+    add_special: bool,
+}
+
+/// `{"tokens": [123, 456]}`. Each token is a number, or an object when asked
+/// for pieces; we only count them, so any JSON value will do.
+#[derive(Deserialize)]
+struct TokenizeReply {
+    tokens: Vec<serde_json::Value>,
 }
 
 /// Collects the reply while it streams in.
@@ -568,6 +626,34 @@ mod tests {
             .chat(&request(), cancel, &mut |event| events.push(event))
             .await;
         (result, events)
+    }
+
+    #[tokio::test]
+    async fn llama_server_counts_tokens_at_tokenize() {
+        let (url, server) = fake_server("200 OK", vec![Step::Send(r#"{"tokens":[9,8,7]}"#)]).await;
+        let client = OpenAiClient::new(&url, "m", Dialect::LlamaServer).unwrap();
+        assert!(
+            client.tokenize_url.ends_with("/tokenize"),
+            "{}",
+            client.tokenize_url
+        );
+        assert!(
+            !client.tokenize_url.contains("/v1"),
+            "{}",
+            client.tokenize_url
+        );
+
+        assert_eq!(client.count_tokens("hello there").await.unwrap(), Some(3));
+        let body = server.await.unwrap();
+        assert!(body.contains(r#""content":"hello there""#), "{body}");
+        assert!(body.contains(r#""add_special":false"#), "{body}");
+    }
+
+    #[tokio::test]
+    async fn ollama_cannot_count_tokens() {
+        // Port 9 has no server: a request would fail, so this proves none is sent.
+        let client = OpenAiClient::new("http://127.0.0.1:9/v1", "m", Dialect::Ollama).unwrap();
+        assert_eq!(client.count_tokens("hello").await.unwrap(), None);
     }
 
     #[tokio::test]

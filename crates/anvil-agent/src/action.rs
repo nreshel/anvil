@@ -104,9 +104,66 @@ impl JsonSchema for Action {
     }
 }
 
+/// One line about an action, e.g. "read_file src/main.rs (lines 1-40)". The
+/// CLI prints it at each step; folded steps keep it as their note.
+pub fn describe(action: &Action) -> String {
+    match action {
+        Action::Tool(call) => describe_call(call),
+        Action::Finish(Finish::Done { .. }) => "done".to_string(),
+        Action::Finish(Finish::AskUser { .. }) => "ask_user".to_string(),
+    }
+}
+
+/// One line about a tool call.
+pub fn describe_call(call: &ToolCall) -> String {
+    match call {
+        ToolCall::ReadFile {
+            path,
+            start_line,
+            end_line,
+        } => match (start_line, end_line) {
+            (None, None) => format!("read_file {path}"),
+            (start, end) => format!(
+                "read_file {path} (lines {}-{})",
+                start.unwrap_or(1),
+                end.map_or("end".to_string(), |end| end.to_string())
+            ),
+        },
+        ToolCall::Search { pattern, path } => match path {
+            Some(path) => format!("search `{pattern}` in {path}"),
+            None => format!("search `{pattern}`"),
+        },
+        ToolCall::ListDir { path, depth } => match depth {
+            Some(depth) if *depth > 1 => format!("list_dir {path} ({depth} levels)"),
+            _ => format!("list_dir {path}"),
+        },
+        ToolCall::Edit { path, search, .. } if search.is_empty() => {
+            format!("edit: create {path}")
+        }
+        ToolCall::Edit { path, .. } => format!("edit {path}"),
+        ToolCall::RunCommand { command } => format!("run_command `{command}`"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_are_described_in_one_line() {
+        let read = ToolCall::ReadFile {
+            path: "a.rs".into(),
+            start_line: Some(5),
+            end_line: None,
+        };
+        assert_eq!(describe_call(&read), "read_file a.rs (lines 5-end)");
+        let create = ToolCall::Edit {
+            path: "new.rs".into(),
+            search: String::new(),
+            replace: "x".into(),
+        };
+        assert_eq!(describe(&Action::Tool(create)), "edit: create new.rs");
+    }
 
     #[test]
     fn actions_read_like_tool_calls() {

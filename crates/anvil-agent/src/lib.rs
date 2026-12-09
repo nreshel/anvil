@@ -17,13 +17,14 @@
 mod action;
 mod agent;
 mod event;
-mod history;
 mod prompt;
 
 #[cfg(test)]
 mod tests;
 
-pub use action::{Action, Finish, Plan};
+pub use action::{Action, Finish, Plan, describe, describe_call};
 pub use agent::{Agent, AgentError, Approval, Events, Settings};
+/// Re-exported: callers fill it in `Settings` without naming anvil-context.
+pub use anvil_context::MapSettings;
 pub use event::{AgentEvent, Outcome};
 pub use prompt::shell_name;

@@ -1057,3 +1057,207 @@ answer to the exercise's question, and what the model did with it.
 | 53 | **A, B, A, B is stuck at once**; cleared after the user answers. | By then it's a pattern, not a slip, and the fourth call can't show anything new. |
 
 Tests: 121 on Windows (8 new), and anvil-tools' 58 on Linux in WSL. Clippy and fmt are clean.
+
+## Milestone 5: repo map and context budget (2026-12-08)
+
+### What we built and why
+
+A small model can't hold a project in its head, and it can't afford to read every file.
+Milestone 5 gives it an outline of the project up front, and keeps everything it's sent
+inside `[context] budget_tokens`.
+
+- **New crate `anvil-context`** ([lib.rs](crates/anvil-context/src/lib.rs)). It knows the
+  model's token counts and the project's files, but nothing about the agent loop.
+- **Symbols with tree-sitter** ([symbols.rs](crates/anvil-context/src/symbols.rs),
+  [lang.rs](crates/anvil-context/src/lang.rs)). For Rust, Python, JavaScript, TypeScript and
+  TSX: every definition (function, struct, class, trait, impl, ...) with its signature, its
+  line, and what it sits in. Bodies are left out. Every identifier the file uses is kept too,
+  for ranking.
+- **Packages** ([manifest.rs](crates/anvil-context/src/manifest.rs)). `Cargo.toml`,
+  `package.json` and `pyproject.toml` become one line each: "crates/anvil-llm/Cargo.toml:
+  Rust package anvil-llm". This is for the problem every milestone so far ran into: the
+  model wrote `cargo test` because it didn't know Anvil is a workspace.
+- **Ranking: task words + usage** (your choice) ([rank.rs](crates/anvil-context/src/rank.rs)).
+  A definition scores for being named in the task, for sharing words with it, for its file
+  being mentioned, and for being used by other files. The table is at the top of the file.
+- **The map** ([map.rs](crates/anvil-context/src/map.rs)). The best definitions, grouped by
+  file, with the `impl` or class each one sits in, cut to `repo_map_tokens` (2048) by a
+  binary search. It goes into the first message, before the task, once per run, and never
+  changes during it. (Not into the system prompt: measured below.)
+- **Real token counts** ([tokens.rs](crates/anvil-context/src/tokens.rs)). llama-server's
+  `POST /tokenize` counts with the model's own tokenizer (`Backend::count_tokens`, a new
+  trait method with a default). Each text is counted once and remembered by a hash. Ollama
+  can't count, so it gets the old estimate.
+- **The history moved here, and learned to fold**
+  ([history.rs](crates/anvil-context/src/history.rs)). Over budget, old results are shortened
+  first (as in Milestone 4); if that's not enough, the oldest steps become one line each in
+  an "Earlier steps" list. Anvil writes those lines itself, no model call (your choice). The
+  last two steps always stay whole.
+- **`@path` pins a file** ([mentions.rs](crates/anvil-context/src/mentions.rs)): it goes into
+  the first message, as read_file shows it, before the task.
+- **In the CLI:** `anvil map "task"` prints the map a run would start with; `anvil run`
+  prints a `Context:` line (map size, pinned files, how much of the budget the start takes)
+  and a line each time the history is compacted; `--map-tokens 0` turns the map off.
+- **Config:** `[context] repo_map_tokens`, `map_max_file_bytes`, `map_signature_chars`.
+
+### Concepts: Rust
+
+- **C inside a Rust build.** Each tree-sitter grammar is a C file generated from a grammar
+  description. The grammar crates compile it with the `cc` crate in a build script
+  (`build.rs`), using MSVC on Windows. That's why the Requirements ask for the C++ build tools.
+- **A query language for trees.** `(function_item name: (identifier) @name) @def` matches a
+  function node and *captures* two parts of it. [lang.rs](crates/anvil-context/src/lang.rs)
+  has one query per language; `every_query_compiles_against_its_grammar` catches a typo in
+  a node name before a user does.
+- **`StreamingIterator`.** `cursor.matches(...)` doesn't return a normal `Iterator`: each
+  match borrows the cursor, so it must be dropped before the next one is made. You write
+  `while let Some(m) = matches.next()` instead of a `for` loop.
+- **A trait method with a body is a default.** `count_tokens` returns "can't count" unless
+  a backend replaces it. `OpenAiClient` replaces it; Ollama's dialect and the test fakes don't
+  need a line of code.
+- **`spawn_blocking` needs owned values.** The scan reads and parses every file, which would
+  hold up one of tokio's few async threads. The closure gets its own copies (`move`, a
+  `PathBuf`, a `String`), because the blocking thread may outlive the function that started it.
+- **`HashMap::entry` for a fallible insert.** Compiling a query can fail, and `?` can't
+  return from inside the closure of `or_insert_with`. `match map.entry(key)` with
+  `Entry::Occupied` and `Entry::Vacant` does one lookup and still allows `?`.
+- **Hashing as a cache key.** `TokenCounts` keys by a 64-bit `DefaultHasher` fingerprint of
+  the text instead of the text itself. Two texts could share one; the worst case is a wrong
+  count, never a crash.
+- **Sorting floats.** `f64` has NaN, so it isn't `Ord` and `sort` won't take it.
+  `total_cmp` gives a total order; `then_with` breaks ties by path and line so the map is the
+  same every run.
+- **Binary search on an answer.** `fit` looks for the largest number of definitions whose
+  map fits. Keep an invariant ("`low` fits"), and round the middle *up* when the update is
+  `low = middle`, or the loop can stop moving.
+- **Closures that capture.** In the agent loop, `finished` builds a `Step` and uses `step`
+  and `json` from around it without taking them as parameters.
+
+### Concepts: context for small models
+
+- **An outline beats a search.** The model gets names, signatures and line numbers for the
+  code most likely to matter, so its first read_file can go to the right lines. The idea is
+  Aider's repo map; ours ranks by the task's words and usage instead of a graph.
+- **The same input, the same map.** The map is sorted with ties broken by path and line, and
+  built once per run. Changing one byte at the start of the prompt makes llama-server redo
+  the whole prompt (rule 8).
+- **Count with the model's tokenizer.** Code has many short symbols. The map's real count was
+  2034 tokens; characters / 4 said 1585, 22% too low.
+- **Compact rarely, and well below the limit.** Shortening or folding an old message changes
+  everything after it, so the server has to read it all again. Compacting down to 75% of the
+  budget leaves room for several steps before the next change.
+- **Keep the newest steps whole.** The model acts on what it just saw. Old steps only need to
+  say what was done ("Step 3: run_command `cargo test`: exit 101").
+
+### Measured and tried (2026-12-08, gpt-oss-20b, reasoning low)
+
+**The map on Anvil itself** (`anvil map "run the tests of the anvil-llm crate"`): 651
+definitions; 99 of them, from 28 files, fit in 2034 of 2048 tokens. The scan took 310 ms (debug build).
+The Packages section names all eight crates. The first try ranked every `fn run` and
+`struct Run` near the top ("run" in the task), so "run" became a stop word.
+
+**The agent, live.** Task "run the tests of the anvil-llm crate", on a fresh clone of Anvil
+for every run (`--approval full`, at most 6 steps). Plain `cargo test` at the root is the
+wrong answer here: it builds and tests the whole workspace (60 s), and it failed in WSL
+(see below).
+
+| Where the map was | Runs | Ran a command | Of those, scoped to anvil-llm | No tool call at all: asked you, or claimed a result |
+|-------------------|------|---------------|-------------------------------|---------------------------------------------|
+| No map | 9 | 7 | 3 | 2 |
+| In the system prompt | 15 | 5 | 4 | 10 |
+| In the first message, before the task | 6 | 4 | 3 | 2 |
+
+- **The map does its job:** with it, the model wrote `cargo test -p anvil-llm` or
+  `--manifest-path crates/anvil-llm/Cargo.toml`. Without it, mostly plain `cargo test`.
+- **But in the system prompt, it made the model stop acting.** In 10 of 15 runs the first
+  action was `done` or `ask_user`, with no tool call before it: "Could you please run the
+  command `cargo test -p anvil-llm --quiet` locally and share the output?", or "Done: All
+  tests passed". One run even claimed it had implemented a function. Its reasoning said
+  "We can't run commands here. But we need to simulate?"
+- **A system-prompt rule didn't fix it.** "Do the work yourself. Never ask the user to run a
+  command..., and never claim a result you have not seen": 2 of 6 ran a command, about the
+  same as without the rule (3 of 9). The rule stays; on its own it's harmless.
+- **Moving the map to the first message did help:** 4 of 6. The system prompt is short
+  again, so the model's role and rules come first; the map reads as information about the
+  project, next to the task. Six runs is a small sample, but the difference is large and the
+  reason is plausible.
+- **A bug from Milestone 4, found by the agent's runs:** whenever the model ran the whole
+  workspace's tests in WSL, `prompt::tests::the_shell_gets_a_plain_name` failed.
+  `Path::file_stem` doesn't split `C:\...\bash.exe` at `\` on Linux. `shell_name` now splits at
+  both slashes by hand.
+
+**Token counts:** for the map, the server said 2034 and characters / 4 said 1585. Code has
+about 3.1 characters per token, not 4.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 54 | **Rank by task words + usage** (your choice). Names are matched as text, not resolved. | Cheap, explainable, and deterministic; no call graph needed. |
+| 55 | **Fold old steps mechanically** (your choice): one line per step, written by Anvil. | No extra model call, and the lines are exact. |
+| 56 | **Compact down to 75% of the budget**, not to the budget. | Each compaction costs the server a full re-read; this makes it rare. |
+| 57 | **Keep the last 2 steps whole.** | The model acts on its latest results. |
+| 58 | **Token counts from llama-server's `/tokenize`**, cached by hash; after one failure, estimates for the rest of the run. | 22% more accurate on code; a stopped server costs 2 s once, not per message. |
+| 59 | **The map goes in the first message, before pinned files and the task**, built once per run. | Measured: in the system prompt, the model ran a command in 5 of 15 runs; here, 4 of 6. Either way it's byte-identical, so the cache keeps it (rule 8). |
+| 60 | **A Packages section from the manifests.** | The model kept missing that Anvil is a workspace. |
+| 61 | **`@path` pins a file as read_file shows it**; pins may fill the prompt's start up to half the budget. | The conversation needs the other half. |
+| 62 | **A short form longer than the result isn't used.** | "[Result ... removed to save space]" can be longer than a 3-line result. |
+| 63 | **"run", "crate", "project" are stop words.** | "run the tests" made every `fn run` outrank the crate the task named. |
+| 64 | **The system prompt says "Do the work yourself"** and never to claim an unseen result. | Kept although it didn't measurably help on its own; it says what we want. |
+
+Tests: 158 on Windows (37 new). anvil-tools, anvil-context, anvil-agent and anvil-llm (140)
+also pass on Linux in WSL, where the tree-sitter grammars build with gcc. Clippy and fmt are
+clean.
+
+### Still open
+
+- **The model still often doesn't act.** Even at its best, 2 of 6 runs ended without a
+  tool call. That's the main thing to measure again with other models (Milestone 10), and
+  maybe a check in the loop: `done` as the very first action, with nothing run, could be
+  refused.
+- **The reply format changes the system message once per run.** The schema strategy
+  (Milestone 2) adds the schema after the system prompt: the plan's schema for the plan,
+  the action's after that. Everything after the system message (map included) is read again
+  once, after the plan. The schema's tokens also aren't counted in the budget.
+- Names are matched as text: two different `parse` functions count as one name for usage.
+- Test files rank as high as the code they test.
+- `start-llama-server.ps1` exited at once (exit 1, no output) when started from a background
+  PowerShell; starting `llama-server.exe` directly worked. Not looked into.
+- One verify command for every project (from Milestone 4).
+
+### Try it yourself
+
+```powershell
+.\scripts\start-llama-server.ps1
+cargo run -p anvil-cli -- map "run the tests of the anvil-llm crate"
+cargo run -p anvil-cli -- map --tokens 300 "fix the config parser"
+cargo run -p anvil-cli -- run --project exercises\toml-peek "explain @src/main.rs"
+```
+
+The second map shows only what fits in 300 tokens. The run's `Context:` line shows the pin.
+
+### Exercises (Milestone 5)
+
+#### 1. Test files rank too high
+
+In `anvil map "run the tests of the anvil-llm crate"`, `crates/anvil-agent/src/tests.rs` is
+the 4th file, with one line: `fn toolbox(project: &Path) -> Toolbox`, a test helper.
+
+- Predict first: which of the four scores in [rank.rs](crates/anvil-context/src/rank.rs)
+  puts it there? (Hint: search the project for the word `toolbox`.)
+- Write a test with two files, `src/parse.rs` and `src/tests.rs`, that shows the problem.
+- Then halve the score of definitions in test files (`tests.rs`, `fixture.rs`,
+  `*_test.py`, `*.test.ts`, a `tests/` folder) unless the task is about tests. Careful:
+  "test" is a stop word, so `Task::words` never contains it. And is a `#[cfg(test)] mod
+  tests` inside a normal file a test file? What would it take to tell?
+
+#### 2. The first line of a doc comment
+
+A signature says what goes in and out; the first line of a doc comment says what the
+thing is *for*. Add it after the signature: `40: pub fn system(...) -> Self  // A system
+message.`
+
+- In tree-sitter's Rust tree, `///` comments are `line_comment` nodes just before the item:
+  look at `node.prev_sibling()`. Python's docstring is the first statement of the body.
+- Only the first line, cut short. What does that do to how many definitions fit in 2048
+  tokens? Measure with `anvil map`.

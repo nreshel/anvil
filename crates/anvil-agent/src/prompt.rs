@@ -4,8 +4,6 @@
 //! The system prompt is built once per run and never changes during it, so
 //! llama-server can keep reusing its KV cache for it (design rule 8).
 
-use std::path::Path;
-
 use anvil_tools::{ToolCall, ToolError, ToolOutput};
 
 /// The system prompt for a run.
@@ -20,10 +18,12 @@ pub fn system(shell: &[String], verify_command: Option<&str>) -> String {
     };
     format!(
         "You are Anvil, a coding agent working in the user's project folder. You work \
-         in steps: first a short plan, then exactly one action per reply. After each \
-         action you get its result.\n\
+         in steps: first a short plan, then exactly one action per reply. Anvil really \
+         carries out each action on the user's computer and shows you its result.\n\
          \n\
          Rules:\n\
+         - Do the work yourself. Never ask the user to run a command or read a file \
+           for you, and never claim a result you have not seen in a tool result.\n\
          - Look before you change: read the code you are going to edit.\n\
          - Paths are relative to the project folder, with / between folders.\n\
          - edit replaces one exact piece of a file's text. Copy the search text from \
@@ -39,9 +39,46 @@ pub fn system(shell: &[String], verify_command: Option<&str>) -> String {
     )
 }
 
-/// The user's task, and the request for a plan.
-pub fn task(task: &str) -> String {
-    format!("Task: {task}\n\nFirst, write a short plan: the steps you will take.")
+/// The first message: the repo map, files the task pinned with `@path` (each
+/// as read_file shows it), the task, and the request for a plan. That's design
+/// rule 4's order: system prompt, repo map, pinned files, then the conversation.
+pub fn task(task: &str, map: &str, pinned: &[String]) -> String {
+    let map = if map.is_empty() {
+        String::new()
+    } else {
+        format!("{map}\n\n")
+    };
+    let files = if pinned.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The user pinned these files for you, shown as read_file shows them:\n\n{}\n\n",
+            pinned.join("\n\n")
+        )
+    };
+    format!("{map}{files}Task: {task}\n\nFirst, write a short plan: the steps you will take.")
+}
+
+/// A pinned file that was left out: the model should know it's missing.
+pub fn pin_left_out(path: &str, why: &str) -> String {
+    format!("@{path} was not pinned: {why}")
+}
+
+/// A finished step in one line, for the "Earlier steps" list it's folded
+/// into when space runs out: "Step 3: read_file a.rs: Read a.rs, lines 1-40 of 40".
+pub fn note(step: u32, what: &str, outcome: &str) -> String {
+    /// Long enough for a path and a summary; short enough that a list of 30
+    /// folded steps stays small.
+    const MAX: usize = 200;
+    // One line: newlines and runs of spaces become single spaces.
+    let line = format!("Step {step}: {what}: {outcome}")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}...", &line[..cut]),
+        None => line,
+    }
 }
 
 /// After the plan: go.
@@ -54,12 +91,13 @@ pub const START: &str = "Good. Now carry out the plan, one action per reply.";
 /// for bash than for cmd, so this one line matters.
 pub fn shell_name(shell: &[String]) -> String {
     const KNOWN: [&str; 6] = ["bash", "sh", "zsh", "cmd", "powershell", "pwsh"];
-    // `file_stem` turns 'C:\Program Files\Git\bin\bash.exe' into "bash".
+    // 'C:\Program Files\Git\bin\bash.exe' -> "bash". By hand, not with
+    // `Path::file_stem`: on Linux, `Path` doesn't split at `\`, so the tests
+    // failed there (found in Milestone 5, when the agent ran them in WSL).
     let stem = |word: &String| {
-        Path::new(word)
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().to_lowercase())
-            .unwrap_or_default()
+        let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        stem.to_lowercase()
     };
     let first = shell.first().map(stem).unwrap_or_default();
     let name = shell
@@ -201,6 +239,32 @@ mod tests {
     }
 
     #[test]
+    fn pinned_files_come_before_the_task() {
+        let text = task(
+            "fix it",
+            "Repo map: ...",
+            &["a.rs (lines 1-1 of 1):\n1| x".into()],
+        );
+        assert!(
+            text.starts_with("Repo map: ...\n\nThe user pinned these files"),
+            "{text}"
+        );
+        assert!(text.contains("1| x\n\nTask: fix it"), "{text}");
+        assert!(task("fix it", "", &[]).starts_with("Task: fix it"));
+    }
+
+    #[test]
+    fn notes_are_one_short_line() {
+        assert_eq!(
+            note(2, "run_command `x`", "failed:\n  exit 1"),
+            "Step 2: run_command `x`: failed: exit 1"
+        );
+        let long = note(1, "search `y`", &"z".repeat(500));
+        assert_eq!(long.chars().count(), 203, "{long}");
+        assert!(long.ends_with("zzz..."));
+    }
+
+    #[test]
     fn the_system_prompt_names_the_shell_and_the_check() {
         let prompt = system(&words(&["sh", "-c"]), Some("cargo check"));
         assert!(
@@ -208,6 +272,10 @@ mod tests {
             "{prompt}"
         );
         assert!(prompt.contains("Anvil runs `cargo check`"), "{prompt}");
+        assert!(
+            prompt.contains("Never ask the user to run a command"),
+            "{prompt}"
+        );
         assert!(!system(&words(&["sh", "-c"]), None).contains("Anvil runs"));
     }
 }

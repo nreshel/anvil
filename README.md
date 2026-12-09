@@ -3,8 +3,8 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 4 (the agent loop) done. See [LEARNING.md](LEARNING.md) for
-what we learned and decided.
+**Status:** Milestone 5 (repo map and context budget) done. See [LEARNING.md](LEARNING.md)
+for what we learned and decided.
 
 ## Requirements (Windows)
 
@@ -108,8 +108,31 @@ What may run without asking (`--approval`, default `[agent] approval`):
 
 It stops and asks you after `max_steps` steps, and gives up when the model repeats the
 same call or can't produce a usable reply. Ctrl+C stops it. Other flags: `--verify
-"<command>"` (`""` for none), `--max-steps`, `--show-reasoning`, `--show-results`. The
-limits are in the `[agent]` section of [anvil.toml](anvil.toml).
+"<command>"` (`""` for none), `--max-steps`, `--map-tokens` (`0` turns the repo map off),
+`--show-reasoning`, `--show-results`. The limits are in the `[agent]` section of
+[anvil.toml](anvil.toml).
+
+### What the model starts with
+
+Every run's prompt starts the same way, and stays within `[context] budget_tokens`:
+
+1. **The system prompt:** the role, the rules, the shell.
+2. **The repo map**, at the start of the first message. It lists the project's packages
+   (from `Cargo.toml`, `package.json`, `pyproject.toml`) and its definitions, with
+   signatures and line numbers, best first for the task. Rust, Python, JavaScript and
+   TypeScript are parsed with tree-sitter. It takes at most `repo_map_tokens`.
+3. **Pinned files**, then the task. Write `@path` in the task (`"fix the bug in
+   @src/parse.rs"`) and the file goes into the prompt up front.
+4. **The steps so far.** When they'd go over the budget, old tool results become one line
+   each, then the oldest steps are folded into a short "Earlier steps" list. The last two
+   steps always stay whole.
+
+Token counts come from llama-server itself (`/tokenize`); with Ollama they're estimates.
+To see the map a task would get:
+
+```powershell
+cargo run -p anvil-cli -- map --project C:\path\to\a\project "fix the config parser"
+```
 
 ## Check the server
 
@@ -136,12 +159,13 @@ anvil.toml             all configuration: server, budgets, one profile per model
 crates/anvil-config    reads and checks anvil.toml
 crates/anvil-llm       streaming chat client for OpenAI-compatible servers, structured replies
 crates/anvil-tools     the agent's five tools: the calls and their schema, and what each one does
+crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-agent     the agent loop: plan, act, verify, as a stream of events
-crates/anvil-cli       the `anvil` command: run, chat, act, probe, profiles
+crates/anvil-cli       the `anvil` command: run, map, chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone
 ```
 
-Still to come: `anvil-context`, `anvil-sandbox`, `anvil-gui`.
+Still to come: `anvil-sandbox`, `anvil-gui`.

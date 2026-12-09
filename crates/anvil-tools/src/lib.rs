@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use call::ToolCall;
 pub use error::ToolError;
+pub use list::project_files;
 pub use paths::{ProjectPath, ProjectRoot};
 
 /// Limits and settings from anvil.toml's `[tools]` section.

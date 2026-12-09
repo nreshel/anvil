@@ -27,7 +27,16 @@ extra_args = "--metrics"
 [context]
 # Token budget for one prompt: system + repo map + pinned files + history (design rule 4).
 # Separate from a profile's ctx_size, which is how much the *server* can hold.
+# Past it, old tool results are shortened, then old steps are folded into a list.
 budget_tokens = 16384
+# The repo map's share (Milestone 5): the project's packages and its definitions
+# (functions, types, classes) with line numbers, best first for the task. At most
+# half the budget; 0 turns it off. See it with `anvil map "task"`.
+repo_map_tokens = 2048
+# Files bigger than this (256 KB) are left out of the map: usually generated or minified.
+map_max_file_bytes = 262144
+# Longer signatures are cut in the map (`fn f(a: u8, ...`).
+map_signature_chars = 160
 
 [tools]
 # Limits keep one tool result from eating the budget above. When a result is cut,
