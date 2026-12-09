@@ -270,7 +270,7 @@ pub async fn run(config: &Config, profile: Option<&str>, args: RunArgs) -> Resul
         );
     }
 
-    let mut agent = Agent::new(client_for(profile)?, toolbox, settings);
+    let mut agent = Agent::new(client_for(profile)?, toolbox, settings).with_project(&project);
     if let Some(sandbox) = &sandbox {
         agent = agent.with_sandbox(sandbox.clone());
     }
@@ -465,6 +465,9 @@ impl Printer {
             AgentEvent::Reasoning(_) | AgentEvent::Token(_) => {}
             AgentEvent::Usage(stats) => self.usage.add(&stats),
             AgentEvent::Model(news) => eprintln!("{bold}{news}{reset}"),
+            AgentEvent::Confirm { text, answer } => {
+                let _ = answer.send(ask_yes_no(format!("Allow {text}?")).await?);
+            }
             AgentEvent::CloseModels {
                 open,
                 to_load,

@@ -17,8 +17,8 @@ for what we learned and decided.
 
 Run `.\scripts\build-windows.ps1 -DesktopShortcut` in PowerShell to build
 `Anvil.exe` beside `anvil.toml` and add an Anvil desktop shortcut. Double-click
-the shortcut. Under **Project**, choose **Open a folder…**, enter the full path
-and press Enter. The app remembers your recent projects. Start Ollama before
+the shortcut. Under **Project**, choose **Open a folder…** and select the folder
+in the system dialog. Anvil remembers your recent projects. Start Ollama before
 using an Ollama profile. The models and their servers are installed separately.
 
 ## Configuration
@@ -241,14 +241,26 @@ cargo run -p anvil-gui -- --demo     # a scripted run with fake events: no model
 cargo run -p anvil-gui               # the real thing, on the current folder
 ```
 
-It opens on one box: type what you want done and press Ctrl+Enter. Under the text you pick
+Type what you want done and press Enter. Under the text you pick
 the mode (**Ask** only reads, **Agent** edits and asks before commands, **Auto** runs the
 allowed commands too). The model picker defaults to **Auto model** with routing enabled.
 Choose any profile to override it, or set the everyday and coding profiles in Settings.
 See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab takes the first one.
 
-- **Left:** New task, the project, and your tasks with their status: running, needs you,
-  ready to review, done.
+- **Chats** keeps the selected conversation and its pending sandbox when you stop and
+  send a follow-up. Use **New chat** to start over. After a run, use the pencil or
+  restore button below a message to rewind the chat and pending sandbox to just before
+  that message. Applied and direct project edits stay in place.
+- **Files** opens the project or active sandbox. Use **Attach**, the plus button, or
+  drag files into Anvil. Text and code attachments share a 24 KB limit. PNG, JPEG and
+  WebP images need a vision model. The combined upload limit is 16 MiB per message.
+- **Terminal** opens a local shell and lets you add its visible output to a draft.
+  **Agent commands** shows commands run through the configured agent shell.
+- **Setup** edits project instructions, skills, command rules and hooks. Anvil reads
+  `AGENTS.md` or `AGENTS.override.md`, `.agents/skills/<name>/SKILL.md` (use `$name`),
+  literal `prefix_rule` entries in `.codex/rules/*.rules`, and command hooks in
+  `.codex/hooks.json` or `.codex/config.toml`. In writable modes it asks before running
+  hooks for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse and Stop.
 - **Middle:** the run. Your message, the plan, then what the agent did as one list: each row
   is a tool call that opens to show its output (a failed one opens by itself). A card
   stands out when it needs you: allow a command once or always, answer a question, keep
@@ -261,8 +273,9 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 
 | Keys | |
 |---|---|
-| Ctrl+Enter | Send |
-| Ctrl+N | New task |
+| Enter or Ctrl+Enter | Send |
+| Shift+Enter | Insert a new line |
+| Ctrl+N | New chat |
 | Ctrl+K | Every command, by name |
 | Esc | Close what's open, else stop the agent |
 

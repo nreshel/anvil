@@ -104,6 +104,21 @@ impl Toolbox {
         &self.settings
     }
 
+    /// An approved command hook receives its event as JSON on stdin.
+    pub async fn hook(
+        &self,
+        command: &str,
+        input: Vec<u8>,
+        timeout: u64,
+        cancel: &CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        let mut settings = self.settings.clone();
+        settings.command_timeout = settings
+            .command_timeout
+            .min(std::time::Duration::from_secs(timeout));
+        command::execute(&self.root, &settings, command, Some(input), cancel).await
+    }
+
     /// Runs one call. `cancel` stops a running command (Ctrl+C).
     ///
     /// The file tools are plain (blocking) functions: on small files they take

@@ -18,7 +18,9 @@ mod action;
 mod agent;
 mod check;
 mod event;
+mod project;
 mod prompt;
+pub use project::project_files;
 mod sort;
 
 #[cfg(test)]

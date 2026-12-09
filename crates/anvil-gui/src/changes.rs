@@ -126,6 +126,10 @@ pub struct Review {
 }
 
 impl Review {
+    pub fn working(&self) -> bool {
+        self.working.is_some()
+    }
+
     pub fn busy(&self) -> bool {
         self.loading.is_some() || self.working.is_some()
     }

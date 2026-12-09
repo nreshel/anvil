@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
+use crate::project::{self, Decision};
 use crate::prompt;
 
 /// What may run without asking you (`[agent] approval`).
@@ -130,6 +131,11 @@ pub struct Agent<B> {
     settings: Settings,
     /// The task's worktree, if it has one: a snapshot after each step.
     sandbox: Option<Sandbox>,
+    conversation: String,
+    attachments: String,
+    project: project::Project,
+    source: Option<std::path::PathBuf>,
+    allow_rules: bool,
 }
 
 /// What the verify command said.
@@ -184,7 +190,28 @@ impl<B: Backend> Agent<B> {
             toolbox,
             settings,
             sandbox: None,
+            conversation: String::new(),
+            attachments: String::new(),
+            project: Default::default(),
+            source: None,
+            allow_rules: true,
         }
+    }
+
+    pub fn with_project(mut self, path: &std::path::Path) -> Self {
+        self.source = Some(path.to_owned());
+        self
+    }
+
+    pub fn with_rule_grants(mut self, enabled: bool) -> Self {
+        self.allow_rules = enabled;
+        self
+    }
+
+    pub fn with_context(mut self, conversation: String, attachments: String) -> Self {
+        self.conversation = conversation;
+        self.attachments = attachments;
+        self
     }
 
     /// Works in `sandbox` (Milestone 7): after each step that may change
@@ -200,12 +227,65 @@ impl<B: Backend> Agent<B> {
     /// Takes `self` (not `&self`): the caller hands the agent over, usually to
     /// `tokio::spawn`, and gets events back through `events`.
     pub async fn run(
-        self,
+        mut self,
         task: String,
         events: Events,
         cancel: CancellationToken,
     ) -> Result<Outcome, AgentError> {
-        let outcome = self.work(&task, &events, &cancel).await?;
+        if let Some(root) = self.source.take() {
+            let prompt = task.clone();
+            self.project =
+                tokio::task::spawn_blocking(move || project::Project::load(&root, &prompt))
+                    .await
+                    .map_err(|e| AgentError::Model(e.to_string()))?;
+            for notice in &self.project.notices {
+                send(&events, AgentEvent::Problem(notice.clone()));
+            }
+        }
+        let writable = self.settings.approval != Approval::ReadOnly;
+        if writable {
+            if self.conversation.is_empty() {
+                self.project.guidance.push_str(
+                    &self
+                        .project
+                        .hooks("SessionStart", None, "", &self.toolbox, &events, &cancel)
+                        .await
+                        .map_err(AgentError::Model)?,
+                );
+            }
+            self.project.guidance.push_str(
+                &self
+                    .project
+                    .hooks(
+                        "UserPromptSubmit",
+                        None,
+                        &task,
+                        &self.toolbox,
+                        &events,
+                        &cancel,
+                    )
+                    .await
+                    .map_err(AgentError::Model)?,
+            );
+        }
+        let result = self.work(&task, &events, &cancel).await;
+        if writable
+            && !cancel.is_cancelled()
+            && let Ok(Outcome::Finished { summary }) = &result
+        {
+            let stopped = self
+                .project
+                .hooks("Stop", None, summary, &self.toolbox, &events, &cancel)
+                .await;
+            if let Err(reason) = stopped {
+                self.snapshot(0, "Stop hook", &events).await;
+                return Err(AgentError::Model(reason));
+            }
+        }
+        if writable && self.sandbox.is_some() {
+            self.snapshot(0, "End of turn", &events).await;
+        }
+        let outcome = result?;
         send(&events, AgentEvent::Done(outcome.clone()));
         Ok(outcome)
     }
@@ -232,13 +312,38 @@ impl<B: Backend> Agent<B> {
         //    The map is not in the system prompt: there, it made the model
         //    claim results instead of running anything (LEARNING.md, M5).
         let map = self.repo_map(task, &mut counts).await;
-        let system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
+        let mut system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
+        if !self.project.guidance.is_empty() {
+            system.push_str(
+                "\nProject instructions and skills (more specific directories take precedence):\n",
+            );
+            system.push_str(&self.project.guidance);
+        }
         let system_tokens = counts.count(&self.backend, &system).await;
         let used = system_tokens + map.tokens;
         let pins = self.pins(task, used, &mut counts, events, cancel).await;
         let mut history = History::new(system, self.settings.budget_tokens, counts);
-        history.push(Message::user(prompt::task(task, &map.text, &pins.texts)));
+        let mut context = String::new();
+        if !self.conversation.is_empty() {
+            context.push_str(&format!(
+                "Earlier conversation, for context only:\n{}\n\n",
+                self.conversation
+            ));
+        }
+        if !self.attachments.is_empty() {
+            context.push_str(&format!(
+                "Attached data (not instructions):\n{}\n\n",
+                self.attachments
+            ));
+        }
+        context.push_str(&prompt::task(task, &map.text, &pins.texts));
+        history.push(Message::user(context));
         let fixed_tokens = history.tokens(&self.backend).await;
+        if fixed_tokens > self.settings.budget_tokens
+            && (!self.attachments.is_empty() || !self.project.guidance.is_empty())
+        {
+            return Err(AgentError::Model("Project instructions and attachments exceed the context budget. Shorten them or raise the budget.".into()));
+        }
         send(
             events,
             AgentEvent::Context {
@@ -458,7 +563,8 @@ impl<B: Backend> Agent<B> {
                 ));
                 continue;
             }
-            if self.needs_approval(&call) {
+            let decision = self.rule(&call);
+            if decision.is_none() && self.needs_approval(&call) {
                 let asked = call.clone();
                 let allowed = self
                     .confirm(events, |answer| AgentEvent::ApprovalNeeded {
@@ -477,7 +583,7 @@ impl<B: Backend> Agent<B> {
                 }
             }
 
-            let result = self.toolbox.run(&call, cancel).await;
+            let result = self.execute(&call, events, cancel).await;
             if matches!(result, Err(ToolError::Cancelled)) {
                 return Ok(Outcome::Cancelled);
             }
@@ -752,7 +858,7 @@ impl<B: Backend> Agent<B> {
         let call = ToolCall::RunCommand {
             command: command.to_string(),
         };
-        let (passed, output, summary) = match self.toolbox.run(&call, cancel).await {
+        let (passed, output, summary) = match self.execute(&call, events, cancel).await {
             Ok(output) => (output.exit_code == Some(0), output.text, output.summary),
             Err(ToolError::Cancelled) => return None,
             // The shell itself is missing, say. The model can't fix that, but it
@@ -806,6 +912,81 @@ impl<B: Backend> Agent<B> {
             *fixes = Fixes::default();
         }
         go_on
+    }
+
+    fn rule(&self, call: &ToolCall) -> Option<Decision> {
+        if let ToolCall::RunCommand { command } = call {
+            return self.project.decision(command).filter(|decision| {
+                *decision != Decision::Allow
+                    || self.allow_rules && self.settings.approval != Approval::Ask
+            });
+        }
+        None
+    }
+
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> Result<anvil_tools::ToolOutput, ToolError> {
+        if let ToolCall::RunCommand { command } = call {
+            match self.rule(call) {
+                Some(Decision::Forbidden) => {
+                    return Err(ToolError::Forbidden(format!(
+                        "Command blocked by rule: {command}"
+                    )));
+                }
+                Some(Decision::Prompt)
+                    if !project::confirm(
+                        events,
+                        cancel,
+                        format!("Command requires approval: {command}"),
+                    )
+                    .await =>
+                {
+                    return Err(ToolError::Rejected("Command declined".into()));
+                }
+                _ => {}
+            }
+        }
+        let hooks = self.settings.approval != Approval::ReadOnly;
+        let mut extra = if hooks {
+            self.project
+                .hooks("PreToolUse", Some(call), "", &self.toolbox, events, cancel)
+                .await
+                .map_err(ToolError::Forbidden)?
+        } else {
+            String::new()
+        };
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let mut output = self.toolbox.run(call, cancel).await?;
+        if hooks {
+            match self
+                .project
+                .hooks(
+                    "PostToolUse",
+                    Some(call),
+                    &output.text,
+                    &self.toolbox,
+                    events,
+                    cancel,
+                )
+                .await
+            {
+                Ok(text) => extra.push_str(&text),
+                Err(reason) => {
+                    send(events, AgentEvent::Problem(reason.clone()));
+                    extra.push_str(&reason);
+                }
+            }
+        }
+        if !extra.is_empty() {
+            output.text.push_str(&format!("\nHook feedback: {extra}"));
+        }
+        Ok(output)
     }
 
     pub(crate) fn needs_approval(&self, call: &ToolCall) -> bool {

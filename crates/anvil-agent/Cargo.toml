@@ -16,6 +16,8 @@ schemars.workspace = true
 anvil-sandbox.workspace = true
 # The problems in a failed check's output (check.rs).
 regex.workspace = true
+toml.workspace = true
+shlex.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).

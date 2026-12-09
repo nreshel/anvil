@@ -728,14 +728,14 @@ pub fn row<R>(
             egui::StrokeKind::Inside,
         );
     }
-    let inner = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(9.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
-            contents,
-        )
-        .inner;
+    // The parent already advanced by the full row height. A scope_builder
+    // would advance it a second time to the shorter inner content rectangle.
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(9.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let inner = contents(&mut child);
     (response, inner)
 }
 

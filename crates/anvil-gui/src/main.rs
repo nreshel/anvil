@@ -7,6 +7,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod attachments;
 mod changes;
 mod demo;
 mod diff;
@@ -14,6 +15,7 @@ mod models;
 mod palette;
 mod status;
 mod task;
+mod terminal;
 mod theme;
 mod thread;
 mod view;

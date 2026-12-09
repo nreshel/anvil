@@ -21,7 +21,7 @@ pub enum Command {
 }
 
 pub const COMMANDS: &[(Command, &str)] = &[
-    (Command::NewTask, "New task"),
+    (Command::NewTask, "New chat"),
     (Command::Stop, "Stop the agent"),
     (Command::ToggleChanges, "Show or hide the Changes panel"),
     (Command::Apply, "Apply the changes to my project"),
