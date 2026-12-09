@@ -4,6 +4,8 @@
 //! `anvil-gui --demo` plays a scripted run with fake events: no model, no
 //! server, for trying the window out.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod changes;
 mod demo;

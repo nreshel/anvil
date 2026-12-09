@@ -21,7 +21,14 @@ impl KeepAlive {
     /// won't start: the commands still run, only without the head start.
     pub fn start(command: &[String]) -> Option<Self> {
         let (program, args) = command.split_first()?;
-        let started = Command::new(program)
+        let mut child = Command::new(program);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            child.creation_flags(CREATE_NO_WINDOW);
+        }
+        let started = child
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())

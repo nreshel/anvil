@@ -2,3 +2,6 @@
 # These lines catch it if someone builds without that config.
 /target/
 /exercises/*/target/
+# Desktop packages built locally.
+/Anvil.exe
+/dist/

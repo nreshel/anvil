@@ -13,6 +13,14 @@ for what we learned and decided.
 - llama.cpp `llama-server` (CUDA build) and a GGUF model, or Ollama. Paths and models are
   set in [anvil.toml](anvil.toml).
 
+## Open the Windows app
+
+Run `.\scripts\build-windows.ps1 -DesktopShortcut` in PowerShell to build
+`Anvil.exe` beside `anvil.toml` and add an Anvil desktop shortcut. Double-click
+the shortcut. Under **Project**, choose **Open a folder…**, enter the full path
+and press Enter. The app remembers your recent projects. Start Ollama before
+using an Ollama profile. The models and their servers are installed separately.
+
 ## Configuration
 
 Everything lives in [anvil.toml](anvil.toml). Each model has a **profile**

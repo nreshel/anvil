@@ -1,0 +1,44 @@
+# Build the desktop app beside its configuration. Run from any folder.
+[CmdletBinding()]
+param([switch]$DesktopShortcut)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+Push-Location $root
+try {
+    $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read the Cargo workspace.' }
+    $release = Join-Path $metadata.target_directory 'release'
+    New-Item -ItemType Directory -Force -Path $release | Out-Null
+    $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    $rc = Get-ChildItem "$sdk\*\x64\rc.exe" | Sort-Object FullName | Select-Object -Last 1
+    if (-not $rc) { throw 'Install the Windows SDK resource compiler with Visual Studio Build Tools.' }
+    $resource = Join-Path $release 'anvil-icon.res'
+    Push-Location "$PSScriptRoot\packaging"
+    try {
+        & $rc.FullName /nologo /fo $resource Anvil.rc
+        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the icon.' }
+    } finally {
+        Pop-Location
+    }
+
+    cargo rustc --release --locked -p anvil-gui --bin anvil-gui -- -C "link-arg=$resource"
+    if ($LASTEXITCODE -ne 0) { throw 'The Anvil release build failed.' }
+    $app = Join-Path $root 'Anvil.exe'
+    Copy-Item -LiteralPath "$release\anvil-gui.exe" -Destination $app
+    Write-Output $app
+    if ($DesktopShortcut) {
+        $desktop = [Environment]::GetFolderPath('DesktopDirectory')
+        $link = Join-Path $desktop 'Anvil.lnk'
+        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
+        if ((Test-Path -LiteralPath $link) -and $shortcut.TargetPath -ne $app) {
+            throw "Another shortcut already uses $link"
+        }
+        $shortcut.TargetPath = $app
+        $shortcut.WorkingDirectory = $root
+        $shortcut.IconLocation = "$app,0"
+        $shortcut.Save()
+        Write-Output $link
+    }
+} finally {
+    Pop-Location
+}

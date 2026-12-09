@@ -168,6 +168,14 @@ impl App {
 
         let cwd = std::env::current_dir().unwrap_or_default();
         let loaded = Config::find(options.config.as_deref(), &cwd)
+            .or_else(|error| {
+                // Explorer and desktop shortcuts may start in a different directory.
+                std::env::current_exe()
+                    .ok()
+                    .map(|exe| exe.with_file_name("anvil.toml"))
+                    .filter(|path| path.is_file())
+                    .ok_or(error)
+            })
             .and_then(|path| Config::load(&path).map(|config| (config, path)));
         let (config, config_error) = match loaded {
             Ok(loaded) => (Some(loaded), None),

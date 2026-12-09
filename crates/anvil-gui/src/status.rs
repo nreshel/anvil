@@ -26,7 +26,14 @@ impl Gpu {
         // A plain thread: it only waits for a program now and then.
         std::thread::spawn(move || {
             loop {
-                let output = Command::new("nvidia-smi")
+                let mut child = Command::new("nvidia-smi");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    child.creation_flags(CREATE_NO_WINDOW);
+                }
+                let output = child
                     .args([
                         "--query-gpu=memory.used,memory.total",
                         "--format=csv,noheader,nounits",

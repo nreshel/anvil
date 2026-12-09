@@ -19,7 +19,14 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, SandboxError> {
 /// UTF-8).
 pub(crate) fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, SandboxError> {
     tracing::debug!(dir = %dir.display(), ?args, "git");
-    let output = Command::new("git")
+    let mut child = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        child.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = child
         .arg("-C")
         .arg(dir)
         .args(args)
