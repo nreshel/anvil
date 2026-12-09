@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use tokio::sync::mpsc;
 
-use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Sandbox, Settings, describe};
+use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Router, Sandbox, Settings, describe};
 use anvil_config::{Config, Profile, REASONING_EFFORTS};
 use anvil_llm::Strategy;
 use anvil_tools::{ToolCall, Toolbox};
@@ -58,6 +58,14 @@ pub struct RunArgs {
     /// Override the profile's reasoning effort for this run
     #[arg(long, value_parser = REASONING_EFFORTS)]
     reasoning_effort: Option<String>,
+
+    /// Reasoning effort for the plan (the router; default: the profile's)
+    #[arg(long, value_parser = REASONING_EFFORTS)]
+    plan_effort: Option<String>,
+
+    /// Reasoning effort while a check is failing (the router; default: the profile's)
+    #[arg(long, value_parser = REASONING_EFFORTS)]
+    fix_effort: Option<String>,
 
     /// Also show the model's reasoning (dimmed)
     #[arg(long)]
@@ -108,6 +116,7 @@ fn settings(
     sandboxed: bool,
 ) -> Result<Settings> {
     let mut settings = agent_settings(config, profile, args.reasoning_effort.as_deref())?;
+    route(&mut settings.router, &args.plan_effort, &args.fix_effort);
     if let Some(max_steps) = args.max_steps {
         if max_steps == 0 {
             bail!("--max-steps must be more than 0");
@@ -272,6 +281,16 @@ struct Printer {
     usage: Usage,
 }
 
+/// `--plan-effort` and `--fix-effort`, over the profile's router.
+pub fn route(router: &mut Router, plan: &Option<String>, fix: &Option<String>) {
+    if plan.is_some() {
+        router.plan.clone_from(plan);
+    }
+    if fix.is_some() {
+        router.fix.clone_from(fix);
+    }
+}
+
 /// The run's token counts, added up over every model reply.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Usage {
@@ -280,6 +299,14 @@ pub struct Usage {
     pub cached: u64,
     pub generated: u64,
     pub model_seconds: f64,
+    /// The cache check (Milestone 10): after the first reply, the prompt
+    /// tokens the previous request already sent, and how many of them the
+    /// server took from its cache. Equal when caching works.
+    pub reusable: u64,
+    pub reused: u64,
+    /// Generating only, at the speed the server reported.
+    pub generation_seconds: f64,
+    last_prompt: Option<u32>,
 }
 
 impl Usage {
@@ -289,6 +316,19 @@ impl Usage {
         self.cached += u64::from(stats.cached_tokens.unwrap_or(0));
         self.generated += u64::from(stats.generated_tokens.unwrap_or(0));
         self.model_seconds += stats.elapsed.as_secs_f64();
+        // The conversation only grows (until old steps are folded), so the
+        // previous prompt is the part this one could take from the cache.
+        if let (Some(previous), Some(prompt)) = (self.last_prompt, stats.prompt_tokens) {
+            let reusable = previous.min(prompt);
+            self.reusable += u64::from(reusable);
+            self.reused += u64::from(stats.cached_tokens.unwrap_or(0).min(reusable));
+        }
+        self.last_prompt = stats.prompt_tokens;
+        if let (Some(generated), Some(speed)) = (stats.generated_tokens, stats.tokens_per_second)
+            && speed > 0.0
+        {
+            self.generation_seconds += f64::from(generated) / speed;
+        }
     }
 
     /// "12 replies · 48,210 prompt tokens (41,002 from cache) · 1,904 generated · 38 s in the model"
@@ -452,4 +492,37 @@ async fn ask_line(prompt: String) -> Result<String> {
     .await
     .context("the input thread stopped")??;
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Usage;
+    use anvil_llm::Stats;
+
+    fn reply(prompt: u32, cached: u32) -> Stats {
+        Stats {
+            prompt_tokens: Some(prompt),
+            cached_tokens: Some(cached),
+            generated_tokens: Some(100),
+            tokens_per_second: Some(50.0),
+            ..Stats::default()
+        }
+    }
+
+    #[test]
+    fn reuse_is_measured_against_the_previous_prompt() {
+        let mut usage = Usage::default();
+        // The first reply has nothing before it: nothing counts as reusable.
+        usage.add(&reply(1000, 300));
+        assert_eq!((usage.reusable, usage.reused), (0, 0));
+        // The second could reuse the first's 1000 tokens; the cache had 900.
+        usage.add(&reply(1500, 900));
+        assert_eq!((usage.reusable, usage.reused), (1000, 900));
+        // Old steps folded: a shorter prompt. Only its length could be reused,
+        // and more cached than that (the last reply's tokens) counts no more.
+        usage.add(&reply(1200, 1400));
+        assert_eq!((usage.reusable, usage.reused), (2200, 2100));
+        // 3 replies of 100 tokens at 50 tokens/s.
+        assert_eq!(usage.generation_seconds, 6.0);
+    }
 }

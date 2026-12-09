@@ -17,11 +17,11 @@ use anvil_agent::{Agent, AgentEvent, Approval, Outcome};
 use anvil_config::{Config, Profile, REASONING_EFFORTS};
 use anvil_eval::{EvalError, Report, RunResult, Task, load_all};
 use anvil_llm::CancellationToken;
-use anvil_tools::{ToolCall, Toolbox};
+use anvil_tools::{KeepAlive, ToolCall, Toolbox};
 
 use crate::act::cancel_on_ctrl_c;
 use crate::chat::Style;
-use crate::run::Usage;
+use crate::run::{Usage, route};
 use anvil_setup::{Build, agent_settings, client_for, tool_settings};
 
 #[derive(Args)]
@@ -56,6 +56,14 @@ pub struct EvalArgs {
     /// Override the profile's reasoning effort
     #[arg(long, value_parser = REASONING_EFFORTS)]
     reasoning_effort: Option<String>,
+
+    /// Reasoning effort for the plan (the router; default: the profile's)
+    #[arg(long, value_parser = REASONING_EFFORTS)]
+    plan_effort: Option<String>,
+
+    /// Reasoning effort while a check is failing (the router; default: the profile's)
+    #[arg(long, value_parser = REASONING_EFFORTS)]
+    fix_effort: Option<String>,
 }
 
 /// Where an `anvil eval` gets its configuration.
@@ -87,6 +95,9 @@ pub async fn run(setup: Setup<'_>, args: EvalArgs) -> Result<()> {
     }
     let style = Style::detect();
     let cancel = cancel_on_ctrl_c();
+    // One for the whole eval: each run's toolbox has its own, but between runs
+    // the shell (WSL) could shut down and take minutes to start again.
+    let _awake = KeepAlive::start(&setup.config.tools.keep_alive);
     if args.self_test {
         return self_test(setup.config, &tasks, &cancel, style).await;
     }
@@ -154,6 +165,7 @@ async fn run_once(
 
     let toolbox = Toolbox::new(&work, tool_settings(&config.tools, Build::Eval))?;
     let mut settings = agent_settings(config, setup.profile, args.reasoning_effort.as_deref())?;
+    route(&mut settings.router, &args.plan_effort, &args.fix_effort);
     // Alone: only the allowed commands run; everything else is refused.
     settings.approval = Approval::Auto;
     settings.allowed_commands.extend(task.allow.iter().cloned());
@@ -218,6 +230,9 @@ async fn run_once(
         seconds,
         model_seconds: tally.usage.model_seconds,
         refused: tally.refused,
+        reusable_tokens: tally.usage.reusable,
+        reused_tokens: tally.usage.reused,
+        generation_seconds: tally.usage.generation_seconds,
     })
 }
 

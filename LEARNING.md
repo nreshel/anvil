@@ -1908,3 +1908,146 @@ test fails first if you forget the name?
 Long lines are cut off in the side-by-side diff. Make both columns scroll sideways, together
 (hint: one horizontal `ScrollArea` around both, or two that share an offset). Check it with a
 picture: `ANVIL_SCREENSHOTS`, and a demo whose line is 200 characters long.
+
+## Milestone 10: performance (2026-12-09)
+
+### What we built and why
+
+The plan's last milestone: make Anvil faster on the same GPU, and prove every change with
+the evals of Milestone 8. Four parts:
+
+- **A prompt-cache check.** llama-server keeps the last conversation in its KV cache, so a
+  request that starts like the previous one only has to read the new part. The eval
+  reported "77% of prompt tokens from the cache", but that mixes two things: the first
+  request of a run can't reuse much, and the later ones should reuse almost everything.
+  Now each run also records, for every request after the first, how many prompt tokens
+  the previous request already had (**reusable**) and how many of those came from the
+  cache (**reused**). Reused over reusable is the cache doing its job.
+- **Generation speed**, apart from reading the prompt: generated tokens at the speed the
+  server reports. Speculative decoding should move this number and nothing else.
+- **Speculative decoding without a draft model.** The usual kind needs a small model with
+  the same vocabulary to guess ahead; gpt-oss-20b has none (its sibling is bigger). But
+  llama-server can also guess from **n-grams**: when the last few tokens appeared before in
+  the context, it proposes what followed them then, and the big model checks all the
+  guesses in one pass. A coding agent copies a lot (a search/replace edit repeats the line
+  it read), so the guesses should often be right.
+- **A model router.** One 20B model fills this GPU, and loading another takes seconds, so
+  the router doesn't pick a model: it picks **how hard the model thinks**, per phase of a
+  run. The plan, the steps, and the steps after a failed check can each have their own
+  reasoning effort (`plan_reasoning_effort`, `fix_reasoning_effort` in a profile, or
+  `--plan-effort` / `--fix-effort`).
+- **WSL kept awake** (found on the way, and the biggest win in seconds). Milestone 8 left
+  a mystery: two runs spent minutes "outside the model". The first try at this
+  milestone's baseline showed the same, and the server's log had a 3-minute gap with no
+  request. Running `ps` in WSL at that moment took 2 minutes itself: WSL had shut down
+  (it does, soon after its last process ends), and starting it again waits for a systemd
+  user session that fails on this machine. Now `[tools] keep_alive` names a command that
+  runs from a task's first command to its end (`wsl.exe -e cat`), and `anvil eval` holds
+  one for the whole eval.
+
+### Concepts: Rust
+
+- **`Drop` as cleanup (RAII).** `KeepAlive` stops its process in `drop`: closing the pipe,
+  then killing it if it hasn't ended within half a second. Whoever holds it doesn't have
+  to remember: the process ends when the value does, on every path out, errors and
+  Ctrl+C included. `let _awake = KeepAlive::start(..)` keeps it for the whole function;
+  `let _ = ...` would drop it at once (a classic trap: `_` isn't a name).
+- **`Arc<OnceLock<T>>`: start once, on first use, shared.** `Toolbox` is `Clone`; its
+  clones share one keep-alive, started by whichever runs the first command, stopped when
+  the last clone is dropped. `OnceLock::get_or_init` runs the start at most once, even
+  from two threads.
+- **`#[serde(default)]` on a whole struct.** Reports saved before Milestone 10 have no
+  `reusable_tokens`; the attribute fills every missing field from `Default`, so old
+  reports still load and compare.
+- **An exhaustive `match`.** `Router::sampling` picks the effort
+  with `match phase { Plan => .., Act => &None, Fix => .. }`, then falls back with
+  `Option::or_else`. A new phase added later won't compile until the match covers it.
+
+### Measured (2026-12-09, gpt-oss-20b, reasoning low, 12 tasks × 2 runs)
+
+**The baseline, with WSL kept awake** (`m10-baseline`): 14 of 24 runs passed (58%), 4.4
+steps and 10,401 tokens per run, **22 s per run**, 89 tokens/s generating.
+
+- **Seconds per run**: Milestone 8's baseline took 33 s per run, with two runs stuck
+  minutes on a WSL boot. Now no run waited on WSL, and the slowest took 52 s.
+- **The cache works.** Of the prompt tokens a request could have taken from the cache, it
+  took **98%**. The overall rate (81%) is lower only because each run's first request
+  has little to reuse: the system prompt, and nothing more. So the prompt is already
+  cache-friendly: the conversation only grows, the repo map and pinned files come first
+  and don't change, and old steps are folded rarely.
+
+**Speculative decoding** (`--spec-type ngram-mod`, the same code): 15 of 24 (62%), 21 s
+per run, **88 tokens/s**. No faster. Over the eval, the model accepted 3,310 of 22,975
+drafted tokens (14%); the median request accepted 3%. Edits that copy a line reach 88%,
+but most of what gpt-oss generates is its reasoning, new text with nothing to copy, and
+checking wrong guesses costs what right ones save. Off.
+
+**The router** (`--plan-effort medium --fix-effort medium`, steps still low): 14 of 24 (58%)
+again, but **3.1 steps and 7,525 tokens per run** (4.4 and 10,401 before: 28% fewer
+tokens), 22 s. How the runs failed:
+
+| | Baseline | Router |
+|--|----------|--------|
+| Stuck: the check kept failing | 5 | 1 |
+| Asked the user | 1 | 4 |
+| Finished, but the hidden check failed | 4 | 5 |
+
+Thinking harder while a check fails gets the model unstuck; it then asks for help more
+often instead. And one surprise: the cache reused **89%** instead of 98%. gpt-oss's chat
+template writes the reasoning effort into the system message (`Reasoning: medium`), so
+switching effort changes the very first tokens of the prompt, and the server reads the
+whole prompt again. Reading a prompt is fast here (thousands of tokens a second), so it
+cost no time, but on a slower GPU it would.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 98 | **The cache is checked as reuse of the previous prompt** (delegated), not only as a share of all prompt tokens. | The share mixes in each run's first request; reuse says whether the cache does its job (98%). |
+| 99 | **`[tools] keep_alive` keeps WSL awake** from a task's first command to its end; `anvil eval` holds one throughout. | A WSL boot cost up to 2 minutes here. Starting on the first command keeps `anvil map` and read-only runs from waking WSL. |
+| 100 | **WSL's own setup is left alone**; the user decides. | Its systemd user session failing is the root cause, but it's the machine's configuration, not Anvil's. |
+| 101 | **Speculative decoding stays off.** | `ngram-mod` was no faster (88 vs 89 tokens/s): 14% of drafts accepted. There is no small draft model for gpt-oss. |
+| 102 | **The router picks a reasoning effort per phase, not a model.** | One 20B model fills the GPU, and loading a model takes 2 min 40 s here. |
+| 103 | **The router is off by default** (`plan_reasoning_effort`, `fix_reasoning_effort`, or `--plan-effort`, `--fix-effort`). | Same pass rate; fewer tokens, but within what 24 runs can tell; and it costs cache reuse with gpt-oss. |
+
+Tests: 222 on Windows (6 new) and 221 on Linux in WSL. Clippy and fmt are clean.
+
+### Still open
+
+- **24 runs can't see small changes.** Two runs per task moves the rate 4 points per run;
+  telling 58% from 62% needs about 10 times as many runs (an eval of 5 runs per task
+  takes about 30 minutes). Every comparison in this milestone is within that noise,
+  except time and cache reuse, which are measured per request.
+- **WSL's systemd user session fails to start** ("Failed to start the systemd user
+  session for 'rod'"). `keep_alive` works around it, but a cold WSL still waits 2 minutes.
+- **Asking instead of reading** is still the most common failure, with the router more so.
+- `ngram-simple` (drafts only after a 12-token match) wasn't tried; it might waste fewer
+  guesses on reasoning.
+
+### Try it yourself
+
+```powershell
+cargo run -p anvil-cli -- eval --runs 2 --label mine --baseline evals\results\m10-baseline-1796840183.json
+cargo run -p anvil-cli -- eval --plan-effort medium --fix-effort medium --label routed
+cargo run -p anvil-cli -- run --fix-effort medium "make the tests pass"
+```
+
+To try speculative decoding, add `--spec-type ngram-mod` to `[server] extra_args` in
+anvil.toml and restart the server; the eval prints the generation speed.
+
+### Exercises (Milestone 10)
+
+#### 1. The other n-gram drafter
+
+Add `--spec-type ngram-simple` to `[server] extra_args`, restart llama-server and run the
+eval with a `--baseline`. Before you look: will more or fewer drafts be accepted than with
+`ngram-mod`, and will it be faster? (`ngram-simple` drafts only when the last 12 tokens
+appeared before.) Then count the acceptance in the server's log: it prints `draft
+acceptance` per request.
+
+#### 2. Cache reuse per phase
+
+`Usage` measures reuse per run. Make it per phase (plan, act, fix), to see that the router's
+lost reuse is at the switches between efforts. What has to carry the phase from the agent
+to the counter? (Hint: `AgentEvent::Usage` carries only the `Stats` today.) Write the test
+first, like `reuse_is_measured_against_the_previous_prompt`.

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anvil_agent::{Approval, MapSettings, Settings};
+use anvil_agent::{Approval, MapSettings, Router, Settings};
 use anvil_config::{
     BackendKind, Config, ContextConfig, Profile, StructuredOutput, ToolsConfig, sampling_problems,
 };
@@ -125,6 +125,7 @@ pub fn tool_settings(config: &ToolsConfig, build: Build) -> anvil_tools::Setting
             .collect(),
         command_timeout: Duration::from_secs(config.command_timeout_secs),
         command_max_output_bytes: config.command_max_output_bytes,
+        keep_alive: config.keep_alive.clone(),
     }
 }
 
@@ -171,6 +172,10 @@ pub fn agent_settings(
         verify_command: (!verify.is_empty()).then(|| verify.to_string()),
         strategy: profile_strategy(profile),
         sampling: sampling_for(profile, None, None, reasoning_effort)?,
+        router: Router {
+            plan: profile.plan_reasoning_effort.clone(),
+            fix: profile.fix_reasoning_effort.clone(),
+        },
     })
 }
 

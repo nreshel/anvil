@@ -13,6 +13,7 @@ mod call;
 mod command;
 mod edit;
 mod error;
+mod keep_alive;
 mod list;
 mod paths;
 mod read;
@@ -25,12 +26,14 @@ mod text;
 mod fixture;
 
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 pub use call::ToolCall;
 pub use error::ToolError;
+pub use keep_alive::KeepAlive;
 pub use list::project_files;
 pub use paths::{ProjectPath, ProjectRoot};
 
@@ -54,6 +57,11 @@ pub struct Settings {
     pub command_timeout: Duration,
     /// Output kept per stream (stdout and stderr): its first and last half.
     pub command_max_output_bytes: usize,
+    /// A command kept running from the first `run_command` until the toolbox
+    /// is dropped, e.g. `["wsl.exe", "-e", "cat"]` so WSL doesn't shut down
+    /// between commands. It gets a pipe as input, closed at the end. Empty:
+    /// none.
+    pub keep_alive: Vec<String>,
 }
 
 /// What a tool did.
@@ -74,6 +82,8 @@ pub struct ToolOutput {
 pub struct Toolbox {
     root: ProjectRoot,
     settings: Settings,
+    /// Started by the first command, shared by clones, stopped with the last.
+    keep_alive: Arc<OnceLock<Option<KeepAlive>>>,
 }
 
 impl Toolbox {
@@ -81,6 +91,7 @@ impl Toolbox {
         Ok(Self {
             root: ProjectRoot::new(project)?,
             settings,
+            keep_alive: Arc::default(),
         })
     }
 
@@ -128,6 +139,8 @@ impl Toolbox {
                 replace,
             } => edit::edit(root, settings, path, search, replace),
             ToolCall::RunCommand { command } => {
+                self.keep_alive
+                    .get_or_init(|| KeepAlive::start(&settings.keep_alive));
                 command::run_command(root, settings, command, cancel).await
             }
         }

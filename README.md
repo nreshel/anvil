@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 9 (the window) done. See [LEARNING.md](LEARNING.md)
+**Status:** all ten milestones done; the last was Milestone 10 (performance). See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
 ## Requirements (Windows)
@@ -85,7 +85,8 @@ no answer means no). The five tools:
 No tool goes outside the project folder or into `.git`. The limits and the shell are in
 the `[tools]` section of [anvil.toml](anvil.toml). Commands run in WSL's Ubuntu by default,
 which needs its own Rust for `cargo` commands (`rustup` inside Ubuntu); a Git Bash line is
-there to switch to.
+there to switch to. `keep_alive` keeps WSL running while a task runs commands: WSL shuts
+down when nothing runs in it, and starting it again can take minutes.
 
 ## Run the agent
 
@@ -201,6 +202,11 @@ cargo run -p anvil-cli -- eval --self-test                 # no model: are the t
 cargo run -p anvil-cli -- eval --runs 2 --label my-change  # all tasks, twice each
 cargo run -p anvil-cli -- eval --baseline evals\results\<earlier>.json
 ```
+
+Each summary also says how much of what the server could have kept in its KV cache it did
+reuse (98% when caching works), and how fast the model generates. `--plan-effort` and
+`--fix-effort` try the router: another reasoning effort for the plan and for fixing a
+failed check.
 
 See [evals/README.md](evals/README.md) for the task format.
 

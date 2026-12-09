@@ -61,6 +61,11 @@ fuzzy_min_similarity = 0.9
 shell = ["wsl.exe", "-e", "env", "CARGO_TARGET_DIR=/home/rod/.cache/anvil/target/{build}", "bash", "-lc"]
 # Git Bash instead (runs your Windows tools):
 # shell = ['C:\Program Files\Git\bin\bash.exe', "-lc"]
+# Kept running from a task's first command to its end (Milestone 10). WSL shuts down
+# soon after its last process ends, and starting again took up to 2 minutes here (its
+# systemd user session fails to start). `cat` waits on a pipe Anvil closes at the end.
+# With Git Bash: leave it out.
+keep_alive = ["wsl.exe", "-e", "cat"]
 # A command still running after this long is stopped, with everything it started.
 command_timeout_secs = 300
 # Output kept per stream (stdout, stderr): the first and last half of this many bytes,
@@ -156,6 +161,10 @@ temperature = 1.0
 top_p = 1.0
 # How long gpt-oss thinks before answering: "low", "medium" or "high".
 reasoning_effort = "low"
+# The router (Milestone 10): another effort for the plan, and for the steps
+# while a check is failing. Left out: reasoning_effort.
+# plan_reasoning_effort = "medium"
+# fix_reasoning_effort = "medium"
 
 # How tool calls and other structured replies are forced into shape (Milestone 2):
 # "schema" (a JSON-schema grammar, with the schema shown in the prompt) or "tools"

@@ -15,7 +15,7 @@ use anvil_tools::{ToolCall, Toolbox};
 use tokio::sync::mpsc;
 
 use crate::agent::{Fixes, allowed};
-use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Sandbox, Settings};
+use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Router, Sandbox, Settings};
 
 /// A fake model: hands out prepared replies in order, and keeps every request
 /// so a test can check what the model was shown.
@@ -73,6 +73,7 @@ fn settings() -> Settings {
         verify_command: None,
         strategy: Strategy::Schema,
         sampling: Sampling::default(),
+        router: Router::default(),
     }
 }
 
@@ -91,6 +92,7 @@ fn toolbox(project: &Path) -> Toolbox {
         shell,
         command_timeout: Duration::from_secs(30),
         command_max_output_bytes: 4000,
+        keep_alive: Vec::new(),
     };
     Toolbox::new(project, settings).unwrap()
 }
@@ -739,6 +741,40 @@ async fn fixes_that_go_nowhere_stop_and_ask() {
             "done Stuck { reason: \"`exit 1` failed 2 times in a row without fewer problems, and you said stop\" }"
         ]
     );
+}
+
+#[tokio::test]
+async fn the_router_picks_an_effort_per_phase() {
+    let routed = Settings {
+        approval: Approval::Auto,
+        verify_command: Some("exit 1".into()),
+        max_fix_attempts: 2,
+        sampling: Sampling {
+            reasoning_effort: Some("low".into()),
+            ..Sampling::default()
+        },
+        router: Router {
+            plan: Some("high".into()),
+            fix: Some("medium".into()),
+        },
+        ..settings()
+    };
+    let first = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let second = r#"{"tool": "edit", "path": "a.txt", "search": "bye", "replace": "hi"}"#;
+    let (run, _project) = play(
+        routed,
+        vec![says(PLAN), says(first), says(second), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    let efforts: Vec<Option<&str>> = run
+        .requests
+        .iter()
+        .map(|request| request.sampling.reasoning_effort.as_deref())
+        .collect();
+    // The plan; the first edit (nothing failing yet); the edit after the
+    // check failed.
+    assert_eq!(efforts, [Some("high"), Some("low"), Some("medium")]);
 }
 
 #[test]

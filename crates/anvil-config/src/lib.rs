@@ -87,6 +87,10 @@ pub struct ToolsConfig {
     pub command_timeout_secs: u64,
     /// Output kept per stream (stdout and stderr): its first and last half.
     pub command_max_output_bytes: usize,
+    /// A command kept running while a task runs commands (Milestone 10), so a
+    /// WSL shell doesn't shut down between them. Left out: none.
+    #[serde(default)]
+    pub keep_alive: Vec<String>,
 }
 
 /// `[agent]`: how the agent loop runs (Milestone 4).
@@ -191,6 +195,10 @@ pub struct Profile {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub reasoning_effort: Option<String>,
+    /// The router (Milestone 10): another effort for the plan, and for the
+    /// steps after a failed check. Left out: `reasoning_effort`.
+    pub plan_reasoning_effort: Option<String>,
+    pub fix_reasoning_effort: Option<String>,
     /// Left out: `Schema`. `#[serde(default)]` fills in `StructuredOutput::default()`.
     #[serde(default)]
     pub structured_output: StructuredOutput,
@@ -440,6 +448,17 @@ impl Config {
             {
                 problems.push(format!("{at} {problem}"));
             }
+            for (key, effort) in [
+                ("plan_reasoning_effort", &p.plan_reasoning_effort),
+                ("fix_reasoning_effort", &p.fix_reasoning_effort),
+            ] {
+                for problem in sampling_problems(None, None, effort.as_deref()) {
+                    problems.push(format!(
+                        "{at} {}",
+                        problem.replacen("reasoning_effort", key, 1)
+                    ));
+                }
+            }
             if let Some(ctx) = p.ctx_size {
                 if ctx == 0 {
                     problems.push(format!("{at} ctx_size must be more than 0"));
@@ -677,6 +696,24 @@ model = "m:20b"
             panic!("expected a Parse error");
         };
         assert!(source.to_string().contains("ask"), "{source}");
+    }
+
+    #[test]
+    fn the_router_efforts_are_checked() {
+        let routed = "temperature = 1.0\nplan_reasoning_effort = \"high\"";
+        let config = parse(&VALID.replace("temperature = 1.0", routed)).unwrap();
+        let local = &config.profiles["local"];
+        assert_eq!(local.plan_reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(local.fix_reasoning_effort, None);
+
+        let typo = "temperature = 1.0\nfix_reasoning_effort = \"max\"";
+        let Err(ConfigError::Invalid { problems, .. }) =
+            parse(&VALID.replace("temperature = 1.0", typo))
+        else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].starts_with("[profiles.local] fix_reasoning_effort = \"max\""));
     }
 
     #[test]

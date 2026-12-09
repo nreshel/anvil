@@ -129,6 +129,7 @@ fn settings() -> Settings {
         shell: test_shell(),
         command_timeout: Duration::from_secs(20),
         command_max_output_bytes: 4000,
+        keep_alive: Vec::new(),
     }
 }
 

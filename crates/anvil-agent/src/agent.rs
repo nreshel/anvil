@@ -68,6 +68,42 @@ pub struct Settings {
     pub verify_command: Option<String>,
     pub strategy: Strategy,
     pub sampling: Sampling,
+    /// Another reasoning effort for some phases (Milestone 10).
+    pub router: Router,
+}
+
+/// The model router: a reasoning effort per phase of a run. `None` keeps
+/// `sampling`'s. One model fits the GPU, so the router picks how hard it
+/// thinks, not which model answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Router {
+    /// For the plan, the first request.
+    pub plan: Option<String>,
+    /// While a check is failing: the steps that fix it.
+    pub fix: Option<String>,
+}
+
+/// Where a request falls in a run, for the [`Router`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Plan,
+    Act,
+    Fix,
+}
+
+impl Router {
+    /// The sampling for a request in `phase`.
+    pub(crate) fn sampling(&self, base: &Sampling, phase: Phase) -> Sampling {
+        let effort = match phase {
+            Phase::Plan => &self.plan,
+            Phase::Act => &None,
+            Phase::Fix => &self.fix,
+        };
+        Sampling {
+            reasoning_effort: effort.clone().or_else(|| base.reasoning_effort.clone()),
+            ..base.clone()
+        }
+    }
 }
 
 /// Errors that end a run: the agent can't work around them.
@@ -215,7 +251,10 @@ impl<B: Backend> Agent<B> {
         );
 
         // 1. The plan.
-        let plan = match self.ask::<Plan>(&mut history, events, cancel).await? {
+        let plan = match self
+            .ask::<Plan>(&mut history, Phase::Plan, events, cancel)
+            .await?
+        {
             Reply::Got { value, json } => {
                 history.push(Message::assistant(json));
                 value
@@ -265,7 +304,16 @@ impl<B: Backend> Agent<B> {
 
             // The action goes into the history with what comes back, as one
             // step (`finished` below), once we know what that is.
-            let (action, json) = match self.ask::<Action>(&mut history, events, cancel).await? {
+            // A check is failing until it passes again: the fix phase.
+            let phase = if fixes.tries > 0 {
+                Phase::Fix
+            } else {
+                Phase::Act
+            };
+            let (action, json) = match self
+                .ask::<Action>(&mut history, phase, events, cancel)
+                .await?
+            {
                 Reply::Got { value, json } => (value, json),
                 Reply::Cancelled => return Ok(Outcome::Cancelled),
                 Reply::GaveUp(reason) => return Ok(Outcome::Stuck { reason }),
@@ -586,6 +634,7 @@ impl<B: Backend> Agent<B> {
     async fn ask<T: JsonSchema + DeserializeOwned>(
         &self,
         history: &mut History,
+        phase: Phase,
         events: &Events,
         cancel: &CancellationToken,
     ) -> Result<Reply<T>, AgentError> {
@@ -612,7 +661,10 @@ impl<B: Backend> Agent<B> {
             let request = ChatRequest {
                 messages,
                 max_tokens: Some(self.settings.reply_max_tokens),
-                sampling: self.settings.sampling.clone(),
+                sampling: self
+                    .settings
+                    .router
+                    .sampling(&self.settings.sampling, phase),
                 ..ChatRequest::default()
             };
             // The tokens stream into this closure; it passes them on as events.

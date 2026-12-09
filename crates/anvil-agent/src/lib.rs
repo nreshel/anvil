@@ -24,7 +24,7 @@ mod prompt;
 mod tests;
 
 pub use action::{Action, Finish, Plan, describe, describe_call};
-pub use agent::{Agent, AgentError, Approval, Events, Settings};
+pub use agent::{Agent, AgentError, Approval, Events, Router, Settings};
 /// Re-exported: callers fill it in `Settings` without naming anvil-context.
 pub use anvil_context::MapSettings;
 /// Re-exported: callers hand one to `Agent::with_sandbox`.

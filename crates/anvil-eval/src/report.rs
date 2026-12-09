@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EvalError, io};
 
-/// One run of one task.
+/// One run of one task. Fields added later default to 0, so older reports load.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RunResult {
     pub task: String,
     /// 1, 2, ... when a task runs more than once.
@@ -32,6 +33,14 @@ pub struct RunResult {
     pub model_seconds: f64,
     /// Commands refused because they would have needed your yes.
     pub refused: u32,
+    /// After the first request: prompt tokens the previous request already
+    /// had, so the server could have kept them (Milestone 10).
+    pub reusable_tokens: u64,
+    /// Of those, how many it did take from its cache.
+    pub reused_tokens: u64,
+    /// Time spent generating, without reading the prompt: generated tokens
+    /// at the speed the server reported.
+    pub generation_seconds: f64,
 }
 
 /// One `anvil eval`: what ran, where, and every result.
@@ -60,6 +69,11 @@ pub struct Summary {
     pub seconds: f64,
     /// Share of prompt tokens served from the server's cache (0 to 1).
     pub cached: f64,
+    /// Share of the reusable prompt tokens the cache did reuse (0 to 1;
+    /// 1 when nothing could be).
+    pub reuse: f64,
+    /// Generated tokens per second of generation (0 if not reported).
+    pub speed: f64,
 }
 
 impl Summary {
@@ -85,6 +99,12 @@ impl Summary {
             } else {
                 0.0
             },
+            reuse: ratio(
+                sum(|r| r.reused_tokens as f64),
+                sum(|r| r.reusable_tokens as f64),
+                1.0,
+            ),
+            speed: ratio(generated, sum(|r| r.generation_seconds), 0.0),
         }
     }
 
@@ -98,12 +118,18 @@ impl Summary {
     }
 }
 
+/// `part / whole`, or `otherwise` if whole is 0.
+fn ratio(part: f64, whole: f64, otherwise: f64) -> f64 {
+    if whole > 0.0 { part / whole } else { otherwise }
+}
+
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "{} of {} runs passed ({:.0}%) · per run: {:.1} steps, {:.0} tokens ({:.0} generated), \
-             {:.0} s · {:.0}% of prompt tokens from the cache",
+             {:.0} s · {:.0}% of prompt tokens from the cache ({:.0}% of what could be reused) · \
+             {:.0} tokens/s generating",
             self.passed,
             self.runs,
             self.rate() * 100.0,
@@ -111,7 +137,9 @@ impl fmt::Display for Summary {
             self.tokens,
             self.generated,
             self.seconds,
-            self.cached * 100.0
+            self.cached * 100.0,
+            self.reuse * 100.0,
+            self.speed
         )
     }
 }
@@ -275,6 +303,33 @@ mod tests {
         assert!(summary.to_string().starts_with("1 of 2 runs passed (50%)"));
         // Nothing ran: zeros, not a division by zero.
         assert_eq!(Report::default().summary().rate(), 0.0);
+        // No speed reported and nothing to reuse: 0 tokens/s, and a perfect cache.
+        assert_eq!((summary.speed, summary.reuse), (0.0, 1.0));
+    }
+
+    #[test]
+    fn reuse_and_speed_add_up_over_runs() {
+        let run = |reusable, reused, generation_seconds| RunResult {
+            generated_tokens: 100,
+            reusable_tokens: reusable,
+            reused_tokens: reused,
+            generation_seconds,
+            ..result("a", true, 2, 1000, 0)
+        };
+        let summary = report("x", vec![run(1000, 1000, 1.0), run(3000, 1000, 3.0)]).summary();
+        assert_eq!(summary.reuse, 0.5);
+        assert_eq!(summary.speed, 50.0);
+        assert!(
+            summary
+                .to_string()
+                .ends_with("(50% of what could be reused) · 50 tokens/s generating")
+        );
+        // A report from before these fields existed still loads.
+        let old = r#"{"task": "a", "run": 1, "passed": true, "problems": [], "outcome": "finished",
+            "steps": 2, "replies": 2, "prompt_tokens": 10, "cached_tokens": 5,
+            "generated_tokens": 3, "seconds": 1.0, "model_seconds": 1.0, "refused": 0}"#;
+        let old: RunResult = serde_json::from_str(old).unwrap();
+        assert_eq!(old.reusable_tokens, 0);
     }
 
     #[test]
