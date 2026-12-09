@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -19,6 +20,9 @@ pub const FILE_NAME: &str = "anvil.toml";
 
 /// Allowed values for `reasoning_effort`.
 pub const REASONING_EFFORTS: [&str; 3] = ["low", "medium", "high"];
+
+/// A load's time limit when a profile has no `load_timeout_secs`.
+const LOAD_TIMEOUT_SECS: u64 = 60;
 
 /// KV-cache types llama-server accepts (from `llama-server --help`, build b13056).
 const CACHE_TYPES: [&str; 10] = [
@@ -38,6 +42,8 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agent: AgentConfig,
     pub sandbox: SandboxConfig,
+    /// Left out: no routing, every task uses `profile`.
+    pub route: Option<RouteConfig>,
     /// All model profiles by name. A `BTreeMap` keeps them sorted, so listings are stable.
     pub profiles: BTreeMap<String, Profile>,
 }
@@ -134,6 +140,16 @@ pub struct SandboxConfig {
     pub approval: Approval,
 }
 
+/// `[route]`: which model works on a task, chosen once per task.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteConfig {
+    /// The profile for questions and small chores. It also sorts the tasks.
+    pub everyday: String,
+    /// The profile for coding tasks.
+    pub coding: String,
+}
+
 /// What the agent may do without asking. In the file: "ask", "auto" or "full".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -202,6 +218,18 @@ pub struct Profile {
     /// Left out: `Schema`. `#[serde(default)]` fills in `StructuredOutput::default()`.
     #[serde(default)]
     pub structured_output: StructuredOutput,
+    // Loading the model, when Anvil does it (routing, the window's Load button).
+    /// Free RAM loading needs, in GB. With less, Anvil doesn't start the load.
+    pub min_free_ram_gb: Option<f64>,
+    /// A load not ready after this long is stopped. Left out: 60.
+    pub load_timeout_secs: Option<u64>,
+}
+
+impl Profile {
+    /// How long loading this model may take before it's stopped.
+    pub fn load_timeout(&self) -> Duration {
+        Duration::from_secs(self.load_timeout_secs.unwrap_or(LOAD_TIMEOUT_SECS))
+    }
 }
 
 /// Everything that can go wrong while finding, reading or checking the file.
@@ -412,6 +440,22 @@ impl Config {
                 self.profile, self.profile
             ));
         }
+        if let Some(route) = &self.route {
+            for (key, name) in [("everyday", &route.everyday), ("coding", &route.coding)] {
+                if !self.profiles.contains_key(name) {
+                    problems.push(format!(
+                        "[route] {key} = \"{name}\" but there is no [profiles.{name}] section"
+                    ));
+                }
+            }
+            if route.everyday == route.coding {
+                problems.push(format!(
+                    "[route] everyday and coding are both \"{}\": leave [route] out to use one \
+                     model for everything",
+                    route.coding
+                ));
+            }
+        }
         let context = &self.context;
         if context.budget_tokens == 0 {
             problems.push("[context] budget_tokens must be more than 0".to_string());
@@ -458,6 +502,15 @@ impl Config {
                         problem.replacen("reasoning_effort", key, 1)
                     ));
                 }
+            }
+            if p.load_timeout_secs == Some(0) {
+                problems.push(format!("{at} load_timeout_secs must be more than 0"));
+            }
+            // A range check, so NaN (in no range) is caught too.
+            if let Some(gb) = p.min_free_ram_gb
+                && !(0.0..=4096.0).contains(&gb)
+            {
+                problems.push(format!("{at} min_free_ram_gb = {gb} must be 0 or more"));
             }
             if let Some(ctx) = p.ctx_size {
                 if ctx == 0 {
@@ -714,6 +767,53 @@ model = "m:20b"
         };
         assert_eq!(problems.len(), 1, "{problems:#?}");
         assert!(problems[0].starts_with("[profiles.local] fix_reasoning_effort = \"max\""));
+    }
+
+    #[test]
+    fn routing_is_off_unless_configured() {
+        assert_eq!(parse(VALID).unwrap().route, None);
+
+        let routed = VALID.replace(
+            "[profiles.local]",
+            "[route]\neveryday = \"local\"\ncoding = \"other\"\n\n[profiles.local]",
+        );
+        let route = parse(&routed).unwrap().route.unwrap();
+        assert_eq!((&*route.everyday, &*route.coding), ("local", "other"));
+
+        // A profile that isn't there, and the same one twice.
+        let gone = routed.replace("coding = \"other\"", "coding = \"gone\"");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&gone) else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].contains("no [profiles.gone] section"));
+        let twice = routed.replace("coding = \"other\"", "coding = \"local\"");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&twice) else {
+            panic!("expected an Invalid error");
+        };
+        assert!(problems[0].contains("both \"local\""), "{problems:#?}");
+    }
+
+    #[test]
+    fn load_limits_have_a_default_and_are_checked() {
+        let config = parse(VALID).unwrap();
+        let local = &config.profiles["local"];
+        assert_eq!(local.load_timeout(), Duration::from_secs(60));
+
+        let text = VALID.replace(
+            "model = \"m:20b\"",
+            "model = \"m:20b\"\nmin_free_ram_gb = 21\nload_timeout_secs = 90",
+        );
+        let config = parse(&text).unwrap();
+        let other = &config.profiles["other"];
+        assert_eq!(other.min_free_ram_gb, Some(21.0)); // 21 without a dot is fine too
+        assert_eq!(other.load_timeout(), Duration::from_secs(90));
+
+        let text = text.replace("= 21", "= -1").replace("= 90", "= 0");
+        let Err(ConfigError::Invalid { problems, .. }) = parse(&text) else {
+            panic!("expected an Invalid error");
+        };
+        assert_eq!(problems.len(), 2, "{problems:#?}");
     }
 
     #[test]

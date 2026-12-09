@@ -113,6 +113,9 @@ pub enum AgentError {
     Llm(#[from] LlmError),
     #[error("could not make the reply schema: {0}")]
     Schema(String),
+    /// The task's model couldn't be loaded, so the agent never started.
+    #[error("{0}")]
+    Model(String),
 }
 
 /// The sending end of the event channel.

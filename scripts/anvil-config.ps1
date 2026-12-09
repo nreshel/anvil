@@ -5,7 +5,7 @@
 #   key = "basic string"   (no escape sequences)
 #   key = 'literal string' (use this for Windows paths)
 #   key = 123 / 1.5 / true / false
-#   key = ["one-line", 'array', "of strings"]   (Milestone 3: [tools] shell)
+#   key = ["array", 'of', "strings"] (may span lines)   (Milestone 3: [tools] shell)
 #   # comments
 # The Rust code (Milestone 1+) will use the real `toml` crate with serde instead.
 
@@ -18,10 +18,21 @@ function Read-AnvilConfig {
     $config = @{ '' = @{} }
     $section = ''
     $lineNo = 0
+    $array = $null
     foreach ($raw in Get-Content -LiteralPath $Path -Encoding UTF8) {
         $lineNo++
         $line = $raw.Trim()
         if ($line -eq '' -or $line.StartsWith('#')) { continue }
+
+        # Join multiline string arrays such as [agent].allowed_commands.
+        if ($null -ne $array) {
+            $line = "$array $line"
+            $array = $null
+        }
+        if ($line -match '^[A-Za-z0-9_-]+\s*=\s*\[' -and $line -notmatch '\]\s*(#.*)?$') {
+            $array = $line
+            continue
+        }
 
         if ($line -match '^\[([A-Za-z0-9_.-]+)\]$') {
             $section = $Matches[1]
@@ -54,6 +65,7 @@ function Read-AnvilConfig {
         }
         $config[$section][$key] = $value
     }
+    if ($null -ne $array) { throw "${Path}:${lineNo}: unterminated array" }
     return $config
 }
 

@@ -5,6 +5,7 @@
 //! that both llama-server and Ollama offer. An in-process engine could be added later
 //! as a second implementation without changing any caller.
 
+pub mod admin;
 pub mod openai;
 pub mod sse;
 pub mod structured;

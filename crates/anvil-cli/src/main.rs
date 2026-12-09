@@ -7,12 +7,15 @@
 //! Milestone 3: `anvil act --run` runs the tool call in a project folder.
 //! Milestone 4: `anvil run` works on a task step by step until it's done.
 //! Milestone 5: `anvil map` shows the repo map a run starts with.
+//! After Milestone 10: `anvil run` picks the model for each task, and `anvil
+//! model` shows, loads and closes models.
 
 mod act;
 mod chat;
 mod check;
 mod eval;
 mod map;
+mod model;
 mod probe;
 mod run;
 mod sandbox;
@@ -37,7 +40,8 @@ struct Cli {
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Model profile from anvil.toml [default: its `profile` setting]
+    /// Model profile from anvil.toml [default: its `profile` setting; for
+    /// `anvil run`, the model its `[route]` section picks for the task]
     #[arg(long, short, global = true, value_name = "NAME")]
     profile: Option<String>,
 
@@ -71,6 +75,8 @@ enum Command {
     Probe(probe::ProbeArgs),
     /// List the model profiles in anvil.toml
     Profiles,
+    /// Show which model is open; load or close one
+    Model(model::ModelArgs),
 }
 
 #[derive(Args)]
@@ -124,13 +130,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 
     match cli.command {
         Command::Profiles => list_profiles(&config, &path),
+        Command::Model(args) => model::run(&config, args).await?,
         Command::Chat(args) => {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
             chat::run(name, profile, args).await?;
         }
         Command::Run(args) => {
-            let (_, profile) = config.profile(cli.profile.as_deref())?;
-            run::run(&config, profile, args).await?;
+            run::run(&config, cli.profile.as_deref(), args).await?;
         }
         Command::Map(args) => {
             let (_, profile) = config.profile(cli.profile.as_deref())?;

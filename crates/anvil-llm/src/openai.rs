@@ -134,7 +134,7 @@ fn stream_error(source: reqwest::Error) -> LlmError {
 
 /// The last error in the chain of `source()`s: the real reason, without the
 /// layers that wrapped it on the way up.
-fn innermost_cause(error: &dyn std::error::Error) -> String {
+pub(crate) fn innermost_cause(error: &dyn std::error::Error) -> String {
     let mut current = error;
     // `while let`: keep looping as long as the pattern matches.
     while let Some(next) = current.source() {
@@ -415,7 +415,7 @@ fn error_message(error: &serde_json::Value) -> String {
 }
 
 /// The first `max_chars` characters (not bytes, so we never cut a character in half).
-fn shorten(text: &str, max_chars: usize) -> String {
+pub(crate) fn shorten(text: &str, max_chars: usize) -> String {
     let mut short: String = text.chars().take(max_chars).collect();
     if short.len() < text.len() {
         short.push_str("...");

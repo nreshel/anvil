@@ -246,6 +246,31 @@ fn draw(
                 click
             });
         }
+        Item::CloseModels { text, answer } => {
+            return card_frame(ui, |ui| {
+                let mut click = None;
+                ui.label(text);
+                match answer {
+                    None if waiting => {
+                        ui.horizontal(|ui| {
+                            if ui.button("Close it").clicked() {
+                                click = Some(Click::Decide(true));
+                            }
+                            if ui.button("Keep it open").clicked() {
+                                click = Some(Click::Decide(false));
+                            }
+                        });
+                    }
+                    Some(true) => {
+                        ui.label(RichText::new("You said close it").weak());
+                    }
+                    _ => {
+                        ui.label(RichText::new("You kept it open").weak());
+                    }
+                }
+                click
+            });
+        }
         Item::Limit { text, answer } => {
             return card_frame(ui, |ui| {
                 let mut click = None;

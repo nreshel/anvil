@@ -4,6 +4,9 @@
 //! listener. It prints what happens and answers the agent's questions by
 //! asking you on the terminal. In a git repository the agent works in a
 //! sandbox (Milestone 7), and the run ends by asking what to do with it.
+//!
+//! With a `[route]` section in anvil.toml, the run starts by picking the model
+//! for the task and opening it (`anvil_setup::route`).
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -13,13 +16,15 @@ use clap::{Args, ValueEnum};
 use tokio::sync::mpsc;
 
 use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Router, Sandbox, Settings, describe};
-use anvil_config::{Config, Profile, REASONING_EFFORTS};
-use anvil_llm::Strategy;
+use anvil_config::{Config, Profile, REASONING_EFFORTS, RouteConfig};
+use anvil_llm::{CancellationToken, Strategy};
 use anvil_tools::{ToolCall, Toolbox};
 
 use crate::act::{StrategyArg, cancel_on_ctrl_c};
 use crate::chat::Style;
 use crate::sandbox::{Then, finish};
+use anvil_setup::models::Host;
+use anvil_setup::route::{Pick, Request, prepare};
 use anvil_setup::{Build, agent_settings, client_for, tool_settings};
 
 #[derive(Args)]
@@ -31,6 +36,16 @@ pub struct RunArgs {
     /// The project folder the agent works in [default: the current folder]
     #[arg(long, value_name = "DIR")]
     project: Option<PathBuf>,
+
+    /// Which model works on the task: picked for you, or one of the two in
+    /// anvil.toml's [route] section. `--profile NAME` picks any other [default:
+    /// auto, if there is a [route] section]
+    #[arg(long, value_enum)]
+    route: Option<RouteArg>,
+
+    /// Close other open models without asking, if the task needs another one
+    #[arg(long)]
+    close_models: bool,
 
     /// What runs without asking [default: [agent] approval]
     #[arg(long, value_enum)]
@@ -82,6 +97,37 @@ pub struct RunArgs {
     /// What to do with the sandbox at the end
     #[arg(long, value_enum, default_value_t = Then::Ask)]
     then: Then,
+}
+
+/// `--route` on the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum RouteArg {
+    /// Anvil picks, and stays on an open model if that will do
+    Auto,
+    /// The everyday model
+    Everyday,
+    /// The coding model
+    Coding,
+}
+
+/// Who picks the model: `None` if nobody has to, because anvil.toml has no
+/// `[route]` section. Then the profile's server is yours to start.
+fn pick(config: &Config, profile: Option<&str>, route: Option<RouteArg>) -> Result<Option<Pick>> {
+    if profile.is_some() && route.is_some() {
+        bail!("--profile and --route both pick the model: use one of them");
+    }
+    if config.route.is_none() {
+        if route.is_some() {
+            bail!("--route needs a [route] section in anvil.toml, with everyday and coding");
+        }
+        return Ok(None);
+    }
+    Ok(Some(match (profile, route) {
+        (Some(name), _) => Pick::Profile(name.to_string()),
+        (None, None | Some(RouteArg::Auto)) => Pick::Auto,
+        (None, Some(RouteArg::Everyday)) => Pick::Everyday,
+        (None, Some(RouteArg::Coding)) => Pick::Coding,
+    }))
 }
 
 /// `--approval` on the command line.
@@ -151,12 +197,41 @@ fn settings(
     Ok(settings)
 }
 
-pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()> {
+pub async fn run(config: &Config, profile: Option<&str>, args: RunArgs) -> Result<()> {
     let project = match &args.project {
         Some(dir) => dir.clone(),
         None => std::env::current_dir().context("cannot read the current folder")?,
     };
     let style = Style::detect();
+    let cancel = cancel_on_ctrl_c();
+    let task = args.task.join(" ");
+    let pick = pick(config, profile, args.route)?;
+    // Mistakes in the flags show now, not after a model was loaded for nothing.
+    let (name, profile) = config.profile(profile)?;
+    let sandboxed = config.sandbox.enabled && !args.no_sandbox;
+    let planned = settings(config, profile, &args, sandboxed)?;
+    if !project.is_dir() {
+        bail!("no such project folder: {}", project.display());
+    }
+    let mut printer = Printer::new(args.show_reasoning, args.show_results, planned.max_steps);
+    let name = match pick {
+        None => Some(name.to_string()),
+        Some(pick) => {
+            let request = Request {
+                task: &task,
+                pick,
+                read_only: planned.approval == Approval::ReadOnly,
+                close: args.close_models,
+            };
+            let host = Host::new(config.clone());
+            open_model(config, &host, &request, &cancel, &mut printer).await?
+        }
+    };
+    let Some(name) = name else {
+        eprintln!("\nStopped.");
+        return Ok(());
+    };
+    let (_, profile) = config.profile(Some(&name))?;
     let sandbox = if config.sandbox.enabled && !args.no_sandbox {
         sandbox_for(&project, config, style).await?
     } else {
@@ -195,7 +270,6 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
         );
     }
 
-    let max_steps = settings.max_steps;
     let mut agent = Agent::new(client_for(profile)?, toolbox, settings);
     if let Some(sandbox) = &sandbox {
         agent = agent.with_sandbox(sandbox.clone());
@@ -203,16 +277,8 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
     let (events, mut incoming) = mpsc::unbounded_channel();
     // The agent moves into its own task. `run` takes it by value, so nothing
     // here can touch it any more: all we have left is the event channel.
-    let worker = tokio::spawn(agent.run(args.task.join(" "), events, cancel_on_ctrl_c()));
+    let worker = tokio::spawn(agent.run(task, events, cancel));
 
-    let mut printer = Printer {
-        style,
-        show_reasoning: args.show_reasoning,
-        show_results: args.show_results,
-        max_steps,
-        reasoning: false,
-        usage: Usage::default(),
-    };
     while let Some(event) = incoming.recv().await {
         printer.show(event).await?;
     }
@@ -229,6 +295,36 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
         finish(sandbox, then, style).await?;
     }
     Ok(())
+}
+
+/// Picks and opens the model for `request`, printing what happens and asking
+/// before another model is closed. Returns its profile's name; `None` if you
+/// pressed Ctrl+C.
+pub async fn open_model(
+    config: &Config,
+    host: &Host,
+    request: &Request<'_>,
+    cancel: &CancellationToken,
+    printer: &mut Printer,
+) -> Result<Option<String>> {
+    // Without [route] there's one model for everything.
+    let roles = config.route.clone().unwrap_or_else(|| RouteConfig {
+        everyday: config.profile.clone(),
+        coding: config.profile.clone(),
+    });
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    // `async move` takes `events` along, so the channel closes when `prepare`
+    // is done, and the other half of the `join!` ends too.
+    let work = async move { prepare(host, config, &roles, request, &events, cancel).await };
+    let show = async {
+        while let Some(event) = incoming.recv().await {
+            printer.show(event).await?;
+        }
+        anyhow::Ok(())
+    };
+    let (opened, shown) = tokio::join!(work, show);
+    shown?;
+    Ok(opened?)
 }
 
 /// A sandbox for `project`, or `None` (with a note) if it isn't in a git
@@ -270,7 +366,7 @@ async fn sandbox_for(
     }
 }
 
-struct Printer {
+pub struct Printer {
     style: Style,
     show_reasoning: bool,
     show_results: bool,
@@ -341,6 +437,17 @@ impl Usage {
 }
 
 impl Printer {
+    pub fn new(show_reasoning: bool, show_results: bool, max_steps: u32) -> Self {
+        Self {
+            style: Style::detect(),
+            show_reasoning,
+            show_results,
+            max_steps,
+            reasoning: false,
+            usage: Usage::default(),
+        }
+    }
+
     async fn show(&mut self, event: AgentEvent) -> Result<()> {
         let (dim, bold, reset) = (self.style.dim(), self.style.bold(), self.style.reset());
         if let AgentEvent::Reasoning(text) = &event {
@@ -357,6 +464,20 @@ impl Printer {
         match event {
             AgentEvent::Reasoning(_) | AgentEvent::Token(_) => {}
             AgentEvent::Usage(stats) => self.usage.add(&stats),
+            AgentEvent::Model(news) => eprintln!("{bold}{news}{reset}"),
+            AgentEvent::CloseModels {
+                open,
+                to_load,
+                answer,
+            } => {
+                let question = format!(
+                    "{} is open, and {to_load} needs its memory. If something else uses it \
+                     (Codex, Claude Code), that would stop. Close it?",
+                    open.join(" and ")
+                );
+                let yes = ask_yes_no(question).await?;
+                let _ = answer.send(yes);
+            }
             AgentEvent::Context {
                 map_tokens,
                 map_shown,
@@ -496,8 +617,35 @@ async fn ask_line(prompt: String) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Usage;
+    use std::path::Path;
+
+    use super::*;
     use anvil_llm::Stats;
+
+    #[test]
+    fn the_flags_pick_the_model() {
+        let toml = include_str!("../../../anvil.toml");
+        let mut config = Config::from_toml(toml, Path::new(".")).unwrap();
+        let pick = |config: &Config, profile, route| {
+            pick(config, profile, route).map_err(|error| error.to_string())
+        };
+        use RouteArg::{Auto, Coding, Everyday};
+        assert_eq!(pick(&config, None, None), Ok(Some(Pick::Auto)));
+        assert_eq!(pick(&config, None, Some(Auto)), Ok(Some(Pick::Auto)));
+        assert_eq!(
+            pick(&config, None, Some(Everyday)),
+            Ok(Some(Pick::Everyday))
+        );
+        assert_eq!(pick(&config, None, Some(Coding)), Ok(Some(Pick::Coding)));
+        let named = Some(Pick::Profile("qwen4".into()));
+        assert_eq!(pick(&config, Some("qwen4"), None), Ok(named));
+        assert!(pick(&config, Some("qwen4"), Some(Auto)).is_err());
+        // No [route] section: as before, the profile's server is yours to start.
+        config.route = None;
+        assert_eq!(pick(&config, None, None), Ok(None));
+        assert_eq!(pick(&config, Some("qwen4"), None), Ok(None));
+        assert!(pick(&config, None, Some(Coding)).is_err());
+    }
 
     fn reply(prompt: u32, cached: u32) -> Stats {
         Stats {

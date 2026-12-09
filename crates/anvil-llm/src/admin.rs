@@ -1,0 +1,213 @@
+//! Which model a server has open, and opening and closing it (per-task model
+//! routing). Not part of the OpenAI API: llama-server and Ollama each have
+//! their own endpoints for it.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::LlmError;
+use crate::openai::{innermost_cause, shorten};
+
+/// A model Ollama has open.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OllamaModel {
+    pub name: String,
+    /// All of it, in bytes: weights and KV cache.
+    #[serde(default)]
+    pub size: u64,
+    /// The part on the GPU. The rest is in RAM.
+    #[serde(default)]
+    pub size_vram: u64,
+}
+
+impl OllamaModel {
+    /// Bytes of RAM that closing it frees.
+    pub fn ram(&self) -> u64 {
+        self.size.saturating_sub(self.size_vram)
+    }
+}
+
+/// The models Ollama has open now (`GET /api/ps`). `base_url` is the
+/// profile's, e.g. `http://127.0.0.1:11434/v1`.
+pub async fn ollama_open(base_url: &str) -> Result<Vec<OllamaModel>, LlmError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        #[serde(default)]
+        models: Vec<OllamaModel>,
+    }
+    let url = format!("{}/api/ps", root(base_url));
+    let request = http()?.get(&url).timeout(Duration::from_secs(5));
+    let reply: Reply = read(&url, request.send().await).await?;
+    Ok(reply.models)
+}
+
+/// Loads a model into Ollama, and returns once it's ready.
+///
+/// Dropping the future closes the connection, and Ollama then gives the load
+/// up by itself: that's how a load is stopped.
+pub async fn ollama_load(base_url: &str, model: &str) -> Result<(), LlmError> {
+    // A request without a prompt only loads the model.
+    generate(base_url, json!({ "model": model, "stream": false }), None).await
+}
+
+/// Unloads a model from Ollama. The reply comes at once; the model's memory is
+/// free a few seconds later.
+pub async fn ollama_unload(base_url: &str, model: &str) -> Result<(), LlmError> {
+    let body = json!({ "model": model, "keep_alive": 0, "stream": false });
+    generate(base_url, body, Some(Duration::from_secs(10))).await
+}
+
+async fn generate(
+    base_url: &str,
+    body: serde_json::Value,
+    limit: Option<Duration>,
+) -> Result<(), LlmError> {
+    let url = format!("{}/api/generate", root(base_url));
+    let mut request = http()?.post(&url).json(&body);
+    if let Some(limit) = limit {
+        request = request.timeout(limit);
+    }
+    // Read to the end, but nothing in the reply matters: no error, so it worked.
+    let _: serde_json::Value = read(&url, request.send().await).await?;
+    Ok(())
+}
+
+/// The model file llama-server was started with (`GET /props`). `None` if
+/// it's still loading, or if what answers there isn't llama-server.
+pub async fn llama_server_model(base_url: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Props {
+        model_path: String,
+    }
+    let url = format!("{}/props", root(base_url));
+    let request = http().ok()?.get(&url).timeout(Duration::from_secs(5));
+    let props: Props = read(&url, request.send().await).await.ok()?;
+    Some(props.model_path)
+}
+
+/// The server's address without the OpenAI API's `/v1`.
+fn root(base_url: &str) -> &str {
+    base_url.trim_end_matches('/').trim_end_matches("/v1")
+}
+
+fn http() -> Result<reqwest::Client, LlmError> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .no_proxy()
+        .build()
+        .map_err(LlmError::Setup)
+}
+
+/// The reply's JSON as a `T`, or what went wrong.
+async fn read<T: serde::de::DeserializeOwned>(
+    url: &str,
+    sent: Result<reqwest::Response, reqwest::Error>,
+) -> Result<T, LlmError> {
+    let response = sent.map_err(|error| {
+        if error.is_connect() {
+            LlmError::Connect {
+                url: url.to_string(),
+                reason: innermost_cause(&error),
+            }
+        } else {
+            LlmError::Stream(innermost_cause(&error))
+        }
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(LlmError::Http {
+            url: url.to_string(),
+            status: status.as_u16(),
+            body: shorten(&body, 500),
+        });
+    }
+    response
+        .json()
+        .await
+        .map_err(|error| LlmError::BadResponse(innermost_cause(&error)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    /// Answers one request with `status` and `body`. The handle gives back
+    /// the request as it came in.
+    async fn server(status: &'static str, body: &'static str) -> (String, JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            // Our requests end with "}" (JSON) or an empty line (GET).
+            while !request.ends_with(b"}") && !request.ends_with(b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn open_models_are_listed_with_their_ram() {
+        let (url, seen) = server(
+            "200 OK",
+            r#"{"models":[{"name":"q:latest","size":37,"size_vram":12,"digest":"x"}]}"#,
+        )
+        .await;
+        let open = ollama_open(&url).await.unwrap();
+        assert_eq!(
+            (open.len(), &*open[0].name, open[0].ram()),
+            (1, "q:latest", 25)
+        );
+        // /api sits at the root, not under /v1.
+        assert!(seen.await.unwrap().starts_with("GET /api/ps "));
+    }
+
+    #[tokio::test]
+    async fn unloading_asks_for_no_keep_alive() {
+        let (url, seen) = server("200 OK", r#"{"done":true,"done_reason":"unload"}"#).await;
+        ollama_unload(&url, "q:latest").await.unwrap();
+        let request = seen.await.unwrap();
+        assert!(request.starts_with("POST /api/generate "), "{request}");
+        assert!(request.contains(r#""keep_alive":0"#), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_load_says_why() {
+        let (url, _seen) = server(
+            "500 Internal Server Error",
+            r#"{"error":"model requires more system memory"}"#,
+        )
+        .await;
+        let error = ollama_load(&url, "q").await.unwrap_err().to_string();
+        assert!(error.contains("more system memory"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn llama_servers_model_is_its_file() {
+        let (url, _seen) = server("200 OK", r#"{"model_path":"C:\\m\\a.gguf","slots":1}"#).await;
+        assert_eq!(
+            llama_server_model(&url).await.as_deref(),
+            Some(r"C:\m\a.gguf")
+        );
+        // Something else that answers there.
+        let (url, _seen) = server("404 Not Found", "{}").await;
+        assert_eq!(llama_server_model(&url).await, None);
+    }
+}

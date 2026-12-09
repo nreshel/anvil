@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use anvil_agent::{Sorted, TaskKind, sort_request};
 use anvil_config::{Profile, REASONING_EFFORTS};
 use anvil_llm::{
     CancellationToken, ChatRequest, Message, OpenAiClient, Strategy, Structured, StructuredError,
@@ -43,6 +44,11 @@ pub struct ProbeArgs {
     /// Strategies to compare, e.g. `--strategy tools`
     #[arg(long, value_enum, value_delimiter = ',', default_values = ["schema", "tools"])]
     strategy: Vec<StrategyArg>,
+
+    /// Measure how well the model sorts tasks into everyday and coding
+    /// (per-task routing), instead of tool calls and plans
+    #[arg(long)]
+    sort: bool,
 
     /// Only run cases whose name contains this text
     #[arg(long)]
@@ -94,6 +100,82 @@ struct Case {
 enum Expect {
     Tool(fn(&ToolCall) -> Result<(), String>),
     Plan(fn(&Plan) -> Result<(), String>),
+    Sort(TaskKind),
+}
+
+/// Tasks whose kind is clear to a person, some worded to mislead: an everyday
+/// task about a bug, a coding task that never says "code".
+fn sort_cases() -> Vec<Case> {
+    use TaskKind::{Coding, Everyday};
+    [
+        (
+            "fix_test",
+            Coding,
+            "cargo test fails. Find the bug and fix it.",
+        ),
+        ("rename", Coding, "Rename parse to parse_config everywhere."),
+        (
+            "add_flag",
+            Coding,
+            "Add a --quiet flag to the CLI and pass it on to the logger.",
+        ),
+        (
+            "implement_doc",
+            Coding,
+            "Finish src/stats.rs: each function should do what its doc comment says.",
+        ),
+        (
+            "no_panic",
+            Coding,
+            "It shouldn't crash when the settings file is missing. Use the defaults then.",
+        ),
+        (
+            "write_tests",
+            Coding,
+            "Write tests for the date parser, leap years included.",
+        ),
+        (
+            "merge_copies",
+            Coding,
+            "The retry loop is in two places. Make it one.",
+        ),
+        (
+            "speed_up",
+            Coding,
+            "Loading the list takes 4 seconds with 10,000 rows. Make it fast.",
+        ),
+        ("explain", Everyday, "What does the Router struct do?"),
+        (
+            "git_summary",
+            Everyday,
+            "Summarise what changed in the last three commits.",
+        ),
+        (
+            "run_tests",
+            Everyday,
+            "Run the tests and tell me which ones fail.",
+        ),
+        ("typo", Everyday, "Fix the typo in the README: \"recieve\"."),
+        ("find_use", Everyday, "Which files use serde, and what for?"),
+        ("bump", Everyday, "Set the version to 0.2.0 in Cargo.toml."),
+        (
+            "explain_bug",
+            Everyday,
+            "Explain how the bug in issue.md can happen. Don't change anything.",
+        ),
+        (
+            "release_notes",
+            Everyday,
+            "Write release notes for version 0.3 from the git log.",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, kind, prompt)| Case {
+        name,
+        prompt,
+        expect: Expect::Sort(kind),
+    })
+    .collect()
 }
 
 fn cases() -> Vec<Case> {
@@ -404,7 +486,8 @@ pub async fn run(name: &str, profile: &Profile, args: ProbeArgs) -> Result<()> {
     let sampling = sampling_for(profile, None, None, args.reasoning_effort.as_deref())?;
     let style = Style::detect();
 
-    let cases: Vec<Case> = cases()
+    let cases = if args.sort { sort_cases() } else { cases() };
+    let cases: Vec<Case> = cases
         .into_iter()
         .filter(|case| {
             args.case
@@ -439,15 +522,17 @@ pub async fn run(name: &str, profile: &Profile, args: ProbeArgs) -> Result<()> {
         .collect();
 
     'cases: for case in &cases {
-        let (system, user) = match case.expect {
-            Expect::Tool(_) => (TOOL_SYSTEM_PROMPT, case.prompt),
-            Expect::Plan(_) => (PLAN_SYSTEM_PROMPT, case.prompt),
-        };
-        let request = ChatRequest {
-            messages: vec![Message::system(system), Message::user(user)],
+        let ask = |system| ChatRequest {
+            messages: vec![Message::system(system), Message::user(case.prompt)],
             max_tokens: Some(args.max_tokens),
             sampling: sampling.clone(),
             ..ChatRequest::default()
+        };
+        let request = match case.expect {
+            Expect::Tool(_) => ask(TOOL_SYSTEM_PROMPT),
+            Expect::Plan(_) => ask(PLAN_SYSTEM_PROMPT),
+            // Exactly what routing asks, its own token limit included.
+            Expect::Sort(_) => sort_request(case.prompt, sampling.clone()),
         };
 
         for (strategy, total) in &mut totals {
@@ -513,6 +598,18 @@ async fn run_case(
             let result = chat_json::<Plan, _>(client, request, strategy, cancel, &mut |_| {}).await;
             judge(result, Plan::check, expect)
         }
+        Expect::Sort(want) => {
+            let result =
+                chat_json::<Sorted, _>(client, request, strategy, cancel, &mut |_| {}).await;
+            judge(
+                result,
+                |_| Ok(()),
+                |sorted| match sorted.kind == want {
+                    true => Ok(()),
+                    false => Err(format!("wanted {want:?}")),
+                },
+            )
+        }
     };
     Run {
         outcome,
@@ -527,7 +624,7 @@ async fn run_case(
 fn judge<T: JsonSchema + DeserializeOwned>(
     result: Result<Structured<T>, StructuredError>,
     check: fn(&T) -> Result<(), String>,
-    expect: fn(&T) -> Result<(), String>,
+    expect: impl Fn(&T) -> Result<(), String>,
 ) -> (Outcome, Option<u32>, String) {
     match result {
         Ok(reply) => {
@@ -663,8 +760,20 @@ mod tests {
                     assert_eq!(plan.check(), Ok(()));
                     assert_eq!(expect(&plan), Ok(()), "{}", case.name);
                 }
+                Expect::Sort(_) => panic!("{} belongs in sort_cases", case.name),
             }
         }
+    }
+
+    #[test]
+    fn half_of_the_sort_cases_are_coding() {
+        // So a model that always says the same gets 50%, not more.
+        let cases = sort_cases();
+        let coding = cases
+            .iter()
+            .filter(|case| matches!(case.expect, Expect::Sort(TaskKind::Coding)))
+            .count();
+        assert_eq!(coding * 2, cases.len());
     }
 
     #[test]

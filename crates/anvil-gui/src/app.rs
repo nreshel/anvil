@@ -7,11 +7,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anvil_agent::{Agent, Approval, Outcome, Sandbox};
-use anvil_config::{Config, Profile};
-use anvil_llm::Health;
+use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Settings};
+use anvil_config::{Config, Profile, RouteConfig};
+use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
-use anvil_setup::{Build, agent_settings, client_for, server_command, tool_settings};
+use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
+use anvil_setup::{Build, SetupError, agent_settings, client_for, tool_settings};
 use anvil_tools::Toolbox;
 use anyhow::{Context as _, Result, bail};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Ui};
@@ -20,8 +21,9 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::oneshot;
 
 use crate::changes::{self, Finished, Request};
+use crate::models::{self, Light, Models, State};
 use crate::palette::{self, Command, Palette};
-use crate::status::{Gpu, Server, budget_meter};
+use crate::status::{Gpu, budget_meter};
 use crate::task::Task;
 use crate::thread::{Item, Status};
 use crate::view::{self, Click};
@@ -78,7 +80,11 @@ pub struct Prefs {
     pub projects: Vec<PathBuf>,
     pub project: Option<PathBuf>,
     pub mode: Mode,
+    /// The model for new tasks; None: Anvil picks one for each task (Auto).
     pub profile: Option<String>,
+    /// The two Auto picks from, if not anvil.toml's.
+    pub everyday: Option<String>,
+    pub coding: Option<String>,
     pub show_changes: bool,
     /// Work in a sandbox when the project is a git repository.
     pub sandbox: bool,
@@ -98,6 +104,8 @@ impl Default for Prefs {
             project: None,
             mode: Mode::default(),
             profile: None,
+            everyday: None,
+            coding: None,
             show_changes: true,
             sandbox: true,
             reasoning_effort: None,
@@ -128,7 +136,8 @@ pub struct App {
     settings_open: bool,
     /// The latest problem, shown above the thread until dismissed.
     error: Option<String>,
-    server: Option<Server>,
+    /// None in the demo, and without an anvil.toml.
+    models: Option<Models>,
     gpu: Gpu,
 }
 
@@ -153,10 +162,10 @@ impl App {
             Err(error) => (None, Some(error.to_string())),
         };
         let handle = runtime.handle().clone();
-        let server = config.as_ref().and_then(|(config, _)| {
-            let (_, profile) = pick_profile(config, prefs.profile.as_deref())?;
-            Some(Server::watch(profile.base_url.clone(), &handle, ctx))
-        });
+        let models = config
+            .as_ref()
+            .filter(|_| !options.demo)
+            .map(|(config, _)| Models::watch(config.clone(), &handle, ctx));
 
         let mut app = Self {
             runtime: Some(runtime),
@@ -175,7 +184,7 @@ impl App {
             palette: None,
             settings_open: false,
             error: None,
-            server,
+            models,
             gpu: Gpu::watch(ctx),
         };
         if app.demo {
@@ -226,9 +235,24 @@ impl App {
         self.current.and_then(|index| self.tasks.get_mut(index))
     }
 
-    fn profile(&self) -> Option<(&str, &Profile)> {
+    /// The two models Auto picks from; None if anvil.toml has no `[route]`.
+    fn roles(&self) -> Option<RouteConfig> {
         let (config, _) = self.config.as_ref()?;
-        pick_profile(config, self.prefs.profile.as_deref())
+        let prefs = &self.prefs;
+        models::roles(config, prefs.everyday.as_deref(), prefs.coding.as_deref())
+    }
+
+    /// The profile a new task gets if no model is open yet: the status bar's
+    /// "Load" loads this one.
+    fn next_profile(&self) -> Option<String> {
+        let (config, _) = self.config.as_ref()?;
+        let pick = models::pick(config, self.prefs.profile.as_deref());
+        Some(match (pick, self.roles()) {
+            (Pick::Profile(name), _) => name,
+            (_, Some(roles)) if self.prefs.mode == Mode::Ask => roles.everyday,
+            (_, Some(roles)) => roles.coding,
+            (_, None) => config.profile.clone(),
+        })
     }
 
     /// Starts a task from the composer's text.
@@ -241,6 +265,10 @@ impl App {
             // One server slot: two runs at once would take turns and spoil
             // each other's prompt cache.
             self.error = Some("A task is still running: wait for it, or stop it (Esc).".into());
+            return;
+        }
+        if self.models.as_ref().is_some_and(Models::busy) {
+            self.error = Some("A model is still loading or closing: wait for it (below).".into());
             return;
         }
         let Some(project) = self.prefs.project.clone() else {
@@ -269,8 +297,8 @@ impl App {
         let Some((config, _)) = &self.config else {
             bail!("no anvil.toml was found, so there's no model to run (try --demo)");
         };
-        let Some((_, profile)) = self.profile() else {
-            bail!("anvil.toml has no profile to use");
+        let Some(host) = self.models.as_ref().map(Models::host) else {
+            bail!("the demo has no model to run");
         };
         let mut notes = Vec::new();
         let sandbox = if self.prefs.sandbox
@@ -298,44 +326,47 @@ impl App {
         let root = sandbox.as_ref().map_or(project.clone(), Sandbox::project);
         let toolbox = Toolbox::new(&root, tool_settings(&config.tools, build))?;
 
-        let effort = self
-            .prefs
-            .reasoning_effort
-            .as_deref()
-            .filter(|e| !e.is_empty());
-        let mut settings = agent_settings(config, profile, effort)?;
-        if let Some(steps) = self.prefs.max_steps {
-            settings.max_steps = steps;
-        }
-        if !self.prefs.verify.trim().is_empty() {
-            settings.verify_command = Some(self.prefs.verify.trim().to_string());
-        }
-        settings.approval = match (self.prefs.mode, sandbox.is_some()) {
-            (Mode::Ask, _) => Approval::ReadOnly,
-            // Without a sandbox, an edit reaches your files at once: it asks.
-            (_, false) => Approval::Ask,
-            (Mode::Agent | Mode::Auto, true) => Approval::Auto,
+        // The rest needs the model's profile, and which model this task gets is
+        // only known once the run has started: see `prepare`.
+        let (prefs, roles) = (self.prefs.clone(), self.roles());
+        let pick = models::pick(config, prefs.profile.as_deref());
+        let (task_text, with) = (text.to_string(), sandbox.clone());
+        let run = move |events, cancel: CancellationToken| async move {
+            let config = host.config();
+            let failed = |error: SetupError| AgentError::Model(error.to_string());
+            let name = match roles {
+                // No [route] in anvil.toml: the server is yours to start.
+                None => prefs.profile.clone(),
+                Some(roles) => {
+                    let request = ModelRequest {
+                        task: &task_text,
+                        pick,
+                        read_only: prefs.mode == Mode::Ask,
+                        close: false,
+                    };
+                    let ready = prepare(&host, config, &roles, &request, &events, &cancel)
+                        .await
+                        .map_err(|error| AgentError::Model(error.to_string()))?;
+                    if ready.is_none() {
+                        let _ = events.send(AgentEvent::Done(Outcome::Cancelled));
+                        return Ok(Outcome::Cancelled);
+                    }
+                    ready
+                }
+            };
+            let (_, profile) = config
+                .profile(name.as_deref())
+                .or_else(|_| config.profile(None))
+                .map_err(|error| AgentError::Model(error.to_string()))?;
+            let settings =
+                task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
+            let mut agent = Agent::new(client_for(profile).map_err(failed)?, toolbox, settings);
+            if let Some(sandbox) = with {
+                agent = agent.with_sandbox(sandbox);
+            }
+            agent.run(task_text, events, cancel).await
         };
-        if self.prefs.mode == Mode::Agent {
-            settings.allowed_commands.clear();
-        }
-        settings
-            .allowed_commands
-            .extend(self.prefs.always.iter().cloned());
-
-        let mut agent = Agent::new(client_for(profile)?, toolbox, settings);
-        if let Some(sandbox) = &sandbox {
-            agent = agent.with_sandbox(sandbox.clone());
-        }
-        let task_text = text.to_string();
-        let mut task = Task::start(
-            text,
-            project,
-            sandbox,
-            move |events, cancel| agent.run(task_text, events, cancel),
-            &self.handle,
-            ctx,
-        );
+        let mut task = Task::start(text, project, sandbox, run, &self.handle, ctx);
         task.thread.items.extend(notes.into_iter().map(Item::Note));
         Ok(task)
     }
@@ -356,10 +387,13 @@ impl App {
             Command::Apply => self.review(Request::Apply),
             Command::Discard => self.review(Request::Discard),
             Command::UndoApply => self.review(Request::Undo),
-            Command::StartServer => self.start_server(),
-            Command::StopServer => {
-                if let Some(server) = &mut self.server {
-                    server.stop();
+            Command::LoadModel | Command::CloseModel if self.tasks.iter().any(Task::running) => {
+                self.error = Some("A task is using the model: wait for it, or stop it.".into());
+            }
+            Command::LoadModel => self.load_model(),
+            Command::CloseModel => {
+                if let Some(models) = &mut self.models {
+                    models.close();
                 }
             }
             Command::Settings => self.settings_open = true,
@@ -377,20 +411,19 @@ impl App {
         }
     }
 
-    fn start_server(&mut self) {
-        let Some((config, _)) = &self.config else {
+    fn load_model(&mut self) {
+        let Some(name) = self.next_profile() else {
             return;
         };
-        let Some((name, profile)) = pick_profile(config, self.prefs.profile.as_deref()) else {
+        let Some(models) = &mut self.models else {
             return;
         };
-        let command = server_command(config, name, profile);
-        let Some(server) = &mut self.server else {
-            return;
-        };
-        match command {
-            Ok((binary, args)) => server.start(binary, args),
-            Err(error) => server.error = Some(error.to_string()),
+        match models.state() {
+            State::Open(open) => {
+                let open: Vec<String> = open.into_iter().map(|model| model.name).collect();
+                self.error = Some(format!("{} is open: close it first.", open.join(" and ")));
+            }
+            _ => models.load(&name),
         }
     }
 
@@ -702,85 +735,109 @@ impl App {
             ui.label(RichText::new(if self.demo { "demo" } else { "no model" }).weak());
             return;
         };
-        let current =
-            pick_profile(config, self.prefs.profile.as_deref()).map(|(name, _)| name.to_string());
-        let mut chosen = None;
+        let auto = self
+            .roles()
+            .map(|roles| format!("Auto ({} or {})", roles.everyday, roles.coding));
+        let chosen = match models::pick(config, self.prefs.profile.as_deref()) {
+            Pick::Profile(name) => Some(name),
+            // No [route]: nothing to pick from, so it's anvil.toml's `profile`.
+            _ if auto.is_none() => Some(config.profile.clone()),
+            _ => None,
+        };
+        // Not just "Auto": the mode switch next to it has one too.
+        let shown = chosen.clone().unwrap_or("Auto model".into());
+        let prefs = &mut self.prefs;
         let picker = egui::ComboBox::from_id_salt("model")
-            .selected_text(current.clone().unwrap_or_default())
+            .selected_text(shown)
             .show_ui(ui, |ui| {
+                if let Some(auto) = auto
+                    && ui.selectable_label(chosen.is_none(), auto).clicked()
+                {
+                    prefs.profile = None;
+                }
                 for (name, profile) in &config.profiles {
                     let label = format!("{name} ({})", profile.model);
-                    if ui
-                        .selectable_label(current.as_deref() == Some(name.as_str()), label)
-                        .clicked()
-                    {
-                        chosen = Some((name.clone(), profile.base_url.clone()));
+                    let current = chosen.as_ref() == Some(name);
+                    if ui.selectable_label(current, label).clicked() {
+                        prefs.profile = Some(name.clone());
                     }
                 }
             })
             .response
-            .on_hover_text("The model profile for new tasks (anvil.toml)");
+            .on_hover_text(
+                "The model for new tasks. Auto picks one for each task, and stays on the \
+                 open model if that will do",
+            );
         view::name_widget(&picker, egui::Role::ComboBox, "Model");
-        if let Some((name, url)) = chosen {
-            self.prefs.profile = Some(name);
-            if let Some(server) = &self.server {
-                server.set_url(&url);
+    }
+
+    /// The open model, with a button to load, stop or close one.
+    fn model_status(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(models) = &self.models else {
+            let text = if self.demo {
+                "demo: no model"
+            } else {
+                "no anvil.toml"
+            };
+            ui.label(RichText::new(text).weak());
+            return;
+        };
+        let dark = ui.visuals().dark_mode;
+        let state = models.state();
+        let (light, words) = state.words();
+        let (dot, color) = match light {
+            Light::Ready => ("⏺", theme::good(dark)),
+            Light::Busy => ("⏺", theme::status_color(Status::NeedsYou, dark)),
+            Light::Off => ("○", ui.visuals().weak_text_color()),
+        };
+        ui.label(RichText::new(dot).color(color));
+        ui.label(words);
+        if let Some(error) = models.error() {
+            ui.label(RichText::new("failed").color(theme::bad(dark)))
+                .on_hover_text(error);
+        }
+        let running = self.tasks.iter().any(Task::running);
+        match state {
+            State::Loading(_) => {
+                // The seconds count on.
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                if ui.small_button("Stop loading").clicked() {
+                    models.stop_load();
+                    // A task loading its own model stops with the load.
+                    for task in self.tasks.iter_mut().filter(|task| task.running()) {
+                        task.stop();
+                    }
+                }
             }
+            State::Open(open) if !running && !models.busy() => {
+                let names: Vec<&str> = open.iter().map(|model| model.name.as_str()).collect();
+                let close = ui.small_button("Close").on_hover_text(format!(
+                    "Closes {} and frees its memory. If something else uses it (Codex, Claude \
+                     Code), that stops too",
+                    names.join(" and ")
+                ));
+                if close.clicked() {
+                    self.run(Command::CloseModel, ctx);
+                }
+            }
+            State::NoneOpen if !running && !models.busy() => {
+                if let Some(name) = self.next_profile() {
+                    let load = ui.small_button(format!("Load {name}")).on_hover_text(
+                        "Loads it now, so the next task starts at once. A task also loads its \
+                         model by itself",
+                    );
+                    if load.clicked() {
+                        self.run(Command::LoadModel, ctx);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
     fn status_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let dark = ui.visuals().dark_mode;
         ui.horizontal(|ui| {
-            let mut command = None;
-            match &mut self.server {
-                Some(server) => {
-                    let ours = server.ours();
-                    let (dot, color, name) = match server.health() {
-                        Health::Ready => ("⏺", theme::good(dark), "ready"),
-                        Health::Loading => (
-                            "⏺",
-                            theme::status_color(Status::NeedsYou, dark),
-                            "loading the model",
-                        ),
-                        Health::Down => ("○", ui.visuals().weak_text_color(), "stopped"),
-                    };
-                    ui.label(RichText::new(dot).color(color));
-                    let label = ui.label(format!("llama-server {name}"));
-                    if let Some(error) = &server.error {
-                        label.on_hover_text(error);
-                    } else if server.health() != Health::Down && !ours {
-                        label.on_hover_text("Started outside Anvil: stop it where you started it");
-                    } else {
-                        label.on_hover_text(format!("Log: {}", server.log.display()));
-                    }
-                    if ours {
-                        if ui.small_button("Stop").clicked() {
-                            command = Some(Command::StopServer);
-                        }
-                    } else if server.health() == Health::Down && ui.small_button("Start").clicked()
-                    {
-                        command = Some(Command::StartServer);
-                    }
-                }
-                None => {
-                    ui.label(
-                        RichText::new(if self.demo {
-                            "demo: no server"
-                        } else {
-                            "no server"
-                        })
-                        .weak(),
-                    );
-                }
-            }
-            if let Some(command) = command {
-                self.run(command, ctx);
-            }
-            ui.separator();
-            if let Some((_, profile)) = self.profile() {
-                ui.label(&profile.model);
-            }
+            self.model_status(ui, ctx);
             if let Some(task) = self.current.and_then(|index| self.tasks.get(index)) {
                 if let Some(stats) = &task.thread.last {
                     if let Some(speed) = stats.tokens_per_second {
@@ -897,6 +954,10 @@ impl App {
             .config
             .as_ref()
             .map(|(config, _)| (config.agent.max_steps, config.agent.verify_command.clone()));
+        let route = self.config.as_ref().and_then(|(config, _)| {
+            let names: Vec<String> = config.profiles.keys().cloned().collect();
+            Some((config.route.clone()?, names))
+        });
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
@@ -923,6 +984,17 @@ impl App {
                             }
                         });
                         ui.end_row();
+
+                        if let Some((route, names)) = &route {
+                            let label = "Everyday model";
+                            ui.label(label);
+                            role_picker(ui, label, &mut prefs.everyday, &route.everyday, names);
+                            ui.end_row();
+                            let label = "Coding model";
+                            ui.label(label);
+                            role_picker(ui, label, &mut prefs.coding, &route.coding, names);
+                            ui.end_row();
+                        }
 
                         ui.label("Reasoning effort");
                         let shown = prefs
@@ -1087,9 +1159,55 @@ impl eframe::App for App {
     }
 }
 
-/// The profile chosen, or the default one if that's gone from anvil.toml.
-fn pick_profile<'a>(config: &'a Config, name: Option<&str>) -> Option<(&'a str, &'a Profile)> {
-    config.profile(name).or_else(|_| config.profile(None)).ok()
+/// The agent's settings for a task: anvil.toml's, with the window's on top.
+fn task_settings(
+    config: &Config,
+    profile: &Profile,
+    prefs: &Prefs,
+    sandboxed: bool,
+) -> Result<Settings, SetupError> {
+    let effort = prefs.reasoning_effort.as_deref().filter(|e| !e.is_empty());
+    let mut settings = agent_settings(config, profile, effort)?;
+    if let Some(steps) = prefs.max_steps {
+        settings.max_steps = steps;
+    }
+    if !prefs.verify.trim().is_empty() {
+        settings.verify_command = Some(prefs.verify.trim().to_string());
+    }
+    settings.approval = match (prefs.mode, sandboxed) {
+        (Mode::Ask, _) => Approval::ReadOnly,
+        // Without a sandbox, an edit reaches your files at once: it asks.
+        (_, false) => Approval::Ask,
+        (Mode::Agent | Mode::Auto, true) => Approval::Auto,
+    };
+    if prefs.mode == Mode::Agent {
+        settings.allowed_commands.clear();
+    }
+    let always = prefs.always.iter().cloned();
+    settings.allowed_commands.extend(always);
+    Ok(settings)
+}
+
+/// Picks one of Auto's two models; `None` keeps anvil.toml's.
+fn role_picker(
+    ui: &mut Ui,
+    label: &str,
+    choice: &mut Option<String>,
+    default: &str,
+    names: &[String],
+) {
+    let keep = format!("{default} (anvil.toml)");
+    let picker = egui::ComboBox::from_id_salt(label)
+        .selected_text(choice.clone().unwrap_or(keep.clone()))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(choice, None, keep);
+            for name in names {
+                ui.selectable_value(choice, Some(name.clone()), name);
+            }
+        })
+        .response
+        .on_hover_text("One of the two models Auto picks from");
+    view::name_widget(&picker, egui::Role::ComboBox, label);
 }
 
 fn folder_name(path: &Path) -> String {

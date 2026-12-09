@@ -9,9 +9,18 @@ anvil-agent.workspace = true
 anvil-config.workspace = true
 anvil-llm.workspace = true
 anvil-tools.workspace = true
+# Finds a running llama-server, and how much RAM is free (per-task routing).
+sysinfo.workspace = true
+# time: load limits. rt: spawn_blocking. sync: the answer to "may I close it?".
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# test-util: a clock that skips the waiting, so a 60-second limit is tested at once.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -2,7 +2,11 @@
 //!
 //! The command line and the window (Milestone 9) start agents the same way,
 //! so this lives in a library both use, not in the `anvil` binary: a binary
-//! crate's code can't be used by another crate.
+//! crate's code can't be used by another crate. The same goes for opening the
+//! task's model (`route` and `models`).
+
+pub mod models;
+pub mod route;
 
 use std::path::PathBuf;
 use std::time::Duration;

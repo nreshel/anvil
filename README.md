@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** all ten milestones done; the last was Milestone 10 (performance). See [LEARNING.md](LEARNING.md)
+**Status:** all ten milestones done, plus per-task model routing. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
 ## Requirements (Windows)
@@ -18,6 +18,8 @@ for what we learned and decided.
 Everything lives in [anvil.toml](anvil.toml). Each model has a **profile**
 (`[profiles.<name>]`) with its backend, URL, context size and sampling settings. The
 top-level `profile = "..."` picks the default; `--profile <name>` picks another for one run.
+With a `[route]` section, `anvil run` and the window pick the model for each task: see
+[Two models, one GPU](#two-models-one-gpu).
 
 ## Run the inference server
 
@@ -28,6 +30,9 @@ top-level `profile = "..."` picks the default; `--profile <name>` picks another 
 `-Profile <name>` starts another llama-server profile; `-DryRun` prints the command without
 starting it. If PowerShell blocks scripts, run `scripts\start-llama-server.cmd` instead.
 Stop the server with Ctrl+C. (Ollama profiles need the Ollama app running instead.)
+
+`anvil run` and the window don't need this step when anvil.toml has a `[route]` section:
+they start the server, or load the model in Ollama, themselves.
 
 ## Chat with the model
 
@@ -153,6 +158,52 @@ same call or can't produce a usable reply. Ctrl+C stops it. Other flags: `--veri
 `--show-reasoning`, `--show-results`. The limits are in the `[agent]` section of
 [anvil.toml](anvil.toml).
 
+### Two models, one GPU
+
+```toml
+[route]
+everyday = "gpt-oss-20b"
+coding = "qwen4"
+```
+
+The GPU holds one model at a time, so Anvil picks one **per task**, before it starts, and
+never switches halfway. A switch means closing one model and loading the other, which here
+takes about half a minute and reads up to 36 GB from the drive, so Anvil avoids it when the
+open model will do:
+
+| What's open | A task that may edit | A read-only task |
+|-------------|----------------------|------------------|
+| the coding model | stays on it | stays on it |
+| the everyday model | the everyday model sorts the task first (about a second): coding switches, everyday stays | stays on it |
+| nothing | loads the coding model | loads the everyday model |
+
+Every choice, close and load is printed (or shown in the window's thread), with the reason.
+Anvil asks before it closes a model, because Codex or Claude Code may be using it.
+During automatic switching the window can close its own llama-server directly.
+For an external server Anvil checks the executable, explicit `--host` and `--port`, process
+ID and start time. If it cannot identify one matching instance, close it manually.
+If you decline a switch or the initial RAM check fails, Auto can use an already-ready
+profile. A manual selection reports the problem so you can decide what to do.
+
+```powershell
+cargo run -p anvil-cli -- run --route coding "..."     # you choose: everyday or coding
+cargo run -p anvil-cli -- run --profile qwen4 "..."    # or any profile by name
+cargo run -p anvil-cli -- run --close-models "..."     # close other models without asking
+cargo run -p anvil-cli -- model                        # what's open, and the free RAM
+cargo run -p anvil-cli -- model load gpt-oss-20b       # load one now
+cargo run -p anvil-cli -- model close                  # close it, free its memory
+```
+
+Anvil checks `min_free_ram_gb` (in GiB) before anything is
+closed and again after a switch frees memory. If the second check fails, the load stops.
+`load_timeout_secs` stops a load that isn't ready in time (60 s if left out); it
+isn't tried again by itself. A model stays loaded after `anvil run` ends, so the next task
+starts at once: close it when you're done. (The window stops a llama-server it started when
+you close the window.) Without a `[route]` section, every task uses `profile`, and starting
+its server is up to you.
+
+With gpt-oss open, run `anvil probe --sort --strategy schema --repeat 1` to score the 16 routing examples.
+
 ### What the model starts with
 
 Every run's prompt starts the same way, and stays within `[context] budget_tokens`:
@@ -185,9 +236,11 @@ cargo run -p anvil-gui               # the real thing, on the current folder
 Tasks on the left, the run in the middle (the plan, a card per tool call, approvals), the
 changes on the right: a side-by-side diff where you keep or reject each hunk, then **Apply
 to my project** (and Undo). Below: the mode (**Ask** read-only, **Agent**, **Auto**) and
-the model. The status bar starts and stops llama-server and shows tokens per second, the
-prompt-cache hit rate, the context budget and the GPU's memory. Ctrl+K opens every command;
-Esc stops the agent.
+the model picker: **Auto model** picks one per task ([Two models, one
+GPU](#two-models-one-gpu)), or choose a profile yourself. The two models Auto picks from
+are in the settings. The status bar shows which model is open or loading, with a button to
+load or close it, and the tokens per second, the prompt-cache hit rate, the context budget
+and the GPU's memory. Ctrl+K opens every command; Esc stops the agent.
 
 ## Measure it: evals
 
@@ -241,9 +294,9 @@ crates/anvil-tools     the agent's five tools: the calls and their schema, and w
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
-crates/anvil-setup     anvil.toml to settings for the other crates, shared by both binaries
+crates/anvil-setup     anvil.toml to settings, and which model a task gets (opens and closes models); for both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
-crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles
+crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model
 crates/anvil-gui       the `anvil-gui` window (egui): tasks, threads, review and apply
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test

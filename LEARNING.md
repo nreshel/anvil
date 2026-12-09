@@ -2051,3 +2051,53 @@ acceptance` per request.
 lost reuse is at the switches between efforts. What has to carry the phase from the agent
 to the counter? (Hint: `AgentEvent::Usage` carries only the `Stats` today.) Write the test
 first, like `reuse_is_measured_against_the_previous_prompt`.
+
+## Per-task model routing (2026-12-09)
+
+Milestone 10 varied reasoning effort within a run. This choice happens once, before
+the plan. The selected profile supplies the client, sampling and structured output
+settings for the whole task. The CLI and window share the decision in
+`crates/anvil-setup/src/route.rs`. Its tests use a fake machine and a paused clock.
+
+### What we measured
+
+Qwen4 (Ollama, `qwen4-tuned-128k:latest`) passed 9 of 12 tasks in the
+[first run](evals/results/qwen4-1796850558.json). The
+[second report](evals/results/qwen4-2-1796850859.json) covers the first eight
+tasks twice, with 15 passes in 16 attempts. Four tasks are missing, so the second
+report gives an incomplete picture. The Milestone 10
+[gpt-oss baseline](evals/results/m10-baseline-1796840183.json) passed 14 of 24.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 104 | Default to Auto with a manual profile picker and configurable everyday and coding roles. | You can override the choice for a task or change which models Auto uses. |
+| 105 | Keep Qwen4 open after coding. Ask gpt-oss to classify editable tasks only when it is already open. | A cold editable task goes straight to Qwen4. Loading both in sequence would read about 50 GB. Read-only tasks reuse either role or start gpt-oss. |
+| 106 | Ask before switching away from an external server. | Another client may be using it. Bind approval to one instance and reject ambiguous matches. |
+| 107 | Check RAM before closing a model and again before loading its replacement. Limit each load to 60 seconds. | Estimated reclaimable memory can exceed what Windows frees. Qwen4 requires 21 GiB available on this machine. A stalled drive makes automatic retries costly. |
+| 108 | Limit Ollama's host prompt cache with the Windows user setting `LLAMA_ARG_CACHE_RAM=1024`. | In the earlier evaluation the cache grew to 7.5 GB and free RAM fell below 1 GB. This setting is local to this PC. |
+
+### Live check on Windows
+
+The everyday model loaded in 16 seconds. With `probe --sort --strategy schema --repeat 1`
+it classified 8/8 coding and 8/8 everyday prompts correctly, averaging 0.7 seconds each.
+These are the built-in examples, each sampled once.
+
+On a new median-function task, gpt-oss chose coding. The estimated free memory after
+shutdown fell just below 21 GiB. Auto stayed on gpt-oss and completed the edit. This
+exposed a display issue: rounding to one decimal place made the estimate look like
+it met the threshold. Anvil now rounds down to hundredths of a GiB for display.
+
+After unloading gpt-oss, we ran the same task on a fresh copy with Auto. Qwen4
+loaded in 32 seconds and implemented the function. The Ollama log reported a 1024 MiB
+prompt-cache limit. Both models were unloaded after testing. The direct switch with
+approval is covered by the fake-machine tests. The live run exercised the low-RAM
+fallback and a separate cold start.
+
+A separate CLI check used two temporary HTTP servers running the same binary on
+different ports and a simulated Ollama endpoint. Declining the prompt kept both
+servers running. Approving it stopped only the configured instance and sent one
+load request to the simulated endpoint. Windows checks passed (253 tests, two
+WSL-dependent tests skipped), along with formatting, Clippy and the PowerShell
+launcher dry run.

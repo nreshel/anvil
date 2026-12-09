@@ -8,6 +8,7 @@ mod app;
 mod changes;
 mod demo;
 mod diff;
+mod models;
 mod palette;
 mod status;
 mod task;

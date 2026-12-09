@@ -37,6 +37,8 @@ pub enum Item {
         text: String,
         answer: Option<String>,
     },
+    /// Another model has to be closed first: may it?
+    CloseModels { text: String, answer: Option<bool> },
     /// The agent stopped and asks whether to go on (step or fix limit).
     Limit { text: String, answer: Option<bool> },
     /// The model's closing summary.
@@ -69,6 +71,7 @@ pub enum CardState {
 pub enum Pending {
     Approval(oneshot::Sender<bool>),
     Question(oneshot::Sender<String>),
+    /// Any other yes or no: go on after a limit, close a model.
     Limit(oneshot::Sender<bool>),
 }
 
@@ -130,6 +133,22 @@ impl Thread {
             self.end_thinking();
         }
         match event {
+            AgentEvent::Model(news) => self.items.push(Item::Note(news.to_string())),
+            AgentEvent::CloseModels {
+                open,
+                to_load,
+                answer,
+            } => {
+                self.items.push(Item::CloseModels {
+                    text: format!(
+                        "{} is open, and {to_load} needs its memory. If something else uses it \
+                         (Codex, Claude Code), that would stop. Close it?",
+                        open.join(" and ")
+                    ),
+                    answer: None,
+                });
+                return Some(Pending::Limit(answer));
+            }
             AgentEvent::Context {
                 map_tokens,
                 fixed_tokens,
@@ -259,7 +278,11 @@ impl Thread {
     pub fn answered(&mut self, yes: bool, reply: &str) {
         for item in self.items.iter_mut().rev() {
             match item {
-                Item::Approval { answer, .. } | Item::Limit { answer, .. } if answer.is_none() => {
+                Item::Approval { answer, .. }
+                | Item::CloseModels { answer, .. }
+                | Item::Limit { answer, .. }
+                    if answer.is_none() =>
+                {
                     *answer = Some(yes);
                     return;
                 }

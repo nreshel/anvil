@@ -124,6 +124,23 @@ dir = 'C:\llm\sandboxes'
 # computer, though: the sandbox protects your project's files, not the machine.
 approval = "auto"
 
+[route]
+# Which model works on a task, chosen once per task, never in the middle of one. The
+# GPU holds one model, so another model means closing the open one and loading: 15-30 s
+# and 14-36 GB read from the drive. So Anvil stays on a model that's already open when
+# it will do:
+#   - a read-only task (`--approval read-only`, the window's Ask mode) never loads the
+#     coding model;
+#   - with the coding model open, every task uses it;
+#   - with the everyday model open, that model sorts the task first (about a second):
+#     coding or everyday;
+#   - with nothing open, a task that may edit loads the coding model straight away.
+# Anvil asks before it closes a model something else may be using (Codex, Claude Code).
+# Choose yourself with `anvil run --route everyday|coding`, with `--profile <name>`, or
+# with the window's model picker. Leave this section out: every task uses `profile`.
+everyday = "gpt-oss-20b"
+coding = "qwen4"
+
 # ---------------------------------------------------------------------------
 # Model profiles: one per model + backend combination. Every setting is yours
 # to edit; `anvil chat` also takes --temperature, --top-p and --reasoning-effort
@@ -171,6 +188,8 @@ reasoning_effort = "low"
 # (the server's native tool calling). Measure with `anvil probe`. 2026-12-08,
 # 120 runs each: schema 94% good and 0 unfinished; tools 76% good.
 structured_output = "schema"
+# When Anvil loads it: stop a load that isn't ready after this long. Normal: 15 to 28 s.
+load_timeout_secs = 60
 
 [profiles.gpt-oss-ollama]
 # The same model served by Ollama, the secondary backend. Stop llama-server and
@@ -184,3 +203,26 @@ reasoning_effort = "low"
 # Measured 2026-12-08: with "tools", Ollama does not constrain the arguments
 # (a reply had an extra field, a plan had 14 of max 8 steps). "schema" holds.
 structured_output = "schema"
+
+[profiles.qwen4]
+# Qwen4 35B-A3B (Q4_K_M, 36 GB) served by Ollama: your tuned copy, whose Modelfile
+# sets num_ctx 131072. Ollama's OpenAI endpoint can't change the context size per
+# request, so it comes from the model, not from here. Most of the weights sit in
+# system RAM, so stop llama-server first (it needs the VRAM too), make sure Ollama
+# is running, then: anvil --profile qwen4 chat "..."
+backend = "ollama"
+base_url = "http://127.0.0.1:11434/v1"
+model = "qwen4-tuned-128k:latest"
+# The tuned model's own sampling settings.
+temperature = 1.0
+top_p = 0.95
+# Its default is "high"; "low" leaves room in reply_max_tokens for the answer.
+reasoning_effort = "low"
+# Measured 2026-12-09, 39 runs each: schema 95% good and 0 unfinished; tools 69% good.
+structured_output = "schema"
+# Before Anvil loads it: this much RAM must be free, in GB. Every good load here started
+# with 21 or more; it takes about 20, and paging to this drive can freeze the machine.
+min_free_ram_gb = 21
+# A load that isn't ready after this long is stopped, not waited on: the drive is
+# stalling. Loads took 22 to 31 s (2026-12-07 and 09). Left out: 60.
+load_timeout_secs = 60

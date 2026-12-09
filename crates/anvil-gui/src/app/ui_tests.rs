@@ -8,11 +8,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use anvil_agent::{AgentError, AgentEvent, Events, ModelNews, Outcome};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use super::{App, Options};
+use crate::task::Task;
 use crate::thread::Status;
 
 /// The demo's window, with an empty project folder and no config.
@@ -127,6 +129,112 @@ fn the_palette_opens_with_ctrl_k_and_runs_a_command() {
     assert_eq!(harness.state().prefs.mode, super::Mode::Ask);
 }
 
+/// The demo's window with this repository's anvil.toml: the model picker and
+/// the settings show its profiles, but no model is looked for or loaded.
+fn demo_with_config<'a>(project: &Path) -> Harness<'a, App> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let options = Options {
+        demo: true,
+        config: Some(root.join("anvil.toml")),
+        profile: None,
+        project: Some(project.to_path_buf()),
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    Harness::builder()
+        .with_size([1280.0, 820.0])
+        .build_eframe(|cc| App::new(cc, options, runtime))
+}
+
+#[test]
+fn the_picker_has_auto_and_every_profile() {
+    let project = tempfile::tempdir().unwrap();
+    let mut harness = demo_with_config(project.path());
+    let mut choose = |label: &str| {
+        harness.step();
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model")
+            .click();
+        harness.step();
+        harness.step();
+        picture(&mut harness, "model-picker");
+        harness.get_by_label(label).click();
+        harness.step();
+        harness.step();
+        harness.state().prefs.profile.clone()
+    };
+    for (label, profile) in [
+        ("qwen4 (qwen4-tuned-128k:latest)", "qwen4"),
+        ("gpt-oss-20b (gpt-oss-20b)", "gpt-oss-20b"),
+    ] {
+        assert_eq!(choose(label).as_deref(), Some(profile));
+    }
+    assert_eq!(choose("Auto (gpt-oss-20b or qwen4)"), None);
+
+    // Auto's two models are yours to change in the settings.
+    harness.state_mut().settings_open = true;
+    harness.step();
+    harness.step();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Coding model")
+        .click();
+    harness.step();
+    harness.step();
+    picture(&mut harness, "model-settings");
+    harness.get_by_label("gpt-oss-ollama").click();
+    harness.step();
+    let roles = harness.state().roles().unwrap();
+    assert_eq!(roles.everyday, "gpt-oss-20b");
+    assert_eq!(roles.coding, "gpt-oss-ollama");
+}
+
+/// A run that has to close a model first: the thread shows what's happening
+/// and asks, and your click reaches the run.
+#[test]
+fn closing_a_model_waits_for_your_click() {
+    for (button, yes) in [("Close it", true), ("Keep it open", false)] {
+        let project = tempfile::tempdir().unwrap();
+        let mut harness = demo(project.path());
+        harness.step();
+        let run = move |events: Events, _cancel| async move {
+            let _ = events.send(AgentEvent::Model(ModelNews::Chosen {
+                profile: "qwen4".into(),
+                why: "a coding task: fix a bug".into(),
+            }));
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            let _ = events.send(AgentEvent::CloseModels {
+                open: vec!["gpt-oss-20b (llama-server)".into()],
+                to_load: "qwen4".into(),
+                answer,
+            });
+            let heard = answered.await.ok();
+            if heard != Some(yes) {
+                return Err(AgentError::Model(format!("heard {heard:?}")));
+            }
+            let _ = events.send(AgentEvent::Done(Outcome::Cancelled));
+            Ok(Outcome::Cancelled)
+        };
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        let folder = project.path().to_path_buf();
+        let task = Task::start("fix the bug", folder, None, run, &app.handle, &ctx);
+        app.tasks.push(task);
+        app.current = Some(0);
+        wait_for(&mut harness, "question", |h| {
+            h.query_by_label(button).is_some()
+        });
+        picture(&mut harness, "close-model");
+        assert!(
+            harness
+                .query_by_label_contains("Model: qwen4 (a coding task")
+                .is_some()
+        );
+        assert_eq!(harness.state().tasks[0].status(), Status::NeedsYou);
+        harness.get_by_label(button).click();
+        wait_for(&mut harness, "end", |h| !h.state().tasks[0].running());
+        assert_eq!(harness.state().tasks[0].thread.error, None);
+    }
+}
+
 /// Every symbol in the window's code has a glyph in egui's own fonts, so the
 /// window looks the same on every machine (no boxes where a system font lacks
 /// one). Comments are skipped.
@@ -135,6 +243,7 @@ fn every_symbol_is_in_eguis_fonts() {
     let sources = [
         include_str!("../app.rs"),
         include_str!("../changes.rs"),
+        include_str!("../models.rs"),
         include_str!("../palette.rs"),
         include_str!("../status.rs"),
         include_str!("../task.rs"),
@@ -197,7 +306,8 @@ fn a_real_task_is_reviewed_and_applied() {
     let options = Options {
         demo: false,
         config: Some(root.join("anvil.toml")),
-        profile: None,
+        // The model that's running, so nothing is switched.
+        profile: Some("gpt-oss-20b".into()),
         project: Some(project.path().to_path_buf()),
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();

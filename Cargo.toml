@@ -52,6 +52,8 @@ similar = "3.2.1"
 # Picks the problems out of a failed check's output (Milestone 6). Already built as
 # part of ripgrep's crates above, so it adds nothing new to compile.
 regex = "1.13.2"
+# Running programs and free RAM: which model is open, and is there room for another?
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 # Tests only: throwaway fixture repos in temporary folders that delete themselves.
 tempfile = "3.27.0"
 # Parses source code into syntax trees, fast and even with errors in the code: the

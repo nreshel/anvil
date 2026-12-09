@@ -186,6 +186,8 @@ async fn listen(
             AgentEvent::Context { pinned, .. } if pinned.is_empty() => continue,
             AgentEvent::Context { pinned, .. } => format!("pinned {}", pinned.join(" ")),
             AgentEvent::Compacted { folded, .. } => format!("compacted, {folded} folded"),
+            // Sent before the agent starts, never by it.
+            AgentEvent::Model(_) | AgentEvent::CloseModels { .. } => unreachable!(),
             AgentEvent::Plan(steps) => format!("plan {}", steps.len()),
             AgentEvent::Step { number, action } => {
                 let json = serde_json::to_value(&action).unwrap();
@@ -899,4 +901,37 @@ fn each_mode_asks_for_what_it_should() {
     assert_eq!(asks(Approval::Full), [false, false, false, false]);
     // Read-only refuses edits and commands before asking (see the test below).
     assert_eq!(asks(Approval::ReadOnly), [false, true, true, true]);
+}
+
+/// Sorting a task: one question, with the reason before the kind.
+#[tokio::test]
+async fn sorting_asks_once_and_reads_the_kind() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let script = Script {
+        replies: Mutex::new(VecDeque::from([says(
+            r#"{"reason": "fix failing tests", "kind": "coding"}"#,
+        )])),
+        requests: Arc::clone(&requests),
+    };
+    let long = format!("fix this: {}", "x".repeat(10_000));
+    let sorted = crate::sort(
+        &script,
+        &long,
+        Strategy::Schema,
+        Sampling::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sorted.kind, crate::TaskKind::Coding);
+    assert_eq!(sorted.reason, "fix failing tests");
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    // A long task is cut, and the schema asks for the reason first.
+    let told = &requests[0].messages;
+    assert!(told[1].content.len() < 5000, "{}", told[1].content.len());
+    let schema = &told[0].content;
+    assert!(schema.find("\"reason\"").unwrap() < schema.find("\"kind\"").unwrap());
+    assert!(schema.contains("everyday") && schema.contains("coding"));
 }

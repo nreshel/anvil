@@ -9,8 +9,8 @@ pub enum Command {
     Apply,
     Discard,
     UndoApply,
-    StartServer,
-    StopServer,
+    LoadModel,
+    CloseModel,
     Settings,
     ToggleTheme,
     ModeAsk,
@@ -25,8 +25,8 @@ pub const COMMANDS: &[(Command, &str)] = &[
     (Command::Apply, "Apply the changes to my project"),
     (Command::Discard, "Discard the sandbox"),
     (Command::UndoApply, "Undo the last apply"),
-    (Command::StartServer, "Start llama-server"),
-    (Command::StopServer, "Stop llama-server"),
+    (Command::LoadModel, "Load the model now"),
+    (Command::CloseModel, "Close the open model (frees the GPU)"),
     (Command::Settings, "Settings"),
     (Command::ToggleTheme, "Switch between dark and light"),
     (Command::ModeAsk, "Mode: Ask (read-only)"),
@@ -65,8 +65,8 @@ mod tests {
     #[test]
     fn every_word_must_match() {
         assert_eq!(matching("").len(), COMMANDS.len());
-        let found: Vec<Command> = matching("server STOP").iter().map(|(c, _)| *c).collect();
-        assert_eq!(found, [Command::StopServer]);
+        let found: Vec<Command> = matching("model CLOSE").iter().map(|(c, _)| *c).collect();
+        assert_eq!(found, [Command::CloseModel]);
         assert!(matching("nothing like this").is_empty());
     }
 }

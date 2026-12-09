@@ -1,115 +1,17 @@
-//! The status bar's live numbers that don't come from a run: whether
-//! llama-server is up (and starting or stopping it), and the GPU's memory.
-//! Each is watched in the background and shared through an `Arc<Mutex<_>>`:
-//! the watcher writes, the window reads each frame.
+//! The status bar's numbers: the GPU's memory and the context budget. (The
+//! open model is in models.rs.)
+//!
+//! The GPU is watched in the background and shared through an
+//! `Arc<Mutex<_>>`: the watcher writes, the window reads each frame.
 
-use std::fs::File;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anvil_llm::Health;
 use eframe::egui::{self, Color32, Ui};
-use tokio::runtime::Handle;
 
 use crate::theme;
 use crate::thread::Budget;
-
-/// llama-server, as the status bar shows it.
-pub struct Server {
-    /// The address being watched (the profile's base_url).
-    url: Arc<Mutex<String>>,
-    health: Arc<Mutex<Health>>,
-    /// The server we started, if we did. Only that one can be stopped here.
-    child: Option<Child>,
-    pub error: Option<String>,
-    /// Where a server we start writes its log.
-    pub log: PathBuf,
-}
-
-impl Server {
-    /// Starts watching `url`, every 2 seconds.
-    pub fn watch(url: String, runtime: &Handle, ctx: &egui::Context) -> Self {
-        let url = Arc::new(Mutex::new(url));
-        let health = Arc::new(Mutex::new(Health::Down));
-        let (watched, seen, ctx) = (Arc::clone(&url), Arc::clone(&health), ctx.clone());
-        runtime.spawn(async move {
-            loop {
-                let url = lock(&watched).clone();
-                let now = anvil_llm::health(&url).await;
-                let changed = {
-                    let mut seen = lock(&seen);
-                    std::mem::replace(&mut *seen, now) != now
-                };
-                if changed {
-                    ctx.request_repaint();
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        });
-        Self {
-            url,
-            health,
-            child: None,
-            error: None,
-            log: std::env::temp_dir().join("anvil-llama-server.log"),
-        }
-    }
-
-    pub fn health(&self) -> Health {
-        *lock(&self.health)
-    }
-
-    /// Watches another profile's server.
-    pub fn set_url(&self, url: &str) {
-        *lock(&self.url) = url.to_string();
-    }
-
-    /// True if the server running is one we started.
-    pub fn ours(&mut self) -> bool {
-        match &mut self.child {
-            Some(child) => matches!(child.try_wait(), Ok(None)),
-            None => false,
-        }
-    }
-
-    /// Starts llama-server with these arguments, its output going to the log.
-    pub fn start(&mut self, binary: PathBuf, args: Vec<String>) {
-        self.error = None;
-        let started = File::create(&self.log).and_then(|log| {
-            let errors = log.try_clone()?;
-            Command::new(&binary)
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(log)
-                .stderr(errors)
-                .spawn()
-        });
-        match started {
-            Ok(child) => self.child = Some(child),
-            Err(error) => {
-                self.error = Some(format!("could not start {}: {error}", binary.display()));
-            }
-        }
-    }
-
-    /// Stops the server we started.
-    pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-impl Drop for Server {
-    /// Closing the window stops a server it started: an idle server holds
-    /// most of the GPU's memory.
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// The GPU's memory in use, from `nvidia-smi` every 5 seconds.
 pub struct Gpu {

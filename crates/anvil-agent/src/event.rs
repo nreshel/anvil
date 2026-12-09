@@ -8,6 +8,8 @@
 //! a `oneshot::Sender`: a channel for exactly one value. The listener sends the
 //! answer into it, and the agent, waiting on the other end, continues.
 
+use std::time::Duration;
+
 use anvil_llm::Stats;
 use anvil_tools::{ToolCall, ToolError, ToolOutput};
 use tokio::sync::oneshot;
@@ -16,6 +18,18 @@ use crate::action::Action;
 
 #[derive(Debug)]
 pub enum AgentEvent {
+    /// Before the run: which model it gets, and the loading and closing that
+    /// takes (per-task routing). Sent by whoever starts the agent.
+    Model(ModelNews),
+    /// Another model is open and has to be closed first; something else may
+    /// be using it. Send `true` to close it.
+    CloseModels {
+        /// What's open, e.g. "gpt-oss-20b (llama-server)".
+        open: Vec<String>,
+        /// The profile that needs the room.
+        to_load: String,
+        answer: oneshot::Sender<bool>,
+    },
     /// Before the plan: what the prompt starts with (Milestone 5).
     Context {
         /// Tokens the repo map takes; 0 if it's off or nothing fit.
@@ -95,6 +109,37 @@ pub enum AgentEvent {
     },
     /// The run is over.
     Done(Outcome),
+}
+
+/// What happens to the models before a run. Profiles go by their names in
+/// anvil.toml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelNews {
+    /// `profile` works on this task, because `why`.
+    Chosen { profile: String, why: String },
+    /// Closing a model to make room.
+    Closing { name: String },
+    /// Loading a model; it's stopped if it isn't ready after `limit`.
+    Loading { profile: String, limit: Duration },
+    /// The model is loaded.
+    Ready { profile: String, took: Duration },
+}
+
+impl std::fmt::Display for ModelNews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chosen { profile, why } => write!(f, "Model: {profile} ({why})"),
+            Self::Closing { name } => write!(f, "Closing {name}…"),
+            Self::Loading { profile, limit } => write!(
+                f,
+                "Loading {profile}… (stopped if it isn't ready after {} s)",
+                limit.as_secs()
+            ),
+            Self::Ready { profile, took } => {
+                write!(f, "{profile} is ready after {:.0} s", took.as_secs_f64())
+            }
+        }
+    }
 }
 
 /// How a run ended (without an error).

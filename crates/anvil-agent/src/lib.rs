@@ -19,6 +19,7 @@ mod agent;
 mod check;
 mod event;
 mod prompt;
+mod sort;
 
 #[cfg(test)]
 mod tests;
@@ -30,5 +31,6 @@ pub use anvil_context::MapSettings;
 /// Re-exported: callers hand one to `Agent::with_sandbox`.
 pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
-pub use event::{AgentEvent, Outcome};
+pub use event::{AgentEvent, ModelNews, Outcome};
 pub use prompt::shell_name;
+pub use sort::{Sorted, TaskKind, sort, sort_request};
