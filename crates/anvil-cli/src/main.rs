@@ -14,6 +14,7 @@ mod check;
 mod map;
 mod probe;
 mod run;
+mod sandbox;
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,10 @@ enum Command {
     Map(map::MapArgs),
     /// Run the verify command and show the failure as the model would read it
     Check(check::CheckArgs),
+    /// List, show, apply or remove the sandboxes `anvil run` works in
+    Sandbox(sandbox::SandboxArgs),
+    /// Take back the last sandbox you applied
+    Undo(sandbox::UndoArgs),
     /// Ask the model for the single next tool call; --run runs it
     Act(act::ActArgs),
     /// Measure structured output on hard prompts
@@ -129,6 +134,8 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             let (_, profile) = config.profile(cli.profile.as_deref())?;
             map::run(&config, profile, args).await?;
         }
+        Command::Sandbox(args) => sandbox::run(args).await?,
+        Command::Undo(args) => sandbox::undo(args).await?,
         // The one command whose exit code says something: 1 if the check failed.
         Command::Check(args) => return check::run(&config, args).await,
         Command::Act(args) => {

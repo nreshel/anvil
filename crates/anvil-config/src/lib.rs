@@ -37,6 +37,7 @@ pub struct Config {
     pub context: ContextConfig,
     pub tools: ToolsConfig,
     pub agent: AgentConfig,
+    pub sandbox: SandboxConfig,
     /// All model profiles by name. A `BTreeMap` keeps them sorted, so listings are stable.
     pub profiles: BTreeMap<String, Profile>,
 }
@@ -106,9 +107,27 @@ pub struct AgentConfig {
     /// Most tokens per model reply, reasoning included.
     pub reply_max_tokens: u32,
     pub approval: Approval,
+    /// Commands that run without asking in "auto" mode, besides the verify
+    /// command (Milestone 7). A command line must start with one of these and
+    /// be a single plain command.
+    #[serde(default)]
+    pub allowed_commands: Vec<String>,
     /// Checks the work after each edit and before "done". Empty: no check.
     #[serde(default)]
     pub verify_command: String,
+}
+
+/// `[sandbox]`: a git worktree per task (Milestone 7).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxConfig {
+    /// Work in a sandbox when the project is in a git repository.
+    pub enabled: bool,
+    /// Where the sandboxes' folders go. A relative path is from anvil.toml's folder.
+    pub dir: PathBuf,
+    /// What may run without asking in a sandbox (`[agent] approval` is for
+    /// working in your project directly).
+    pub approval: Approval,
 }
 
 /// What the agent may do without asking. In the file: "ask", "auto" or "full".
@@ -341,10 +360,15 @@ impl Config {
 
     /// Parses and checks TOML text. `path` is only used in error messages.
     pub fn from_toml(text: &str, path: &Path) -> Result<Self, ConfigError> {
-        let config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        let mut config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
             source,
         })?;
+        // A relative sandbox folder is relative to anvil.toml, not to wherever
+        // you happen to run anvil. (`join` keeps a full path as it is.)
+        if let Some(folder) = path.parent() {
+            config.sandbox.dir = folder.join(&config.sandbox.dir);
+        }
         let problems = config.problems();
         if problems.is_empty() {
             Ok(config)
@@ -402,6 +426,9 @@ impl Config {
         }
         problems.extend(self.tools.problems());
         problems.extend(self.agent.problems());
+        if self.sandbox.dir.as_os_str().is_empty() {
+            problems.push("[sandbox] dir must not be empty".to_string());
+        }
 
         for (name, p) in &self.profiles {
             let at = format!("[profiles.{name}]");
@@ -516,7 +543,13 @@ max_fix_attempts = 3
 check_max_errors = 8
 reply_max_tokens = 4096
 approval = "ask"
+allowed_commands = ["cargo test", "git status"]
 verify_command = "cargo check"
+
+[sandbox]
+enabled = true
+dir = 'C:\llm\sandboxes'
+approval = "auto"
 
 [profiles.local]
 backend = "llama-server"
@@ -644,6 +677,19 @@ model = "m:20b"
             panic!("expected a Parse error");
         };
         assert!(source.to_string().contains("ask"), "{source}");
+    }
+
+    #[test]
+    fn sandbox_settings_are_read() {
+        let config = parse(VALID).unwrap();
+        assert!(config.sandbox.enabled);
+        assert_eq!(config.sandbox.approval, Approval::Auto);
+        assert_eq!(config.agent.allowed_commands, ["cargo test", "git status"]);
+
+        // A relative folder counts from anvil.toml's folder.
+        let text = VALID.replace(r"dir = 'C:\llm\sandboxes'", "dir = 'sandboxes'");
+        let config = Config::from_toml(&text, Path::new("project/anvil.toml")).unwrap();
+        assert_eq!(config.sandbox.dir, Path::new("project").join("sandboxes"));
     }
 
     #[test]

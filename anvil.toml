@@ -55,7 +55,10 @@ fuzzy_min_similarity = 0.9
 # argument. WSL's Ubuntu (your choice in Milestone 3), with a login shell (-l), so
 # ~/.profile puts Rust's cargo on the PATH. CARGO_TARGET_DIR keeps Linux builds out of
 # the project: Linux cargo misreads .cargo/config.toml's Windows path as a folder name.
-shell = ["wsl.exe", "-e", "env", "CARGO_TARGET_DIR=/home/rod/.cache/anvil/target", "bash", "-lc"]
+# {build} becomes "main" in your project and "sandbox" in a sandbox: the two must not
+# share a build folder, or cargo can take one's test binary for the other's (it
+# compares file times, and a sandbox is the same package at another path).
+shell = ["wsl.exe", "-e", "env", "CARGO_TARGET_DIR=/home/rod/.cache/anvil/target/{build}", "bash", "-lc"]
 # Git Bash instead (runs your Windows tools):
 # shell = ['C:\Program Files\Git\bin\bash.exe', "-lc"]
 # A command still running after this long is stopped, with everything it started.
@@ -84,14 +87,37 @@ check_max_errors = 8
 reply_max_tokens = 4096
 # What runs without asking you:
 #   "ask"  - every edit and every command asks first (reads never ask)
-#   "auto" - edits run on their own; commands other than verify_command still ask
+#   "auto" - edits run on their own; commands other than verify_command and
+#            allowed_commands still ask
 #   "full" - nothing asks. ⚠ The model can run any command in your project.
+# This is for working in your project directly (--no-sandbox); [sandbox] has its own.
 # Override for one run with `anvil run --approval <mode>`.
 approval = "ask"
+# Commands that run without asking in "auto" mode (Milestone 7): a command line that
+# starts with one of these, perhaps with more arguments ("cargo test -p x"). Only a
+# single plain command: with ; & | $ ` > < in it, it asks anyway.
+allowed_commands = [
+    "cargo check", "cargo test", "cargo build", "cargo fmt", "cargo clippy",
+    "git status", "git diff", "git log", "ls", "pwd",
+]
 # Run after each edit and before the agent may say it's done; a failure goes back
 # to the model. Runs in [tools] shell, in the project folder, and never asks (you
 # wrote it). Empty: no check. Override with `anvil run --verify "<command>"`.
 verify_command = "cargo check --quiet"
+
+[sandbox]
+# A sandbox per task (Milestone 7): `anvil run` works in a git worktree of your
+# repository, on a branch of its own (anvil/<id>), and saves a snapshot after each
+# step. Your files change only when you apply the result; `anvil undo` takes an apply
+# back. Needs the project to be in a git repository with at least one commit;
+# `anvil run --no-sandbox` works in the project directly.
+enabled = true
+# Where the sandboxes' folders go (a relative path is from this file's folder).
+dir = 'C:\llm\sandboxes'
+# What runs without asking in a sandbox. Edits are safe there (nothing reaches your
+# files until you apply them), so "auto" is the default. Commands still run on your
+# computer, though: the sandbox protects your project's files, not the machine.
+approval = "auto"
 
 # ---------------------------------------------------------------------------
 # Model profiles: one per model + backend combination. Every setting is yours

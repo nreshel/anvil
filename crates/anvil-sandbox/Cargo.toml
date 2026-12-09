@@ -1,0 +1,16 @@
+[package]
+name = "anvil-sandbox"
+description = "A git worktree per task: snapshots after each step, undo, and applying the result back"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# Precise error type for callers (the agent and the CLI).
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

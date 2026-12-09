@@ -2,7 +2,8 @@
 //!
 //! The agent works in its own task and sends events; this file is the
 //! listener. It prints what happens and answers the agent's questions by
-//! asking you on the terminal.
+//! asking you on the terminal. In a git repository the agent works in a
+//! sandbox (Milestone 7), and the run ends by asking what to do with it.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -11,14 +12,15 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use tokio::sync::mpsc;
 
-use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Settings, describe};
+use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Sandbox, Settings, describe};
 use anvil_config::{AgentConfig, Config, Profile, REASONING_EFFORTS};
 use anvil_llm::Strategy;
 use anvil_tools::{ToolCall, Toolbox};
 
-use crate::act::{StrategyArg, cancel_on_ctrl_c, profile_strategy, tool_settings};
+use crate::act::{Build, StrategyArg, cancel_on_ctrl_c, profile_strategy, tool_settings_for};
 use crate::chat::{Style, client_for, sampling_for};
 use crate::map::map_settings;
+use crate::sandbox::{Then, finish};
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -64,6 +66,14 @@ pub struct RunArgs {
     /// Print every tool result in full (an edit's diff is always printed)
     #[arg(long)]
     show_results: bool,
+
+    /// Work in the project directly, not in a sandbox
+    #[arg(long)]
+    no_sandbox: bool,
+
+    /// What to do with the sandbox at the end
+    #[arg(long, value_enum, default_value_t = Then::Ask)]
+    then: Then,
 }
 
 /// `--approval` on the command line.
@@ -98,7 +108,12 @@ impl From<anvil_config::Approval> for ApprovalArg {
 }
 
 /// The agent's settings: anvil.toml, with this run's flags on top.
-fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settings> {
+fn settings(
+    config: &Config,
+    profile: &Profile,
+    args: &RunArgs,
+    sandboxed: bool,
+) -> Result<Settings> {
     let agent: &AgentConfig = &config.agent;
     let max_steps = args.max_steps.unwrap_or(agent.max_steps);
     if max_steps == 0 {
@@ -111,7 +126,13 @@ fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settin
             config.context.budget_tokens
         );
     }
-    let approval = args.approval.unwrap_or(agent.approval.into());
+    // A sandbox has its own default: edits there can't hurt your files.
+    let default = if sandboxed {
+        config.sandbox.approval
+    } else {
+        agent.approval
+    };
+    let approval = args.approval.unwrap_or(default.into());
     let verify = args.verify.as_ref().unwrap_or(&agent.verify_command).trim();
     let strategy = args
         .strategy
@@ -128,6 +149,7 @@ fn settings(config: &Config, profile: &Profile, args: &RunArgs) -> Result<Settin
         repo_map_tokens: map_tokens as usize,
         map: map_settings(&config.context),
         approval: approval.into(),
+        allowed_commands: agent.allowed_commands.clone(),
         // `bool::then`: Some(...) if true, None if false.
         verify_command: (!verify.is_empty()).then(|| verify.to_string()),
         strategy,
@@ -140,9 +162,19 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
         Some(dir) => dir.clone(),
         None => std::env::current_dir().context("cannot read the current folder")?,
     };
-    let toolbox = Toolbox::new(&project, tool_settings(&config.tools))?;
-    let settings = settings(config, profile, &args)?;
     let style = Style::detect();
+    let sandbox = if config.sandbox.enabled && !args.no_sandbox {
+        sandbox_for(&project, config, style).await?
+    } else {
+        None
+    };
+    // In a sandbox: its copy of the project, and a build folder of its own.
+    let (folder, build) = match &sandbox {
+        Some(sandbox) => (sandbox.project(), Build::Sandbox),
+        None => (project.clone(), Build::Main),
+    };
+    let toolbox = Toolbox::new(&folder, tool_settings_for(&config.tools, build))?;
+    let settings = settings(config, profile, &args, sandbox.is_some())?;
 
     // What this run may do, before it starts.
     let verify = settings.verify_command.as_deref().unwrap_or("none");
@@ -169,7 +201,10 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
     }
 
     let max_steps = settings.max_steps;
-    let agent = Agent::new(client_for(profile)?, toolbox, settings);
+    let mut agent = Agent::new(client_for(profile)?, toolbox, settings);
+    if let Some(sandbox) = &sandbox {
+        agent = agent.with_sandbox(sandbox.clone());
+    }
     let (events, mut incoming) = mpsc::unbounded_channel();
     // The agent moves into its own task. `run` takes it by value, so nothing
     // here can touch it any more: all we have left is the event channel.
@@ -187,8 +222,56 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
     }
     // The channel closed, so the agent is done. `?` twice: the first for the
     // task itself (did it panic?), the second for the agent's own error.
-    worker.await.context("the agent stopped unexpectedly")??;
+    let outcome = worker.await.context("the agent stopped unexpectedly")??;
+    if let Some(sandbox) = sandbox {
+        // Stopped with Ctrl+C: keep it, don't ask.
+        let then = if outcome == Outcome::Cancelled {
+            Then::Keep
+        } else {
+            args.then
+        };
+        finish(sandbox, then, style).await?;
+    }
     Ok(())
+}
+
+/// A sandbox for `project`, or `None` (with a note) if it isn't in a git
+/// repository with a commit: then the run works in the project directly, with
+/// `[agent] approval`.
+async fn sandbox_for(
+    project: &std::path::Path,
+    config: &Config,
+    style: Style,
+) -> Result<Option<Sandbox>> {
+    let (project, dir) = (project.to_path_buf(), config.sandbox.dir.clone());
+    let created = tokio::task::spawn_blocking(move || Sandbox::create(&project, &dir))
+        .await
+        .context("making the sandbox stopped unexpectedly")?;
+    match created {
+        Ok(sandbox) => {
+            eprintln!(
+                "{}Sandbox {} (branch {}): your files change only if you apply the result{}",
+                style.dim(),
+                sandbox.root().display(),
+                anvil_sandbox::branch(sandbox.id()),
+                style.reset()
+            );
+            Ok(Some(sandbox))
+        }
+        Err(
+            error @ (anvil_sandbox::SandboxError::NotARepo(_)
+            | anvil_sandbox::SandboxError::NoCommits),
+        ) => {
+            eprintln!(
+                "{}No sandbox: {error}. Working in the project directly.{}",
+                style.dim(),
+                style.reset()
+            );
+            Ok(None)
+        }
+        Err(error) => Err(error)
+            .context("could not make a sandbox (--no-sandbox works in the project directly)"),
+    }
 }
 
 struct Printer {
@@ -281,6 +364,9 @@ impl Printer {
                 let mark = if passed { "✓" } else { "✗" };
                 eprintln!("   {mark} check: {summary}");
             }
+            AgentEvent::Saved { step, files } => {
+                eprintln!("   {dim}saved step {step}: {}{reset}", files.join(", "));
+            }
             AgentEvent::Problem(text) => eprintln!("   {dim}! {text}{reset}"),
             AgentEvent::Question { question, answer } => {
                 eprintln!("\n{bold}Anvil asks:{reset} {question}");
@@ -318,7 +404,7 @@ The check failed {tries} times in a row without fewer problems.                 
 }
 
 /// Asks a yes/no question on the terminal. No answer at all means no.
-async fn ask_yes_no(question: String) -> Result<bool> {
+pub async fn ask_yes_no(question: String) -> Result<bool> {
     let answer = ask_line(format!("{question} [y/N] ")).await?;
     Ok(matches!(answer.as_str(), "y" | "Y" | "yes"))
 }

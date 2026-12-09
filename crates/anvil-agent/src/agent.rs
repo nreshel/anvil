@@ -20,6 +20,7 @@ use anvil_llm::{
     Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, LlmError, Message,
     Sampling, Strategy, StreamEvent, StructuredError, chat_json,
 };
+use anvil_sandbox::Sandbox;
 use anvil_tools::{ToolCall, ToolError, Toolbox};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -58,6 +59,9 @@ pub struct Settings {
     pub repo_map_tokens: usize,
     pub map: MapSettings,
     pub approval: Approval,
+    /// Commands that run without asking in `auto` mode, besides the verify
+    /// command: a command line that starts with one of these (Milestone 7).
+    pub allowed_commands: Vec<String>,
     pub verify_command: Option<String>,
     pub strategy: Strategy,
     pub sampling: Sampling,
@@ -82,6 +86,8 @@ pub struct Agent<B> {
     backend: B,
     toolbox: Toolbox,
     settings: Settings,
+    /// The task's worktree, if it has one: a snapshot after each step.
+    sandbox: Option<Sandbox>,
 }
 
 /// What the verify command said.
@@ -135,7 +141,16 @@ impl<B: Backend> Agent<B> {
             backend,
             toolbox,
             settings,
+            sandbox: None,
         }
+    }
+
+    /// Works in `sandbox` (Milestone 7): after each step that may change
+    /// files, Anvil saves a snapshot there. The toolbox must already point
+    /// into it ([`Sandbox::project`]).
+    pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
+        self.sandbox = Some(sandbox);
+        self
     }
 
     /// Works on `task` until it's done, stuck, out of steps or cancelled.
@@ -384,6 +399,8 @@ impl<B: Backend> Agent<B> {
                 Err(error) => format!("failed: {error}"),
             };
             let edited = result.is_ok() && matches!(call, ToolCall::Edit { .. });
+            // A command can change files too (`cargo fmt`, a code generator).
+            let may_change = edited || matches!(call, ToolCall::RunCommand { .. });
             send(events, AgentEvent::ToolResult { call, result });
 
             if edited {
@@ -411,7 +428,34 @@ impl<B: Backend> Agent<B> {
                     outcome.push_str(&format!("; `{command}` {verdict}"));
                 }
             }
+            if may_change {
+                self.snapshot(step, &what, events).await;
+            }
             history.push_step(finished(text, Some(short), &what, &outcome));
+        }
+    }
+
+    /// Saves the sandbox's files as they are after `step`, if there's a
+    /// sandbox and something changed. A failure is reported, not fatal: the
+    /// work itself is fine, only that step can't be undone on its own.
+    async fn snapshot(&self, step: u32, what: &str, events: &Events) {
+        let Some(sandbox) = &self.sandbox else {
+            return;
+        };
+        let (sandbox, message) = (sandbox.clone(), format!("step {step}: {what}"));
+        // git is a separate program, and waiting for it blocks: off the async threads.
+        let saved = tokio::task::spawn_blocking(move || sandbox.snapshot(&message)).await;
+        match saved {
+            Ok(Ok(files)) if files.is_empty() => {}
+            Ok(Ok(files)) => send(events, AgentEvent::Saved { step, files }),
+            Ok(Err(error)) => send(
+                events,
+                AgentEvent::Problem(format!("could not save step {step}: {error}")),
+            ),
+            Err(error) => send(
+                events,
+                AgentEvent::Problem(format!("could not save step {step}: {error}")),
+            ),
         }
     }
 
@@ -670,7 +714,9 @@ impl<B: Backend> Agent<B> {
             (Approval::Full, _) => false,
             (Approval::Auto, ToolCall::Edit { .. }) => false,
             (Approval::Auto, ToolCall::RunCommand { command }) => {
-                Some(command.trim()) != self.settings.verify_command.as_deref().map(str::trim)
+                let command = command.trim();
+                let verify = self.settings.verify_command.as_deref().map(str::trim);
+                Some(command) != verify && !allowed(command, &self.settings.allowed_commands)
             }
             (Approval::Ask, _) => true,
         }
@@ -690,6 +736,25 @@ impl<B: Backend> Agent<B> {
         // `Err` means the sender was dropped unanswered: that's a no.
         reply.await.unwrap_or(false)
     }
+}
+
+/// True if `command` is one of `allowed`, perhaps with more arguments:
+/// "cargo test" allows "cargo test -p anvil-llm", not "cargo testify".
+///
+/// Only a single, plain command: anything the shell would treat as a second
+/// command or a redirect (`;`, `&`, `|`, `` ` ``, `$(`, `>`, `<`, a new line)
+/// needs asking, or "cargo test; rm -rf ~" would pass as "cargo test".
+pub(crate) fn allowed(command: &str, allowed: &[String]) -> bool {
+    const SHELL: [char; 8] = [';', '&', '|', '`', '$', '>', '<', '\n'];
+    if command.contains(SHELL) {
+        return false;
+    }
+    allowed.iter().map(|prefix| prefix.trim()).any(|prefix| {
+        !prefix.is_empty()
+            && command
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
 }
 
 /// True when the last four calls are A, B, A, B, with A and B different

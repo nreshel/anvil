@@ -27,6 +27,8 @@ pub use action::{Action, Finish, Plan, describe, describe_call};
 pub use agent::{Agent, AgentError, Approval, Events, Settings};
 /// Re-exported: callers fill it in `Settings` without naming anvil-context.
 pub use anvil_context::MapSettings;
+/// Re-exported: callers hand one to `Agent::with_sandbox`.
+pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
 pub use event::{AgentEvent, Outcome};
 pub use prompt::shell_name;

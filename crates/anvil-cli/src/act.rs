@@ -80,13 +80,33 @@ pub struct ActArgs {
 
 /// anvil.toml's `[tools]` section as the tools crate's settings.
 pub fn tool_settings(config: &ToolsConfig) -> Settings {
+    tool_settings_for(config, Build::Main)
+}
+
+/// Which build folder commands use: `{build}` in `[tools] shell` becomes
+/// "main" or "sandbox" (Milestone 7; see anvil.toml).
+#[derive(Debug, Clone, Copy)]
+pub enum Build {
+    Main,
+    Sandbox,
+}
+
+pub fn tool_settings_for(config: &ToolsConfig, build: Build) -> Settings {
+    let name = match build {
+        Build::Main => "main",
+        Build::Sandbox => "sandbox",
+    };
     Settings {
         read_max_lines: config.read_max_lines,
         max_line_chars: config.max_line_chars,
         list_max_entries: config.list_max_entries,
         search_max_matches: config.search_max_matches,
         fuzzy_min_similarity: config.fuzzy_min_similarity,
-        shell: config.shell.clone(),
+        shell: config
+            .shell
+            .iter()
+            .map(|word| word.replace("{build}", name))
+            .collect(),
         command_timeout: Duration::from_secs(config.command_timeout_secs),
         command_max_output_bytes: config.command_max_output_bytes,
     }

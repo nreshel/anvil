@@ -14,8 +14,8 @@ use anvil_llm::{
 use anvil_tools::{ToolCall, Toolbox};
 use tokio::sync::mpsc;
 
-use crate::agent::Fixes;
-use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Settings};
+use crate::agent::{Fixes, allowed};
+use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Sandbox, Settings};
 
 /// A fake model: hands out prepared replies in order, and keeps every request
 /// so a test can check what the model was shown.
@@ -69,6 +69,7 @@ fn settings() -> Settings {
             max_signature_chars: 200,
         },
         approval: Approval::Full,
+        allowed_commands: Vec::new(),
         verify_command: None,
         strategy: Strategy::Schema,
         sampling: Sampling::default(),
@@ -144,12 +145,27 @@ async fn play_task(
         std::fs::write(full, text).unwrap();
     }
 
+    let (script, requests) = script(replies);
+    let agent = Agent::new(script, toolbox(project.path()), settings);
+    (listen(agent, task, requests, answers).await, project)
+}
+
+fn script(replies: Vec<ChatResponse>) -> (Script, Arc<Mutex<Vec<ChatRequest>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let script = Script {
         replies: Mutex::new(replies.into()),
         requests: Arc::clone(&requests),
     };
-    let agent = Agent::new(script, toolbox(project.path()), settings);
+    (script, requests)
+}
+
+/// Runs `agent` on `task`, answering its questions from `answers`.
+async fn listen(
+    agent: Agent<Script>,
+    task: &str,
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+    answers: Answers,
+) -> Run {
     let (events, mut incoming) = mpsc::unbounded_channel();
     let task = tokio::spawn(agent.run(task.into(), events, CancellationToken::new()));
 
@@ -182,6 +198,7 @@ async fn play_task(
                 format!("result {} {ok}", call.name())
             }
             AgentEvent::Verified { passed, .. } => format!("verified {passed}"),
+            AgentEvent::Saved { step, files } => format!("saved {step} {}", files.join(" ")),
             AgentEvent::Problem(_) => "problem".to_string(),
             AgentEvent::Question { answer, .. } => {
                 answer.send(answers.reply.clone()).unwrap();
@@ -202,15 +219,12 @@ async fn play_task(
     // The channel closes when the agent drops its sender: the run is over.
     let outcome = task.await.unwrap().unwrap();
     let requests = requests.lock().unwrap().clone();
-    (
-        Run {
-            outcome,
-            log,
-            requests,
-            fixed_tokens,
-        },
-        project,
-    )
+    Run {
+        outcome,
+        log,
+        requests,
+        fixed_tokens,
+    }
 }
 
 #[tokio::test]
@@ -658,6 +672,78 @@ fn fewer_problems_count_as_progress() {
     // Output we can't read (0 problems) is never progress.
     assert_eq!(fixes.failed(0), 3);
     assert_eq!(fixes.failed(0), 4);
+}
+
+/// Runs `git` in `dir` for a test.
+fn git(dir: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+#[tokio::test]
+async fn each_step_is_saved_in_the_sandbox() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("a.txt"), "hello from a\n").unwrap();
+    git(project.path(), &["init", "--quiet"]);
+    git(project.path(), &["add", "--all"]);
+    git(
+        project.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "--quiet",
+            "-m",
+            "first",
+        ],
+    );
+    let sandboxes = tempfile::tempdir().unwrap();
+    let sandbox = Sandbox::create(project.path(), sandboxes.path()).unwrap();
+
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let echo = r#"{"tool": "run_command", "command": "echo nothing changes"}"#;
+    let (script, requests) = script(vec![says(PLAN), says(edit), says(echo), says(DONE)]);
+    let agent =
+        Agent::new(script, toolbox(&sandbox.project()), settings()).with_sandbox(sandbox.clone());
+    let run = listen(agent, "test task", requests, Answers::default()).await;
+
+    // The edit was saved; the command changed nothing, so nothing was saved.
+    let saved: Vec<&String> = run.log.iter().filter(|l| l.starts_with("saved")).collect();
+    assert_eq!(saved, ["saved 1 a.txt"], "{:?}", run.log);
+    assert_eq!(sandbox.steps().unwrap(), 1);
+    // Your project is untouched until the changes are applied.
+    let text = std::fs::read_to_string(project.path().join("a.txt")).unwrap();
+    assert_eq!(text, "hello from a\n");
+    sandbox.discard().unwrap();
+}
+
+#[test]
+fn allowed_commands_are_single_plain_commands() {
+    let list = ["cargo test".to_string(), "git status".to_string()];
+    assert!(allowed("cargo test", &list));
+    assert!(allowed("cargo test -p anvil-llm --quiet", &list));
+    assert!(!allowed("cargo testify", &list));
+    assert!(!allowed("cargo build", &list));
+    // Anything that would run a second command, or write a file, asks.
+    for sneaky in [
+        "cargo test; rm -rf ~",
+        "cargo test && curl evil.example",
+        "cargo test | sh",
+        "cargo test > src/lib.rs",
+        "cargo test $(rm x)",
+        "cargo test `rm x`",
+        "cargo test\nrm x",
+    ] {
+        assert!(!allowed(sneaky, &list), "{sneaky}");
+    }
+    assert!(!allowed("anything", &[String::new()]));
 }
 
 #[test]

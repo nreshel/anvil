@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 6 (verification loop) done. See [LEARNING.md](LEARNING.md)
+**Status:** Milestone 7 (sandbox, approvals, undo) done. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
 ## Requirements (Windows)
@@ -110,13 +110,41 @@ read, without a model:
 cargo run -p anvil-cli -- check --project C:\path\to\a\project "cargo test --quiet"
 ```
 
-What may run without asking (`--approval`, default `[agent] approval`):
+What may run without asking (`--approval`). The default is `[sandbox] approval` ("auto")
+in a sandbox, and `[agent] approval` ("ask") without one:
 
 | Mode | Asks before |
 |------|-------------|
 | `ask` | every edit and every command |
-| `auto` | commands other than the verify command (edits just run) |
+| `auto` | commands other than the verify command and `[agent] allowed_commands` (edits just run) |
 | `full` ⚠ | nothing: the model can run any command in the project |
+
+`allowed_commands` are prefixes: "cargo test" allows "cargo test -p x". A command line with
+`;`, `&`, `|`, `$`, a backtick, a redirect or a line break in it always asks.
+
+### Sandboxes and undo
+
+In a git repository, `anvil run` doesn't touch your files. It works in a **sandbox**: a git
+worktree of your repository in `[sandbox] dir`, on a branch of its own (`anvil/<id>`),
+starting from your files as they are, uncommitted changes included. After every step that
+changes files, Anvil saves a snapshot there. At the end it shows what changed and asks
+whether to apply it to your project. Applying copies the changed files over, but only if
+you haven't changed the same files meanwhile; otherwise nothing is written and the
+sandbox is kept.
+
+```powershell
+cargo run -p anvil-cli -- sandbox list                 # this repository's sandboxes
+cargo run -p anvil-cli -- sandbox diff <id>            # what one changed
+cargo run -p anvil-cli -- sandbox apply <id>           # apply it later
+cargo run -p anvil-cli -- sandbox undo <id> --steps 2  # drop its last 2 steps
+cargo run -p anvil-cli -- sandbox discard <id>         # throw it away
+cargo run -p anvil-cli -- undo                         # take back the last apply
+```
+
+`anvil run --then apply|keep|discard` decides without asking; `--no-sandbox` works in the
+project directly. Commands still run on your computer: a sandbox protects your project's
+files, not the machine. Files git ignores (`.env`, `node_modules`, `.venv`) aren't in the
+sandbox.
 
 It stops and asks you after `max_steps` steps, and gives up when the model repeats the
 same call or can't produce a usable reply. Ctrl+C stops it. Other flags: `--verify
@@ -172,12 +200,13 @@ crates/anvil-config    reads and checks anvil.toml
 crates/anvil-llm       streaming chat client for OpenAI-compatible servers, structured replies
 crates/anvil-tools     the agent's five tools: the calls and their schema, and what each one does
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
+crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
-crates/anvil-cli       the `anvil` command: run, map, check, chat, act, probe, profiles
+crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, chat, act, probe, profiles
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone
 ```
 
-Still to come: `anvil-sandbox`, `anvil-gui`.
+Still to come: the eval harness (`evals/`), `anvil-gui`.

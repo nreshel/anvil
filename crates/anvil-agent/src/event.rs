@@ -59,6 +59,9 @@ pub enum AgentEvent {
         call: ToolCall,
         result: Result<ToolOutput, ToolError>,
     },
+    /// A snapshot of the sandbox was saved after step `step` (Milestone 7):
+    /// these files changed. That step can now be undone on its own.
+    Saved { step: u32, files: Vec<String> },
     /// The verify command ran.
     Verified {
         command: String,

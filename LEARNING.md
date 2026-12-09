@@ -1411,3 +1411,165 @@ error often causes the rest), but for tests it isn't always. Make a rustc *error
 come before a test *failure* (code that doesn't compile can't be tested). Write the test
 first; `sort_by_key` with a small `fn kind(&Problem) -> u8` is one way. Is the sort
 stable, and why does that matter here?
+
+## Milestone 7: sandbox, approvals, undo (2026-12-09)
+
+### What we built and why
+
+Until now the agent edited your files directly. One bad step (half a fix, a test deleted
+to make the tests pass) and you had to clean up by hand. Milestone 7 puts every task in a
+sandbox, saves each step so it can be undone, and lets you decide at the end.
+
+- **New crate `anvil-sandbox`** ([lib.rs](crates/anvil-sandbox/src/lib.rs)). A sandbox is a
+  **git worktree**: a second folder with its own checkout of your repository, on its own
+  branch (`anvil/<id>`), sharing the history and objects with your repository. It lives
+  in `[sandbox] dir`, outside your project.
+- **It starts from your files as they are.** Uncommitted edits, new files and deletions
+  are copied in, byte for byte, and committed as the "starting point". The task's changes
+  are counted from there.
+- **A snapshot after every step that may change files** (an edit, or any command: `cargo
+  fmt` changes files too). It's a commit in the sandbox, and the agent sends a `Saved` event
+  with the files. `anvil sandbox undo <id> --steps N` drops the last N.
+- **Applying back** ([apply.rs](crates/anvil-sandbox/src/apply.rs)) copies the changed
+  files into your project, but first checks that each one is still as it was when the
+  sandbox started. If you changed one meanwhile, nothing is written. What your files were
+  is kept in `.git/anvil/applied/<id>/`, and **`anvil undo`** puts them back (again only if
+  you haven't changed them since).
+- **The end of a run** shows `git diff --stat` and asks whether to apply. `--then
+  apply|keep|discard` decides without asking. Ctrl+C keeps the sandbox. With no changes
+  it's removed.
+- **An approval policy.** `[sandbox] approval` ("auto") is used in a sandbox, and `[agent]
+  approval` ("ask") without one. New `[agent] allowed_commands`: prefixes that run without
+  asking in "auto" mode ("cargo test" allows "cargo test -p x"), but only as a single plain
+  command.
+- **Separate build folders.** `{build}` in `[tools] shell` becomes "main" or "sandbox", so
+  WSL builds a sandbox in a different `CARGO_TARGET_DIR` from your project (Milestone 6
+  found why).
+- **CLI:** `anvil sandbox list|diff|apply|discard|undo`, `anvil undo`, and `anvil run
+  --no-sandbox` / `--then`.
+
+### Concepts: Rust
+
+- **Calling a program, not a library.** [git.rs](crates/anvil-sandbox/src/git.rs) runs
+  `git` with `std::process::Command`: `.arg("-C").arg(dir)` (a `Path`, not a string, so any
+  folder name works), `.output()` to wait and collect stdout and stderr. `stdin(Stdio::null())`
+  and `GIT_TERMINAL_PROMPT=0` make sure it never waits for someone to type.
+- **`-z` output and bytes.** Paths can contain spaces, quotes, even line breaks; `git ... -z`
+  ends each one with a zero byte instead of quoting it. `split(|b| *b == 0)` on the `Vec<u8>`,
+  then `String::from_utf8_lossy` per path.
+- **A method that takes `self`.** `apply(self)` and `discard(self)` consume the sandbox: after
+  either, there's nothing left to use, and the compiler won't let you try.
+  `list` and `open` are *associated functions* (no `self`): `Sandbox::open(project, id)`.
+- **Returning a closure.** `io(path)` returns `impl FnOnce(io::Error) -> SandboxError + '_`:
+  a small function that remembers `path`, for `map_err(io(&path))`. The `'_` says the
+  closure borrows `path`, so it can't outlive it.
+- **`Clone` for a thread.** The agent saves a snapshot on a blocking thread
+  (`spawn_blocking`), which needs a value it owns. `Sandbox` is a few paths and strings, so
+  cloning it is cheap, and simpler than sharing one through an `Arc`.
+- **Error variants with data.** `SandboxError::Conflict(Vec<String>)` carries the files;
+  `#[error("... {}", .0.join(", "))]` formats them in the message. The CLI matches on two
+  variants (`NotARepo | NoCommits`) to fall back to working without a sandbox, with
+  `error @ (A | B)` binding the whole error.
+- **`ExitCode` from `main`** (from Milestone 6) and **`#[arg(value_enum, default_value_t =
+  Then::Ask)]`**: clap turns an enum into `ask|apply|keep|discard`, with its doc comments as
+  the help.
+
+### Concepts: sandboxing an agent
+
+- **Worktrees, not copies.** A worktree costs one checkout, shares the repository's objects,
+  and every snapshot is an ordinary commit: `git log anvil/<id>` shows the task step by step.
+  The Codex CLI and Claude Code use the same idea for parallel tasks.
+- **Never overwrite your work.** Applying is check-then-write: compare each target file with
+  the starting point first, write nothing if any differs. That's the same rule as the edit
+  tool's (Milestone 3): the model's view must match the file before anything changes.
+- **Compare by content, the way git does.** `git hash-object` gives a file's blob id after
+  git's own line-ending conversion. So a Windows CRLF copy matches git's LF version, and the
+  check doesn't report a false conflict. `windows_line_endings_survive_the_round_trip` tests it
+  with `core.autocrlf=true`.
+- **Copy files, don't apply patches.** `git apply` matches a patch's context lines against the
+  file; with CRLF in the file and LF in the patch, it fails. Copying the whole file can't.
+- **A sandbox isn't a security boundary.** Commands run on your computer with your rights;
+  `rm -rf ~` would still work. The sandbox protects your project from the *agent's mistakes*,
+  not from a hostile model. That's why "auto" still asks before unknown commands, and why
+  `allowed_commands` refuses anything with `;`, `|`, `$` or a redirect: "cargo test; rm -rf ~"
+  starts with "cargo test".
+- **Snapshots outside your history.** Snapshots are commits by "Anvil", without your hooks or
+  signing, on a branch that's deleted when the sandbox is applied or discarded. Applying copies
+  files, so none of those commits reach your branches.
+
+### Measured and tried (2026-12-09, gpt-oss-20b, reasoning low)
+
+A throwaway repository: `toml-peek` with one test broken (it expects `[servers]`),
+committed. `anvil run --verify "cargo test --quiet" --then apply "cargo test fails. Find
+out why and fix it."`, three times:
+
+| Run | What happened |
+|-----|---------------|
+| 1 | Ran `cargo test`, then *asked the user* to paste the file. No changes; the sandbox was removed. |
+| 2 | Read the file, fixed the test's expected value, `cargo test` passed; step 3 saved; applied to the repository. |
+| 3 | (Already fixed by run 2.) Read the file, then said done, claiming it had "created a minimal Cargo.toml". No changes; removed. |
+
+Then `anvil undo` put the broken test back, and `anvil check` saw it fail again: the
+project's own build folder rebuilt it, so the sandbox's build didn't leak into it.
+
+- The sandbox itself worked every time: the worktree was made in `C:\llm\sandboxes`, WSL
+  ran `cargo test` inside it, snapshots and the apply worked, and nothing was left behind
+  (no folders, no `anvil/` branches).
+- The model still sometimes asks for what it could read itself, or claims work it didn't
+  do (Milestone 5's finding). The eval harness (Milestone 8) will put a number on it.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 71 | **A git worktree per task** (delegated). Alternatives: copy the folder; edit in place and keep backups. | Cheap, shares the objects, and every step is a commit you can inspect with git. |
+| 72 | **Start from your files as they are**, uncommitted changes included. | The task should see what you see. |
+| 73 | **A snapshot after every edit and every command.** | Commands change files too; a snapshot with no changes costs nothing. |
+| 74 | **Apply by copying whole files, after checking each against the starting point** (delegated). Alternatives: `git apply`, or merging the branch. | Patches fail on CRLF files; a merge would put Anvil's commits in your history. |
+| 75 | **`anvil undo` keeps your files' old versions** in `.git/anvil/applied/`. | Undo works even for files git doesn't track. |
+| 76 | **"auto" is the default in a sandbox, "ask" without one.** | In a sandbox an edit can't reach your files until you apply. |
+| 77 | **`allowed_commands` are prefixes of a single plain command.** | Shell operators could smuggle a second command behind an allowed one. |
+| 78 | **Snapshots skip your hooks and signing** and are made as "Anvil". | A pre-commit hook running the tests after every step would be slow; the commits never leave the sandbox. |
+| 79 | **`{build}` in `[tools] shell`**: separate build folders for the project and sandboxes. | One shared folder made cargo reuse a stale test binary (Milestone 6). |
+| 80 | **Outside a git repository, no sandbox** (and a note); the run uses `[agent] approval`. | Better than refusing; and "ask" keeps it safe. |
+
+Tests: 181 on Windows (12 new) and 180 on Linux in WSL. Clippy and fmt are clean.
+
+### Still open
+
+- Files git ignores aren't in the sandbox: a Python `.venv`, `node_modules` or `.env`. Tasks
+  that need them fail there. An `[sandbox] copy_ignored` list could fix it.
+- Each sandbox builds in the shared "sandbox" folder: sandboxes of the same project can still
+  confuse cargo with each other's binaries, if an old one is resumed after a newer one built.
+  Rare (a new checkout has new file times), but possible.
+- On Windows without WSL, the project's `.cargo/config.toml` `target-dir` is copied into the
+  sandbox too, so both build in the same folder there.
+- A sandbox isn't a security boundary (above). Real isolation needs a container or a VM.
+- Undo during a run (from the GUI) comes with Milestone 9.
+
+### Try it yourself
+
+```powershell
+cargo run -p anvil-cli -- run --project exercises\toml-peek "add a test for a file with only comments"
+```
+
+`exercises\toml-peek` is inside Anvil's repository, so the sandbox is a worktree of Anvil.
+Answer `n` at the end, then look at it: `cargo run -p anvil-cli -- sandbox list`, `sandbox
+diff <id>`, `git log anvil/<id>`, and finally `sandbox discard <id>`.
+
+### Exercises (Milestone 7)
+
+#### 1. Copy the ignored files you need
+
+Add `[sandbox] copy_ignored = [".env"]`: files (or folders) git ignores that are copied into
+a new sandbox anyway. Where does it go: the config, `Sandbox::create`, or both? Write the
+test first, in [tests.rs](crates/anvil-sandbox/src/tests.rs): an ignored `.env` that should be
+copied, and an ignored `target/` that shouldn't. Careful: they must never be applied back
+(they're ignored, so `git add --all` won't see them; check that your test proves it).
+
+#### 2. Show one step
+
+`anvil sandbox diff <id>` shows everything. Add `--step N`: only what step N changed. Each
+snapshot's message starts with "step N:"; `git log --format=%H%x00%s` gives each commit's id
+and message, and `git show <id>` its diff. What should happen for a step that changed nothing
+(and so has no commit)?

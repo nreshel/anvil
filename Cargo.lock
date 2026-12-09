@@ -67,6 +67,7 @@ version = "0.1.0"
 dependencies = [
  "anvil-context",
  "anvil-llm",
+ "anvil-sandbox",
  "anvil-tools",
  "regex",
  "schemars",
@@ -86,6 +87,7 @@ dependencies = [
  "anvil-config",
  "anvil-context",
  "anvil-llm",
+ "anvil-sandbox",
  "anvil-tools",
  "anyhow",
  "clap",
@@ -136,6 +138,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "anvil-sandbox"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror",
  "tracing",
 ]
 

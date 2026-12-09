@@ -14,6 +14,8 @@ anvil-agent.workspace = true
 anvil-config.workspace = true
 anvil-context.workspace = true
 anvil-llm.workspace = true
+# anvil sandbox / anvil undo (Milestone 7).
+anvil-sandbox.workspace = true
 anvil-tools.workspace = true
 # The probe's `Plan` type derives its schema and parser, like `ToolCall` does.
 serde.workspace = true

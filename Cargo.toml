@@ -68,6 +68,7 @@ tree-sitter-typescript = "0.23.2"
 anvil-agent = { path = "crates/anvil-agent" }
 anvil-config = { path = "crates/anvil-config" }
 anvil-context = { path = "crates/anvil-context" }
+anvil-sandbox = { path = "crates/anvil-sandbox" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-tools = { path = "crates/anvil-tools" }
 
