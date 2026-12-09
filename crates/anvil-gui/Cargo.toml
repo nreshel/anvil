@@ -1,0 +1,37 @@
+[package]
+name = "anvil-gui"
+description = "Anvil's window (Milestone 9): tasks, their threads, their changes"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anvil-agent.workspace = true
+anvil-config.workspace = true
+anvil-llm.workspace = true
+anvil-sandbox.workspace = true
+anvil-setup.workspace = true
+anvil-tools.workspace = true
+eframe.workspace = true
+# Only for its bundled symbol fonts (`monochrome_emoji_fonts`): the window
+# looks the same on every machine.
+egui.workspace = true
+# The Changes panel's diffs (already used by the edit tool).
+similar.workspace = true
+# The project's files for the composer's @ suggestions, skipping what git ignores.
+ignore.workspace = true
+# The settings kept between runs.
+serde.workspace = true
+# rt-multi-thread: the runtime the agent runs on. sync: the event channels.
+# time: the server watcher's pause and the demo's.
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+egui_kittest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

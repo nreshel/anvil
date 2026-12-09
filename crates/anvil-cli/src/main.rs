@@ -17,7 +17,6 @@ mod probe;
 mod run;
 mod sandbox;
 
-use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -107,7 +106,7 @@ pub struct ChatArgs {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    init_logging(cli.verbose);
+    anvil_setup::init_logging(cli.verbose);
     match run(cli).await {
         Ok(code) => code,
         Err(err) => {
@@ -175,32 +174,6 @@ fn list_profiles(config: &Config, path: &Path) {
             p.base_url
         );
     }
-}
-
-/// `-v` shows debug logs, `-vv` trace logs too (every prompt, in full);
-/// otherwise only warnings and errors.
-fn init_logging(verbose: u8) {
-    use tracing::Level;
-    use tracing_subscriber::{filter::Targets, prelude::*};
-    let level = match verbose {
-        0 => Level::WARN,
-        1 => Level::DEBUG,
-        _ => Level::TRACE,
-    };
-    // Our crates (their names all start with "anvil") at `level`; the libraries
-    // below them (the HTTP client, ...) at debug at most: their trace logs
-    // would bury the prompts.
-    let filter = Targets::new()
-        .with_default(level.min(Level::DEBUG))
-        .with_target("anvil", level);
-    let output = tracing_subscriber::fmt::layer()
-        .with_writer(std::io::stderr)
-        .with_ansi(std::io::stderr().is_terminal());
-    // `try_init` returns an error instead of panicking if logging was set up already.
-    let _ = tracing_subscriber::registry()
-        .with(output)
-        .with(filter)
-        .try_init();
 }
 
 /// Prints an error with all its causes, plus advice when we recognise it.

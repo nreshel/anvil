@@ -19,9 +19,10 @@ use anvil_eval::{EvalError, Report, RunResult, Task, load_all};
 use anvil_llm::CancellationToken;
 use anvil_tools::{ToolCall, Toolbox};
 
-use crate::act::{Build, cancel_on_ctrl_c, tool_settings_for};
-use crate::chat::{Style, client_for};
-use crate::run::{Usage, base_settings};
+use crate::act::cancel_on_ctrl_c;
+use crate::chat::Style;
+use crate::run::Usage;
+use anvil_setup::{Build, agent_settings, client_for, tool_settings};
 
 #[derive(Args)]
 pub struct EvalArgs {
@@ -151,8 +152,8 @@ async fn run_once(
     let work = work_folder(&task.name, run);
     task.prepare(&work)?;
 
-    let toolbox = Toolbox::new(&work, tool_settings_for(&config.tools, Build::Eval))?;
-    let mut settings = base_settings(config, setup.profile, args.reasoning_effort.as_deref())?;
+    let toolbox = Toolbox::new(&work, tool_settings(&config.tools, Build::Eval))?;
+    let mut settings = agent_settings(config, setup.profile, args.reasoning_effort.as_deref())?;
     // Alone: only the allowed commands run; everything else is refused.
     settings.approval = Approval::Auto;
     settings.allowed_commands.extend(task.allow.iter().cloned());
@@ -259,7 +260,7 @@ async fn check(
     command: &str,
     cancel: &CancellationToken,
 ) -> Result<(bool, String)> {
-    let toolbox = Toolbox::new(work, tool_settings_for(&config.tools, Build::Eval))?;
+    let toolbox = Toolbox::new(work, tool_settings(&config.tools, Build::Eval))?;
     let call = ToolCall::RunCommand {
         command: command.to_string(),
     };

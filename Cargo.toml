@@ -64,12 +64,24 @@ tree-sitter-python = "0.25.0"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-typescript = "0.23.2"
 
+# The window (Milestone 9, decision 1): egui, an immediate-mode GUI in pure Rust, run
+# natively by eframe (window, GPU drawing via wgpu, accessibility via AccessKit).
+# `persistence` remembers the window's size and our settings between runs.
+eframe = { version = "0.38.0", features = ["persistence"] }
+# egui itself (the same one eframe uses), only to bundle its symbol fonts: since
+# 0.38 they're off by default, and ✓ ⚙ ⏹ would depend on the system's fonts.
+egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+# Tests for the window: runs it headless, finds widgets by their accessibility
+# labels and clicks them; `wgpu` + `snapshot` render a frame to a PNG on request.
+egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }
+
 # Our own crates, so members can depend on each other by name.
 anvil-agent = { path = "crates/anvil-agent" }
 anvil-config = { path = "crates/anvil-config" }
 anvil-context = { path = "crates/anvil-context" }
 anvil-eval = { path = "crates/anvil-eval" }
 anvil-sandbox = { path = "crates/anvil-sandbox" }
+anvil-setup = { path = "crates/anvil-setup" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-tools = { path = "crates/anvil-tools" }
 

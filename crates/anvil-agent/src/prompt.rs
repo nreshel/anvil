@@ -7,7 +7,7 @@
 use anvil_tools::{ToolCall, ToolError, ToolOutput};
 
 /// The system prompt for a run.
-pub fn system(shell: &[String], verify_command: Option<&str>) -> String {
+pub fn system(shell: &[String], verify_command: Option<&str>, read_only: bool) -> String {
     let shell = shell_name(shell);
     let verify = match verify_command {
         Some(command) => format!(
@@ -15,6 +15,13 @@ pub fn system(shell: &[String], verify_command: Option<&str>) -> String {
              can only finish with done once it passes."
         ),
         None => String::new(),
+    };
+    // The window's Ask mode (Milestone 9).
+    let read_only = if read_only {
+        "\n- This task is read-only: the user wants an answer, not changes. edit and \
+         run_command are refused. Read and search, then answer in done's summary."
+    } else {
+        ""
     };
     format!(
         "You are Anvil, a coding agent working in the user's project folder. You work \
@@ -35,7 +42,7 @@ pub fn system(shell: &[String], verify_command: Option<&str>) -> String {
          - When the task is complete, use done. If the task is a question, look up \
            what you need, then answer it in done's summary.\n\
          - Use ask_user only if you need a decision or information from the user, or \
-           you are stuck."
+           you are stuck.{read_only}"
     )
 }
 
@@ -189,6 +196,15 @@ pub fn fix_limit(command: &str, tries: u32) -> String {
     format!("`{command}` failed {tries} times in a row without fewer problems, and you said stop")
 }
 
+/// An edit or command in a read-only task.
+pub fn read_only(call: &ToolCall) -> String {
+    format!(
+        "Not run: this task is read-only, so {} is refused. Use read_file, search and \
+         list_dir, then answer with done.",
+        call.name()
+    )
+}
+
 pub fn refused(call: &ToolCall) -> String {
     format!(
         "The user said no to this {} call. Do something else, or use ask_user to ask \
@@ -293,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_system_prompt_names_the_shell_and_the_check() {
-        let prompt = system(&words(&["sh", "-c"]), Some("cargo check"));
+        let prompt = system(&words(&["sh", "-c"]), Some("cargo check"), false);
         assert!(
             prompt.contains("with sh, in the project folder"),
             "{prompt}"
@@ -303,6 +319,6 @@ mod tests {
             prompt.contains("Never ask the user to run a command"),
             "{prompt}"
         );
-        assert!(!system(&words(&["sh", "-c"]), None).contains("Anvil runs"));
+        assert!(!system(&words(&["sh", "-c"]), None, false).contains("Anvil runs"));
     }
 }

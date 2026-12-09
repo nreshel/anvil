@@ -1,6 +1,7 @@
 //! A client for the OpenAI-compatible chat API (`POST /v1/chat/completions`),
 //! which both llama-server and Ollama provide.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -545,6 +546,45 @@ struct WireTimings {
     predicted_per_second: Option<f64>,
 }
 
+/// Whether a server is ready for requests (the window's status bar).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    /// It answers.
+    Ready,
+    /// llama-server is up but still loading the model (it answers 503).
+    Loading,
+    /// Nothing answers at that address.
+    Down,
+}
+
+/// Asks the server at `base_url` (the API root, e.g. `http://127.0.0.1:8080/v1`)
+/// whether it's ready, with llama-server's `GET /health`. Never waits more
+/// than 2 seconds.
+pub async fn health(base_url: &str) -> Health {
+    // One client for every check, made the first time: it keeps the
+    // connection open between checks. `OnceLock` makes that safe across threads.
+    static HTTP: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    let client = HTTP.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .no_proxy()
+            .build()
+            .ok()
+    });
+    let Some(http) = client else {
+        return Health::Down;
+    };
+    let root = base_url.trim_end_matches('/').trim_end_matches("/v1");
+    match http.get(format!("{root}/health")).send().await {
+        Ok(response) if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+            Health::Loading
+        }
+        // Any other answer: something serves there (Ollama has no /health: 404).
+        Ok(_) => Health::Ready,
+        Err(_) => Health::Down,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1040,5 +1080,18 @@ mod tests {
             Err(LlmError::Server(message)) => assert_eq!(message, "out of memory"),
             other => panic!("expected a server error, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn health_tells_ready_loading_and_down() {
+        let (url, _) = fake_server("200 OK", vec![]).await;
+        assert_eq!(health(&url).await, Health::Ready);
+        let (url, _) = fake_server("503 Service Unavailable", vec![]).await;
+        assert_eq!(health(&url).await, Health::Loading);
+        // A port nobody listens on any more.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        assert_eq!(health(&url).await, Health::Down);
     }
 }

@@ -1,0 +1,86 @@
+//! `anvil-gui`: Anvil's window (Milestone 9). The same agent as `anvil run`,
+//! with its events drawn instead of printed.
+//!
+//! `anvil-gui --demo` plays a scripted run with fake events: no model, no
+//! server, for trying the window out.
+
+mod app;
+mod changes;
+mod demo;
+mod diff;
+mod palette;
+mod status;
+mod task;
+mod theme;
+mod thread;
+mod view;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use eframe::egui;
+
+#[derive(Parser)]
+#[command(version, about = "Anvil's window: tasks, their threads, their changes")]
+struct Args {
+    /// A scripted run with fake events: no model, no server
+    #[arg(long)]
+    demo: bool,
+
+    /// anvil.toml to use [default: the nearest one, from the current folder up]
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Model profile from anvil.toml [default: the one used last]
+    #[arg(long, short)]
+    profile: Option<String>,
+
+    /// The project folder [default: the one used last, or the current folder]
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
+
+    /// Print debug logs to stderr; twice (-vv) also every prompt sent
+    #[arg(long, short, action = clap::ArgAction::Count)]
+    verbose: u8,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    anvil_setup::init_logging(args.verbose);
+    // The agent is async; egui isn't. The window runs on this thread, the
+    // runs on the runtime's threads.
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: cannot start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Anvil")
+            .with_app_id("anvil")
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([820.0, 520.0]),
+        ..Default::default()
+    };
+    let app = app::Options {
+        demo: args.demo,
+        config: args.config,
+        profile: args.profile,
+        project: args.project,
+    };
+    let started = eframe::run_native(
+        "Anvil",
+        options,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app, runtime)))),
+    );
+    match started {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

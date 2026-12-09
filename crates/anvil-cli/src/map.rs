@@ -8,13 +8,12 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use clap::Args;
 
-use anvil_agent::MapSettings;
-use anvil_config::{Config, ContextConfig, Profile};
+use anvil_config::{Config, Profile};
 use anvil_context::{RepoMap, TokenCounts};
 use anvil_tools::Toolbox;
 
-use crate::act::tool_settings;
-use crate::chat::{Style, client_for};
+use crate::chat::Style;
+use anvil_setup::{Build, client_for, map_settings, tool_settings};
 
 #[derive(Args)]
 pub struct MapArgs {
@@ -30,21 +29,13 @@ pub struct MapArgs {
     tokens: Option<usize>,
 }
 
-/// The map's settings from `[context]`.
-pub fn map_settings(context: &ContextConfig) -> MapSettings {
-    MapSettings {
-        max_file_bytes: context.map_max_file_bytes,
-        max_signature_chars: context.map_signature_chars,
-    }
-}
-
 pub async fn run(config: &Config, profile: &Profile, args: MapArgs) -> Result<()> {
     let project = match &args.project {
         Some(dir) => dir.clone(),
         None => std::env::current_dir().context("cannot read the current folder")?,
     };
     // The toolbox checks the folder the same way `anvil run` does.
-    let toolbox = Toolbox::new(&project, tool_settings(&config.tools))?;
+    let toolbox = Toolbox::new(&project, tool_settings(&config.tools, Build::Main))?;
     let project = toolbox.project().to_path_buf();
     let settings = map_settings(&config.context);
     let task = args.task.join(" ");

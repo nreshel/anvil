@@ -1,0 +1,327 @@
+//! One task's thread: what the center pane shows, built from agent events.
+//!
+//! This is the GUI's model, kept apart from the drawing: `Thread::apply`
+//! folds each [`AgentEvent`] into a list of [`Item`]s and a few numbers, and
+//! the drawing code only reads them. So the thread's behaviour is tested here
+//! without a window (and the fake events of `--demo` go through the same path
+//! as the real ones).
+
+use anvil_agent::{Action, AgentEvent, Finish, Outcome, describe_call};
+use anvil_llm::Stats;
+use anvil_tools::ToolCall;
+use tokio::sync::oneshot;
+
+/// One thing in the thread, top to bottom.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    /// Your task.
+    User(String),
+    /// The model's plan.
+    Plan(Vec<String>),
+    /// The model's reasoning; `live` while it's still streaming in.
+    Thinking { text: String, live: bool },
+    /// A tool call.
+    Card(Card),
+    /// The verify command's result.
+    Check { passed: bool, summary: String },
+    /// Something worth knowing: a refused "done", a compaction, a retry.
+    Note(String),
+    /// The agent asks to run something; `answer` once you've said.
+    Approval {
+        what: String,
+        command: Option<String>,
+        answer: Option<bool>,
+    },
+    /// The model asks you something; `answer` once you've replied.
+    Question {
+        text: String,
+        answer: Option<String>,
+    },
+    /// The agent stopped and asks whether to go on (step or fix limit).
+    Limit { text: String, answer: Option<bool> },
+    /// The model's closing summary.
+    Reply(String),
+    /// How the run ended.
+    End { text: String, ok: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub step: u32,
+    pub tool: &'static str,
+    /// "edit src/lib.rs" while it runs; "Edited src/lib.rs +1 -1" after.
+    pub title: String,
+    /// The result in full (a diff, a command's output, an error).
+    pub detail: String,
+    pub state: CardState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardState {
+    Running,
+    Ok,
+    Failed,
+}
+
+/// An event that waits for your answer: the sending end of its channel,
+/// kept by the app until you click.
+#[derive(Debug)]
+pub enum Pending {
+    Approval(oneshot::Sender<bool>),
+    Question(oneshot::Sender<String>),
+    Limit(oneshot::Sender<bool>),
+}
+
+/// The prompt's parts, from the Context event and the latest reply: what the
+/// status bar's budget meter shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Budget {
+    pub system: usize,
+    pub map: usize,
+    /// Pinned files and the task.
+    pub files: usize,
+    /// The steps so far (the latest prompt, less the fixed start).
+    pub history: usize,
+    pub total: usize,
+}
+
+/// Where a run stands: the sidebar's badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Running,
+    NeedsYou,
+    /// Finished with changes you haven't applied yet.
+    ReadyToReview,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Default)]
+pub struct Thread {
+    pub items: Vec<Item>,
+    /// The latest model reply's numbers (tokens/s, cache hits).
+    pub last: Option<Stats>,
+    pub budget: Budget,
+    /// Files the sandbox saved changes to, in the order first seen.
+    pub changed: Vec<String>,
+    /// Set by a new snapshot: the Changes panel should reload.
+    pub changes_stale: bool,
+    pub outcome: Option<Outcome>,
+    /// An error that ended the run (no server, ...).
+    pub error: Option<String>,
+}
+
+impl Thread {
+    pub fn new(task: &str) -> Self {
+        Self {
+            items: vec![Item::User(task.to_string())],
+            ..Self::default()
+        }
+    }
+
+    /// Adds `event` to the thread. An event that waits for you gives back
+    /// its answer channel.
+    pub fn apply(&mut self, event: AgentEvent) -> Option<Pending> {
+        // Any event but more reasoning ends the reasoning that was streaming.
+        if !matches!(
+            event,
+            AgentEvent::Reasoning(_) | AgentEvent::Token(_) | AgentEvent::Usage(_)
+        ) {
+            self.end_thinking();
+        }
+        match event {
+            AgentEvent::Context {
+                map_tokens,
+                fixed_tokens,
+                budget_tokens,
+                system_tokens,
+                ..
+            } => {
+                self.budget = Budget {
+                    system: system_tokens,
+                    map: map_tokens,
+                    files: fixed_tokens.saturating_sub(system_tokens + map_tokens),
+                    history: 0,
+                    total: budget_tokens,
+                };
+            }
+            AgentEvent::Compacted { before, after, .. } => {
+                self.items.push(Item::Note(format!(
+                    "Old steps were shortened to fit the budget ({before} to {after} tokens)."
+                )));
+            }
+            AgentEvent::Usage(stats) => {
+                if let Some(prompt) = stats.prompt_tokens {
+                    let fixed = self.budget.system + self.budget.map + self.budget.files;
+                    self.budget.history = (prompt as usize).saturating_sub(fixed);
+                }
+                self.last = Some(stats);
+            }
+            AgentEvent::Reasoning(text) => match self.items.last_mut() {
+                Some(Item::Thinking {
+                    text: so_far,
+                    live: true,
+                }) => so_far.push_str(&text),
+                _ => self.items.push(Item::Thinking { text, live: true }),
+            },
+            // The reply's JSON: the cards show what it means.
+            AgentEvent::Token(_) => {}
+            AgentEvent::Plan(steps) => self.items.push(Item::Plan(steps)),
+            AgentEvent::Step { number, action } => match action {
+                Action::Tool(call) => self.items.push(Item::Card(Card {
+                    step: number,
+                    tool: call.name(),
+                    title: describe_call(&call),
+                    detail: String::new(),
+                    state: CardState::Running,
+                })),
+                Action::Finish(Finish::Done { summary }) => self.items.push(Item::Reply(summary)),
+                // The Question event that follows shows it.
+                Action::Finish(Finish::AskUser { .. }) => {}
+            },
+            AgentEvent::ApprovalNeeded { call, answer } => {
+                let command = match &call {
+                    ToolCall::RunCommand { command } => Some(command.clone()),
+                    _ => None,
+                };
+                self.items.push(Item::Approval {
+                    what: describe_call(&call),
+                    command,
+                    answer: None,
+                });
+                return Some(Pending::Approval(answer));
+            }
+            AgentEvent::ToolResult { result, .. } => {
+                if let Some(card) = self.running_card() {
+                    match result {
+                        Ok(output) => {
+                            card.state = if output.exit_code.is_none_or(|code| code == 0) {
+                                CardState::Ok
+                            } else {
+                                CardState::Failed
+                            };
+                            card.title = output.summary;
+                            card.detail = output.text;
+                        }
+                        Err(error) => {
+                            card.state = CardState::Failed;
+                            card.title = format!("{}: {error}", card.title);
+                        }
+                    }
+                }
+            }
+            AgentEvent::Verified {
+                passed, summary, ..
+            } => self.items.push(Item::Check { passed, summary }),
+            AgentEvent::Saved { files, .. } => {
+                for file in files {
+                    if !self.changed.contains(&file) {
+                        self.changed.push(file);
+                    }
+                }
+                self.changes_stale = true;
+            }
+            AgentEvent::Problem(text) => self.items.push(Item::Note(text)),
+            AgentEvent::Question { question, answer } => {
+                self.items.push(Item::Question {
+                    text: question,
+                    answer: None,
+                });
+                return Some(Pending::Question(answer));
+            }
+            AgentEvent::StepLimit { steps, answer } => {
+                self.items.push(Item::Limit {
+                    text: format!("{steps} steps used. Keep going?"),
+                    answer: None,
+                });
+                return Some(Pending::Limit(answer));
+            }
+            AgentEvent::FixLimit { tries, answer } => {
+                self.items.push(Item::Limit {
+                    text: format!(
+                        "The check failed {tries} times in a row without fewer problems. \
+                         Let the model keep trying?"
+                    ),
+                    answer: None,
+                });
+                return Some(Pending::Limit(answer));
+            }
+            AgentEvent::Done(outcome) => {
+                let (text, ok) = ending(&outcome);
+                self.items.push(Item::End { text, ok });
+                self.outcome = Some(outcome);
+            }
+        }
+        None
+    }
+
+    /// Records your answer in the item that asked (the latest unanswered one).
+    pub fn answered(&mut self, yes: bool, reply: &str) {
+        for item in self.items.iter_mut().rev() {
+            match item {
+                Item::Approval { answer, .. } | Item::Limit { answer, .. } if answer.is_none() => {
+                    *answer = Some(yes);
+                    return;
+                }
+                Item::Question { answer, .. } if answer.is_none() => {
+                    *answer = Some(reply.to_string());
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The run ended with an error instead of an outcome.
+    pub fn failed(&mut self, error: String) {
+        self.end_thinking();
+        self.items.push(Item::End {
+            text: format!("Error: {error}"),
+            ok: false,
+        });
+        self.error = Some(error);
+    }
+
+    /// The badge. `waiting`: an answer is pending. `to_review`: there are
+    /// changes nobody has applied or thrown away yet.
+    pub fn status(&self, waiting: bool, to_review: bool) -> Status {
+        if waiting {
+            return Status::NeedsYou;
+        }
+        if self.error.is_some() {
+            return Status::Failed;
+        }
+        match &self.outcome {
+            None => Status::Running,
+            Some(Outcome::Finished { .. } | Outcome::Cancelled) if to_review => {
+                Status::ReadyToReview
+            }
+            Some(Outcome::Finished { .. }) => Status::Done,
+            Some(_) => Status::Failed,
+        }
+    }
+
+    fn running_card(&mut self) -> Option<&mut Card> {
+        self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Card(card) if card.state == CardState::Running => Some(card),
+            _ => None,
+        })
+    }
+
+    fn end_thinking(&mut self) {
+        if let Some(Item::Thinking { live, .. }) = self.items.last_mut() {
+            *live = false;
+        }
+    }
+}
+
+/// How a run ended, in words, and whether that's good.
+pub fn ending(outcome: &Outcome) -> (String, bool) {
+    match outcome {
+        Outcome::Finished { .. } => ("Done.".to_string(), true),
+        Outcome::Unanswered { .. } => ("Stopped: the question had no answer.".to_string(), false),
+        Outcome::StepLimit { steps } => (format!("Stopped after {steps} steps."), false),
+        Outcome::Stuck { reason } => (format!("Stuck: {reason}."), false),
+        Outcome::Cancelled => ("Stopped.".to_string(), false),
+    }
+}

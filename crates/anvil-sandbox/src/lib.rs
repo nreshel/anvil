@@ -307,6 +307,47 @@ impl Sandbox {
         Ok(dropped)
     }
 
+    // --- Milestone 9: reviewing file by file (the window's Changes panel) ---
+
+    /// A file's contents at the starting point. `path` is from the
+    /// repository's top folder, as [`Sandbox::changes`] gives it.
+    pub fn original(&self, path: &str) -> Result<Vec<u8>, SandboxError> {
+        git_bytes(&self.worktree, &["show", &format!("{}:{path}", self.base)])
+    }
+
+    /// A file's contents as of the last snapshot.
+    pub fn saved(&self, path: &str) -> Result<Vec<u8>, SandboxError> {
+        git_bytes(&self.worktree, &["show", &format!("HEAD:{path}")])
+    }
+
+    /// Puts a file back as it was at the starting point (removes it if it
+    /// didn't exist then). Takes effect in the next snapshot.
+    pub fn revert(&self, path: &str) -> Result<(), SandboxError> {
+        let existed = git(
+            &self.worktree,
+            &["cat-file", "-e", &format!("{}:{path}", self.base)],
+        )
+        .is_ok();
+        if existed {
+            git(&self.worktree, &["checkout", &self.base, "--", path])?;
+        } else {
+            let file = self.worktree.join(path);
+            if file.exists() {
+                std::fs::remove_file(&file).map_err(io(&file))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes a file in the sandbox. Takes effect in the next snapshot.
+    pub fn write(&self, path: &str, contents: &[u8]) -> Result<(), SandboxError> {
+        let file = self.worktree.join(path);
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(io(folder))?;
+        }
+        std::fs::write(&file, contents).map_err(io(&file))
+    }
+
     /// Removes the sandbox: its folder, its branch and its starting point.
     pub fn discard(self) -> Result<(), SandboxError> {
         if self.worktree.exists() {

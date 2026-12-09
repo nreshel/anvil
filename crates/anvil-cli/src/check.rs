@@ -10,8 +10,9 @@ use clap::Args;
 use anvil_config::Config;
 use anvil_tools::{ToolCall, Toolbox};
 
-use crate::act::{cancel_on_ctrl_c, tool_settings};
+use crate::act::cancel_on_ctrl_c;
 use crate::chat::Style;
+use anvil_setup::{Build, tool_settings};
 
 #[derive(Args)]
 pub struct CheckArgs {
@@ -40,7 +41,7 @@ pub async fn run(config: &Config, args: CheckArgs) -> Result<ExitCode> {
         Some(dir) => dir.clone(),
         None => std::env::current_dir().context("cannot read the current folder")?,
     };
-    let toolbox = Toolbox::new(&project, tool_settings(&config.tools))?;
+    let toolbox = Toolbox::new(&project, tool_settings(&config.tools, Build::Main))?;
     let call = ToolCall::RunCommand {
         command: command.clone(),
     };

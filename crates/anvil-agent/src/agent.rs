@@ -41,6 +41,9 @@ pub enum Approval {
     Auto,
     /// Nothing asks.
     Full,
+    /// Nothing changes: edits and commands are refused without asking, and
+    /// the model is told it can only read and answer (the window's Ask mode).
+    ReadOnly,
 }
 
 /// The agent's settings, from `[agent]`, `[context]` and the profile.
@@ -174,7 +177,13 @@ impl<B: Backend> Agent<B> {
         events: &Events,
         cancel: &CancellationToken,
     ) -> Result<Outcome, AgentError> {
-        let verify = self.settings.verify_command.as_deref();
+        let read_only = self.settings.approval == Approval::ReadOnly;
+        // Read-only: nothing can change, so there's nothing to check.
+        let verify = if read_only {
+            None
+        } else {
+            self.settings.verify_command.as_deref()
+        };
         // One cache for every token count of the run.
         let mut counts = TokenCounts::new();
 
@@ -184,8 +193,9 @@ impl<B: Backend> Agent<B> {
         //    The map is not in the system prompt: there, it made the model
         //    claim results instead of running anything (LEARNING.md, M5).
         let map = self.repo_map(task, &mut counts).await;
-        let system = prompt::system(&self.toolbox.settings().shell, verify);
-        let used = counts.count(&self.backend, &system).await + map.tokens;
+        let system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
+        let system_tokens = counts.count(&self.backend, &system).await;
+        let used = system_tokens + map.tokens;
         let pins = self.pins(task, used, &mut counts, events, cancel).await;
         let mut history = History::new(system, self.settings.budget_tokens, counts);
         history.push(Message::user(prompt::task(task, &map.text, &pins.texts)));
@@ -197,6 +207,7 @@ impl<B: Backend> Agent<B> {
                 map_shown: map.shown,
                 map_total: map.total,
                 pinned: pins.paths,
+                system_tokens,
                 fixed_tokens,
                 budget_tokens: self.settings.budget_tokens,
                 exact: !history.estimated(),
@@ -387,6 +398,15 @@ impl<B: Backend> Agent<B> {
                 });
             }
 
+            if read_only && matches!(call, ToolCall::Edit { .. } | ToolCall::RunCommand { .. }) {
+                history.push_step(finished(
+                    prompt::read_only(&call),
+                    None,
+                    &what,
+                    "refused: the task is read-only",
+                ));
+                continue;
+            }
             if self.needs_approval(&call) {
                 let asked = call.clone();
                 let allowed = self
@@ -746,7 +766,8 @@ impl<B: Backend> Agent<B> {
                 let verify = self.settings.verify_command.as_deref().map(str::trim);
                 Some(command) != verify && !allowed(command, &self.settings.allowed_commands)
             }
-            (Approval::Ask, _) => true,
+            // Read-only refuses edits and commands before asking (`work`).
+            (Approval::Ask | Approval::ReadOnly, _) => true,
         }
     }
 

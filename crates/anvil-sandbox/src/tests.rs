@@ -264,3 +264,36 @@ fn clear_errors_outside_a_repository() {
         Err(SandboxError::NoCommits)
     ));
 }
+
+#[test]
+fn files_are_reviewed_one_by_one_before_applying() {
+    let (project, sandboxes) = (repo(), tempfile::tempdir().unwrap());
+    let sandbox = Sandbox::create(project.path(), sandboxes.path()).unwrap();
+    write(&sandbox.project(), "a.txt", "bye\n");
+    write(&sandbox.project(), "src/two.rs", "pub fn two() {}\n");
+    std::fs::remove_file(sandbox.project().join("src/lib.rs")).unwrap();
+    sandbox.snapshot("step 1").unwrap();
+
+    // Both versions of a file, for the side-by-side view.
+    assert_eq!(sandbox.original("a.txt").unwrap(), b"hello\n");
+    assert_eq!(sandbox.saved("a.txt").unwrap(), b"bye\n");
+
+    // You reject the new file and the deletion, and keep only part of a.txt.
+    sandbox.revert("src/two.rs").unwrap();
+    sandbox.revert("src/lib.rs").unwrap();
+    sandbox.write("a.txt", b"hello, bye\n").unwrap();
+    sandbox.snapshot("review").unwrap();
+    let changes = sandbox.changes().unwrap();
+    assert_eq!(
+        changes,
+        [Change {
+            kind: ChangeKind::Modified,
+            path: "a.txt".into()
+        }]
+    );
+
+    sandbox.apply().unwrap();
+    assert_eq!(read(project.path(), "a.txt"), "hello, bye\n");
+    assert!(project.path().join("src/lib.rs").exists());
+    assert!(!project.path().join("src/two.rs").exists());
+}

@@ -1736,3 +1736,175 @@ What could the model do that passes your check but isn't what you asked?
 The summary gives one rate for all tasks. Add a table: one row per task, with how many of its
 runs passed and its average tokens. Where does it go: `Report` (so `--baseline` can compare
 per task too) or the CLI? Write the test first, in [report.rs](crates/anvil-eval/src/report.rs).
+
+## Milestone 9: the window (2026-12-09)
+
+### What we built and why
+
+The command line shows a run as text and asks on the terminal. Milestone 9 is the same
+agent in a window, laid out the way the plan's "UI and UX design" section asks:
+
+- **Left: tasks**, grouped by project, each with a status badge: running, needs you, ready
+  to review, done, failed. A sandbox left by an earlier run shows up too, ready to review.
+- **Middle: the thread.** Your message, the plan as a checklist, the model's reasoning
+  (folded, its last line moving while it streams), one **card per tool call** with an icon
+  and the tool's one-line summary ("Edited src/lib.rs +1 -1"), opened to show the full
+  result: a diff in color, a command's output in monospace. Checks, notes, and the cards
+  that wait for you: **approvals** (Allow once / Always allow this command / Deny),
+  questions (a reply box), limits (Keep going / Stop).
+- **Bottom: the composer.** `@path` suggests files to pin as you type; a model picker (the
+  profiles in anvil.toml); the mode switch: **Ask** (read-only), **Agent** (edits; asks
+  before commands), **Auto** (allowed commands run too). Ctrl+Enter sends.
+- **Right: Changes** (it slides in and out). The changed files with +/− counts, a
+  side-by-side diff, accept or reject each hunk or a whole file, then **Apply to my
+  project**, Discard, and Undo apply.
+- **Status bar:** llama-server's state with Start/Stop, the model, tokens per second, the
+  KV-cache hit rate, the **context budget meter** (system prompt / repo map / files and
+  task / history), and the GPU's memory.
+- **Feel:** Ctrl+K opens a command palette with every action; Esc stops the agent; dark
+  and light themes with one accent color; settings for new tasks (reasoning effort, steps,
+  verify command, sandbox, the commands you always allow).
+- **`anvil-gui --demo`** plays a scripted run with fake events: no model, no server. That
+  was step (a) of the plan, the clickable mockup, and it stays as a way to try the window.
+
+Built for it, outside the window's crate:
+
+- **New crate `anvil-setup`**: anvil.toml → the settings each crate takes (the client, the
+  agent's settings, the tools' settings, how to start llama-server, logging). It was in
+  the `anvil` binary, where no other crate could use it.
+- **`Approval::ReadOnly`** in the agent (the Ask mode): edits and commands are refused
+  without asking, and the system prompt says so.
+- **The sandbox can review file by file**: `original`, `saved`, `revert`, `write`.
+- **`anvil_llm::health`**: is the server up, loading, or down.
+- **The `Context` event counts the system prompt** separately, for the budget meter.
+
+### Concepts: Rust
+
+- **Immediate mode.** egui has no button objects that live on: every frame, `App::ui`
+  describes the whole window again from our data (`if ui.button("Send").clicked() {...}`),
+  and egui works out the layout, the clicks and what to redraw. The data is the only
+  state; there's nothing to keep in sync. The cost: everything is laid out every frame,
+  which is why long lists are virtualized (below).
+- **Two worlds, one channel.** The window runs on the main thread and isn't async; the
+  agent runs on a tokio runtime. Each task has a small relay: it receives the agent's
+  events, passes them to an `mpsc` channel the window reads with `try_recv` (never waits),
+  and calls `ctx.request_repaint()` to wake the window. The answers go back the way
+  Milestone 4 built: the `oneshot::Sender` inside the event.
+- **`Arc<Mutex<T>>` for a value two threads share.** The server and GPU watchers write the
+  latest reading; the window reads it each frame. The lock is held for one copy, never
+  across an `.await`.
+- **Disjoint borrows.** `view::show(ui, &mut task.view, &task.thread, &mut task.reply)` borrows
+  three fields of one struct at once, two mutably. Rust allows it because they don't
+  overlap; borrowing `task` whole twice wouldn't compile.
+- **`Option::take_if`**: take the worker's handle out only if it has finished.
+- **`#[serde(default)]` on saved settings**: a field added in a later version is filled
+  from `Default` when old settings load, instead of failing.
+- **A method call borrows the whole value.** `view::show(ui, &mut task.view, &task.thread,
+  task.waiting(), ..)` didn't compile: `task.waiting()` borrows all of `task` while
+  `task.view` is already borrowed mutably. Fields can be borrowed apart; a method can't
+  promise which fields it reads. The fix is to call it first: `let waiting =
+  task.waiting();`.
+- **Child modules see private fields.** The UI tests live in `app/ui_tests.rs`, declared
+  inside `app.rs` (`mod ui_tests;`), so they can read `App`'s private fields. A sibling
+  module couldn't.
+
+### Concepts: a window for an agent
+
+- **The events are the whole interface** (Milestone 4's decision paid off): the window is
+  a second listener, like the CLI. `--demo` sends the same events from a script.
+- **Batching for free.** Tokens arrive a hundred a second; repaints coalesce, and each frame
+  takes everything that came. The plan asked for "one update per animation frame".
+- **Virtualizing the thread.** Each item's height is remembered; items far from the
+  visible part reserve their height instead of being drawn. The diff view goes further:
+  all its rows are the same height, so `show_rows` draws only the visible ones.
+- **Rejecting a hunk edits the sandbox**, never your project. The kept parts are saved as
+  one more snapshot, then the sandbox is applied as before, with the same checks, and
+  `anvil undo` works the same.
+- **Accessibility.** egui builds an accessibility tree (AccessKit) for screen readers.
+  Buttons that show only an icon get a name (`WidgetInfo::labeled`) and a tooltip.
+
+### Testing a window
+
+egui's own test library, **egui_kittest**, runs the app without a window. It finds widgets
+by their accessibility labels (what a screen reader hears), clicks them, types, presses
+keys, and can render a frame to a picture on the GPU. Three tests use it:
+
+- **The demo, from a task to its review.** It clicks Send, waits for the approval card,
+  clicks "Allow once", waits for "ready to review", and checks the Changes panel.
+- **The palette.** Ctrl+K opens it, typing filters it, Enter runs the command.
+- **A real task, with the model** (ignored unless asked for). It copies an eval task into
+  a git repository, sends the task, allows what it asks, then clicks **Apply to my
+  project** and checks the file changed. Against gpt-oss-20b it took 23 s: two tool calls,
+  the check passed, the edit applied, Undo offered.
+
+They found real bugs before anyone opened the window:
+
+- **Missing symbols.** egui 0.38 no longer bundles its symbol fonts by default, so ✓, ⚙
+  and ⏹ came from the system's fonts (and would be boxes on a machine without them). Now
+  the window bundles them, uses only symbols they have, and a test checks every symbol in
+  the code.
+- **Panels that changed size by themselves.** In egui 0.38 a side panel is as wide as its
+  contents were last frame. The Changes panel shrank to its text (560 to 213 points), and
+  the sidebar grew 2 points every frame, because one row was 2 points too wide. Seen only
+  in the pictures: the tests passed. Now each panel fills its width, the rows fit, and a
+  test checks the sidebar is the same width hundreds of frames later.
+- **A layout that took all the height.** A right-to-left row filled the sidebar's height
+  and pushed the task list out of sight.
+- **A combo box without a name**: kittest checks every widget has one.
+
+Pictures need a GPU, so they're off by default: set `ANVIL_SCREENSHOTS` to a folder. They
+aren't compared pixel for pixel. Every GPU draws text a little differently, and WSL has
+none.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 89 | **The window is its own binary, `anvil-gui`** (delegated). | eframe brings a GPU renderer and a windowing library; `anvil` stays small and quick to build. |
+| 90 | **New crate `anvil-setup`**, used by both binaries. | One place turns anvil.toml into settings; the window can't use code inside another binary. |
+| 91 | **Ask mode is `Approval::ReadOnly` in the agent**, not the window denying every approval. | The model is told up front and doesn't spend steps trying edits. |
+| 92 | **Rejected hunks are undone in the sandbox**, then the sandbox is applied as before. | One apply path: the same checks, and `anvil undo` still works. |
+| 93 | **One task runs at a time.** | One server slot: two runs would take turns and spoil each other's prompt cache. |
+| 94 | **The window's settings are its own** (saved by eframe); anvil.toml is only read. | The window never rewrites a file you edit by hand. |
+| 95 | **The window starts llama-server only when you click Start**, and stops it on close if it started it. | An idle server holds most of the GPU's memory. |
+| 96 | **egui's symbol fonts are bundled, and only their symbols are used.** | The window looks the same on every machine; a test keeps it so. |
+| 97 | **UI tests with egui_kittest, by accessibility label; pictures on request, not compared.** | Tests that read like a user's clicks, and check accessibility for free. |
+
+Tests: 216 on Windows (27 new: 21 for the window, 1 of them needing the model) and 215 on
+Linux in WSL, the window's included. Clippy and fmt are clean.
+
+### Still open
+
+- **Nobody has used the window yet**: it was checked by tests and pictures only. The
+  first real use will find what they can't, such as how it feels to scroll or resize.
+- Long lines are cut off in the side-by-side diff; the columns don't scroll sideways.
+- Diffs have no syntax colors.
+- "Always allow" lives in the window's settings, apart from anvil.toml's
+  `allowed_commands`.
+
+### Try it yourself
+
+```powershell
+cargo run -p anvil-gui -- --demo
+cargo run -p anvil-gui
+cargo test -p anvil-gui
+$env:ANVIL_SCREENSHOTS = "$env:TEMP\anvil-shots"; mkdir $env:ANVIL_SCREENSHOTS; cargo test -p anvil-gui ui_tests -- --test-threads=1
+cargo test -p anvil-gui -- --ignored --test-threads=1
+```
+
+The second starts the window on the current folder. Press Start in the status bar if
+llama-server isn't running. The last test needs llama-server and WSL.
+
+### Exercises (Milestone 9)
+
+#### 1. Copy a command's output
+
+Add a "Copy" button to a command's card that copies its output (`ui.ctx().copy_text(..)`).
+Give it a name, then extend the demo's UI test to find it by that name and click it. Which
+test fails first if you forget the name?
+
+#### 2. Columns that scroll together
+
+Long lines are cut off in the side-by-side diff. Make both columns scroll sideways, together
+(hint: one horizontal `ScrollArea` around both, or two that share an offset). Check it with a
+picture: `ANVIL_SCREENSHOTS`, and a demo whose line is 200 characters long.

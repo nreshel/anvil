@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-pub use openai::{Dialect, OpenAiClient};
+pub use openai::{Dialect, Health, OpenAiClient, health};
 pub use structured::{Strategy, Structured, StructuredError, chat_json};
 // Re-exported so callers can use cancellation without depending on tokio-util themselves.
 pub use tokio_util::sync::CancellationToken;

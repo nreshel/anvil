@@ -617,6 +617,44 @@ async fn done_without_changes_and_a_passing_check_is_fine() {
     assert!(matches!(run.outcome, Outcome::Finished { .. }));
 }
 
+#[tokio::test]
+async fn read_only_refuses_changes_without_asking() {
+    let read_only = Settings {
+        approval: Approval::ReadOnly,
+        verify_command: Some("exit 1".into()),
+        ..settings()
+    };
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let (run, project) = play(
+        read_only,
+        vec![says(PLAN), says(edit), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    // No approval asked, no check run (nothing could change), and done is believed.
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 edit",
+            "step 2 done",
+            r#"done Finished { summary: "all good" }"#
+        ]
+    );
+    assert!(run.told(2).contains("read-only"), "{}", run.told(2));
+    assert!(
+        run.requests[0].messages[0]
+            .content
+            .contains("This task is read-only")
+    );
+    let text = std::fs::read_to_string(project.path().join("a.txt")).unwrap();
+    assert_eq!(
+        text,
+        "hello from a
+"
+    );
+}
+
 /// A check that prints `check.txt` from the project and fails.
 fn failing_check() -> String {
     if cfg!(windows) {
@@ -823,4 +861,6 @@ fn each_mode_asks_for_what_it_should() {
     assert_eq!(asks(Approval::Ask), [false, true, true, true]);
     assert_eq!(asks(Approval::Auto), [false, false, false, true]);
     assert_eq!(asks(Approval::Full), [false, false, false, false]);
+    // Read-only refuses edits and commands before asking (see the test below).
+    assert_eq!(asks(Approval::ReadOnly), [false, true, true, true]);
 }

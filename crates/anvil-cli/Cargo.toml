@@ -18,6 +18,8 @@ anvil-eval.workspace = true
 anvil-llm.workspace = true
 # anvil sandbox / anvil undo (Milestone 7).
 anvil-sandbox.workspace = true
+# anvil.toml -> settings, shared with the window (Milestone 9).
+anvil-setup.workspace = true
 anvil-tools.workspace = true
 # The probe's `Plan` type derives its schema and parser, like `ToolCall` does.
 serde.workspace = true

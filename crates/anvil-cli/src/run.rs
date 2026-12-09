@@ -13,14 +13,14 @@ use clap::{Args, ValueEnum};
 use tokio::sync::mpsc;
 
 use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Sandbox, Settings, describe};
-use anvil_config::{AgentConfig, Config, Profile, REASONING_EFFORTS};
+use anvil_config::{Config, Profile, REASONING_EFFORTS};
 use anvil_llm::Strategy;
 use anvil_tools::{ToolCall, Toolbox};
 
-use crate::act::{Build, StrategyArg, cancel_on_ctrl_c, profile_strategy, tool_settings_for};
-use crate::chat::{Style, client_for, sampling_for};
-use crate::map::map_settings;
+use crate::act::{StrategyArg, cancel_on_ctrl_c};
+use crate::chat::Style;
 use crate::sandbox::{Then, finish};
+use anvil_setup::{Build, agent_settings, client_for, tool_settings};
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -85,6 +85,8 @@ pub enum ApprovalArg {
     Auto,
     /// ⚠ Nothing asks: the model can run any command in the project
     Full,
+    /// Nothing changes: edits and commands are refused, the model only reads and answers
+    ReadOnly,
 }
 
 impl From<ApprovalArg> for Approval {
@@ -93,47 +95,9 @@ impl From<ApprovalArg> for Approval {
             ApprovalArg::Ask => Approval::Ask,
             ApprovalArg::Auto => Approval::Auto,
             ApprovalArg::Full => Approval::Full,
+            ApprovalArg::ReadOnly => Approval::ReadOnly,
         }
     }
-}
-
-impl From<anvil_config::Approval> for ApprovalArg {
-    fn from(approval: anvil_config::Approval) -> Self {
-        match approval {
-            anvil_config::Approval::Ask => ApprovalArg::Ask,
-            anvil_config::Approval::Auto => ApprovalArg::Auto,
-            anvil_config::Approval::Full => ApprovalArg::Full,
-        }
-    }
-}
-
-/// The agent's settings as anvil.toml has them, for a run in your project
-/// (`anvil eval` uses them too).
-pub fn base_settings(
-    config: &Config,
-    profile: &Profile,
-    reasoning_effort: Option<&str>,
-) -> Result<Settings> {
-    let agent: &AgentConfig = &config.agent;
-    let verify = agent.verify_command.trim();
-    Ok(Settings {
-        max_steps: agent.max_steps,
-        max_repeats: agent.max_repeats,
-        max_retries: agent.max_retries,
-        max_fix_attempts: agent.max_fix_attempts,
-        check_max_errors: agent.check_max_errors,
-        reply_max_tokens: agent.reply_max_tokens,
-        // `as usize`: u32 always fits in usize on the 64-bit systems we build for.
-        budget_tokens: config.context.budget_tokens as usize,
-        repo_map_tokens: config.context.repo_map_tokens as usize,
-        map: map_settings(&config.context),
-        approval: ApprovalArg::from(agent.approval).into(),
-        allowed_commands: agent.allowed_commands.clone(),
-        // `bool::then`: Some(...) if true, None if false.
-        verify_command: (!verify.is_empty()).then(|| verify.to_string()),
-        strategy: profile_strategy(profile),
-        sampling: sampling_for(profile, None, None, reasoning_effort)?,
-    })
 }
 
 /// The agent's settings: anvil.toml, with this run's flags on top.
@@ -143,7 +107,7 @@ fn settings(
     args: &RunArgs,
     sandboxed: bool,
 ) -> Result<Settings> {
-    let mut settings = base_settings(config, profile, args.reasoning_effort.as_deref())?;
+    let mut settings = agent_settings(config, profile, args.reasoning_effort.as_deref())?;
     if let Some(max_steps) = args.max_steps {
         if max_steps == 0 {
             bail!("--max-steps must be more than 0");
@@ -165,7 +129,9 @@ fn settings(
     } else {
         config.agent.approval
     };
-    settings.approval = args.approval.unwrap_or(default.into()).into();
+    settings.approval = args
+        .approval
+        .map_or_else(|| anvil_setup::approval(default), Approval::from);
     if let Some(verify) = &args.verify {
         let verify = verify.trim();
         settings.verify_command = (!verify.is_empty()).then(|| verify.to_string());
@@ -192,7 +158,7 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
         Some(sandbox) => (sandbox.project(), Build::Sandbox),
         None => (project.clone(), Build::Main),
     };
-    let toolbox = Toolbox::new(&folder, tool_settings_for(&config.tools, build))?;
+    let toolbox = Toolbox::new(&folder, tool_settings(&config.tools, build))?;
     let settings = settings(config, profile, &args, sandbox.is_some())?;
 
     // What this run may do, before it starts.
@@ -201,6 +167,7 @@ pub async fn run(config: &Config, profile: &Profile, args: RunArgs) -> Result<()
         Approval::Ask => "ask",
         Approval::Auto => "auto",
         Approval::Full => "full",
+        Approval::ReadOnly => "read-only",
     };
     eprintln!(
         "{}Project {} · approval {approval} · verify `{verify}` · up to {} steps{}",
@@ -358,6 +325,7 @@ impl Printer {
                 fixed_tokens,
                 budget_tokens,
                 exact,
+                ..
             } => {
                 let map = if map_tokens == 0 {
                     "no repo map".to_string()

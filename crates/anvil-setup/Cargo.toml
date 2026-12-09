@@ -1,0 +1,17 @@
+[package]
+name = "anvil-setup"
+description = "From anvil.toml to the settings each crate takes: shared by the CLI and the window"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anvil-agent.workspace = true
+anvil-config.workspace = true
+anvil-llm.workspace = true
+anvil-tools.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -3,16 +3,16 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 
-use anvil_config::{Profile, REASONING_EFFORTS, StructuredOutput, ToolsConfig};
+use anvil_config::{Profile, REASONING_EFFORTS, ToolsConfig};
 use anvil_llm::{CancellationToken, ChatRequest, Message, Strategy, StreamEvent, chat_json};
-use anvil_tools::{Settings, ToolCall, ToolError, Toolbox};
+use anvil_tools::{ToolCall, ToolError, Toolbox};
 
-use crate::chat::{Style, client_for, print_stats, sampling_for};
+use crate::chat::{Style, print_stats};
+use anvil_setup::{Build, client_for, profile_strategy, sampling_for, tool_settings};
 
 /// The system prompt for choosing a tool. It stays the same for every request,
 /// so llama-server can reuse its KV cache (design rule 8).
@@ -27,14 +27,6 @@ pub enum StrategyArg {
     Schema,
     /// The server's native tool calling
     Tools,
-}
-
-/// The strategy a profile asks for in anvil.toml (`structured_output`).
-pub fn profile_strategy(profile: &Profile) -> Strategy {
-    match profile.structured_output {
-        StructuredOutput::Schema => Strategy::Schema,
-        StructuredOutput::Tools => Strategy::Tools,
-    }
 }
 
 impl From<StrategyArg> for Strategy {
@@ -78,43 +70,6 @@ pub struct ActArgs {
     project: Option<PathBuf>,
 }
 
-/// anvil.toml's `[tools]` section as the tools crate's settings.
-pub fn tool_settings(config: &ToolsConfig) -> Settings {
-    tool_settings_for(config, Build::Main)
-}
-
-/// Which build folder commands use: `{build}` in `[tools] shell` becomes
-/// "main" or "sandbox" (Milestone 7; see anvil.toml).
-#[derive(Debug, Clone, Copy)]
-pub enum Build {
-    Main,
-    Sandbox,
-    /// `anvil eval`'s runs (Milestone 8).
-    Eval,
-}
-
-pub fn tool_settings_for(config: &ToolsConfig, build: Build) -> Settings {
-    let name = match build {
-        Build::Main => "main",
-        Build::Sandbox => "sandbox",
-        Build::Eval => "eval",
-    };
-    Settings {
-        read_max_lines: config.read_max_lines,
-        max_line_chars: config.max_line_chars,
-        list_max_entries: config.list_max_entries,
-        search_max_matches: config.search_max_matches,
-        fuzzy_min_similarity: config.fuzzy_min_similarity,
-        shell: config
-            .shell
-            .iter()
-            .map(|word| word.replace("{build}", name))
-            .collect(),
-        command_timeout: Duration::from_secs(config.command_timeout_secs),
-        command_max_output_bytes: config.command_max_output_bytes,
-    }
-}
-
 /// A "stop" signal that Ctrl+C fires. A clone of the token goes to a background
 /// task that waits for Ctrl+C; every clone shares the same signal.
 pub fn cancel_on_ctrl_c() -> CancellationToken {
@@ -135,7 +90,7 @@ pub async fn run(profile: &Profile, tools: &ToolsConfig, args: ActArgs) -> Resul
             Some(dir) => dir.clone(),
             None => std::env::current_dir().context("cannot read the current folder")?,
         };
-        Some(Toolbox::new(&project, tool_settings(tools))?)
+        Some(Toolbox::new(&project, tool_settings(tools, Build::Main))?)
     } else {
         None
     };

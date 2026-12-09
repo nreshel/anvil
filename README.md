@@ -3,7 +3,7 @@
 A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
 Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 
-**Status:** Milestone 8 (eval harness) done. See [LEARNING.md](LEARNING.md)
+**Status:** Milestone 9 (the window) done. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
 ## Requirements (Windows)
@@ -174,6 +174,20 @@ To see the map a task would get:
 cargo run -p anvil-cli -- map --project C:\path\to\a\project "fix the config parser"
 ```
 
+## The window
+
+```powershell
+cargo run -p anvil-gui -- --demo     # a scripted run with fake events: no model needed
+cargo run -p anvil-gui               # the real thing, on the current folder
+```
+
+Tasks on the left, the run in the middle (the plan, a card per tool call, approvals), the
+changes on the right: a side-by-side diff where you keep or reject each hunk, then **Apply
+to my project** (and Undo). Below: the mode (**Ask** read-only, **Agent**, **Auto**) and
+the model. The status bar starts and stops llama-server and shows tokens per second, the
+prompt-cache hit rate, the context budget and the GPU's memory. Ctrl+K opens every command;
+Esc stops the agent.
+
 ## Measure it: evals
 
 `evals/tasks/` holds 12 small coding tasks (fix a bug, rename a function, add a parameter,
@@ -186,7 +200,6 @@ check and hidden tests, and saves the success rate, steps, tokens and time to
 cargo run -p anvil-cli -- eval --self-test                 # no model: are the tasks sound?
 cargo run -p anvil-cli -- eval --runs 2 --label my-change  # all tasks, twice each
 cargo run -p anvil-cli -- eval --baseline evals\results\<earlier>.json
-esults\<earlier>.json
 ```
 
 See [evals/README.md](evals/README.md) for the task format.
@@ -207,7 +220,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`cargo test -p anvil-tools -- --ignored` also runs the test that needs WSL.
+`cargo test -p anvil-tools -- --ignored` also runs the test that needs WSL, and
+`cargo test -p anvil-gui -- --ignored --test-threads=1` runs a real task through the window
+(it needs llama-server). Set `ANVIL_SCREENSHOTS` to a folder to save pictures of the
+window's tests.
 
 ## Layout
 
@@ -219,8 +235,10 @@ crates/anvil-tools     the agent's five tools: the calls and their schema, and w
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
+crates/anvil-setup     anvil.toml to settings for the other crates, shared by both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles
+crates/anvil-gui       the `anvil-gui` window (egui): tasks, threads, review and apply
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 evals/                 the eval tasks, and the results of each `anvil eval`
@@ -228,4 +246,3 @@ exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone
 ```
 
-Still to come: `anvil-gui`.

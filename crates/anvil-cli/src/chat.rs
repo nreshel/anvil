@@ -5,16 +5,17 @@
 
 use std::io::{IsTerminal, Write};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
-use anvil_config::{BackendKind, Profile, sampling_problems};
+use anvil_config::Profile;
 use anvil_llm::{
-    Backend, CancellationToken, ChatRequest, ChatResponse, Dialect, FinishReason, Message,
-    OpenAiClient, Sampling, StreamEvent,
+    Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, Message, OpenAiClient,
+    StreamEvent,
 };
 
 use crate::{ChatArgs, report};
+use anvil_setup::{client_for, sampling_for};
 
 pub async fn run(name: &str, profile: &Profile, args: ChatArgs) -> Result<()> {
     let client = client_for(profile)?;
@@ -46,42 +47,6 @@ pub async fn run(name: &str, profile: &Profile, args: ChatArgs) -> Result<()> {
         turn(&client, &request, &args, style).await?;
         Ok(())
     }
-}
-
-/// A client for the profile's server and model.
-pub fn client_for(profile: &Profile) -> Result<OpenAiClient> {
-    let dialect = match profile.backend {
-        BackendKind::LlamaServer => Dialect::LlamaServer,
-        BackendKind::Ollama => Dialect::Ollama,
-    };
-    Ok(OpenAiClient::new(
-        &profile.base_url,
-        &profile.model,
-        dialect,
-    )?)
-}
-
-/// The profile's sampling settings, with command-line overrides applied.
-pub fn sampling_for(
-    profile: &Profile,
-    temperature: Option<f32>,
-    top_p: Option<f32>,
-    reasoning_effort: Option<&str>,
-) -> Result<Sampling> {
-    // Command-line overrides follow the same rules as the config file.
-    let problems = sampling_problems(temperature, top_p, reasoning_effort);
-    if !problems.is_empty() {
-        bail!("invalid option: {}", problems.join("; "));
-    }
-    // Your "editable settings" idea: a flag wins over the profile for this run.
-    // `Option::or` keeps the first `Some`.
-    Ok(Sampling {
-        temperature: temperature.or(profile.temperature),
-        top_p: top_p.or(profile.top_p),
-        reasoning_effort: reasoning_effort
-            .map(str::to_string)
-            .or_else(|| profile.reasoning_effort.clone()),
-    })
 }
 
 /// Sends one request, prints the answer as it streams in, and stops cleanly on Ctrl+C.

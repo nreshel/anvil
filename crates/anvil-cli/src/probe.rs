@@ -28,7 +28,8 @@ use anvil_llm::{
 use anvil_tools::ToolCall;
 
 use crate::act::{StrategyArg, TOOL_SYSTEM_PROMPT};
-use crate::chat::{Style, client_for, sampling_for};
+use crate::chat::Style;
+use anvil_setup::{client_for, sampling_for};
 
 const PLAN_SYSTEM_PROMPT: &str = "You are Anvil, a coding agent working inside the user's \
      project. Write a short plan for the user's request: at most 8 steps, one sentence each.";

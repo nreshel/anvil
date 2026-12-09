@@ -25,6 +25,8 @@ pub enum AgentEvent {
         map_total: usize,
         /// Files the task pinned with `@path`.
         pinned: Vec<String>,
+        /// Tokens the system prompt takes (Milestone 9: the window's budget meter).
+        system_tokens: usize,
         /// The fixed start of the prompt (system prompt, map, pinned files,
         /// task), of the whole budget.
         fixed_tokens: usize,
