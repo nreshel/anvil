@@ -1,0 +1,42 @@
+# Makes the list of models that Anvil's setup offers, every day, and puts it on
+# the branch "model-list". Anvil downloads it from there.
+name: Model list
+
+on:
+  schedule:
+    # Not on the hour, when GitHub is busiest.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: model-list
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the script
+        run: python3 scripts/model-list/test_build.py
+      - name: Open the branch with the last list
+        run: |
+          if git fetch origin model-list; then
+            git worktree add -B model-list published FETCH_HEAD
+          else
+            git worktree add --orphan -b model-list published
+          fi
+      - name: Make the list
+        # Stops here if the new one looks wrong, and the last one stays.
+        run: python3 scripts/model-list/build.py new.json published/models.json
+      - name: Publish it
+        run: |
+          mv new.json published/models.json
+          cd published
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add models.json
+          git diff --cached --quiet || git commit -m "Model list of $(date -I)"
+          git push origin model-list

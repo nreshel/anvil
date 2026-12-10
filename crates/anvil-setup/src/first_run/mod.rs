@@ -1,15 +1,20 @@
 //! First launch and Settings use the same hardware assessment, installer and calibration.
 mod gguf;
 mod install;
+mod list;
 mod probe;
+mod rank;
 #[cfg(test)]
 mod tests;
 
 use anvil_config::{BackendKind, Config, Profile};
 use anyhow::{Context, Result, ensure};
+pub use list::Rating;
+use list::{Files, List, Model};
 pub use probe::{Verified, configure};
+pub use rank::{Outlook, Place, Setting};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,6 +23,9 @@ pub const GIB: u64 = 1 << 30;
 
 /// Apple silicon: the GPU uses the same memory as everything else.
 const UNIFIED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+/// Bytes per second, where there's too little free memory to measure it.
+const SLOW_RAM: f64 = 20e9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,12 +59,17 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// The name it has until it's whole. With part of the checksum, so that a
+    /// new version of the file doesn't continue an old one's download.
+    fn partial(&self) -> String {
+        format!("{}.{}.part", self.name, &self.sha256[..8])
+    }
     fn remaining(&self, dir: &Path) -> u64 {
         let len = |name: &str| fs::metadata(dir.join(name)).map_or(0, |m| m.len());
         if len(&self.name) == self.bytes {
             return 0;
         }
-        let partial = len(&format!("{}.part", self.name));
+        let partial = len(&self.partial());
         if partial > self.bytes {
             self.bytes
         } else {
@@ -65,16 +78,53 @@ impl Asset {
     }
 }
 
-#[derive(Clone, Deserialize)]
+/// A model from the list, at the compression that suits this computer.
+#[derive(Clone)]
 pub struct Download {
     pub name: String,
-    purpose: Purpose,
+    pub quant: String,
+    pub license: String,
+    /// Where its files are described.
+    pub page: String,
     files: Vec<Asset>,
+    shape: gguf::Shape,
+    chat: Rating,
+    coding: Rating,
 }
 
+impl Download {
+    fn new(model: &Model, files: &Files) -> Self {
+        Self {
+            name: model.name.clone(),
+            quant: files.quant.clone(),
+            license: model.license.clone(),
+            page: model.page.clone(),
+            files: files.parts.clone(),
+            shape: model.shape,
+            chat: model.chat.clone(),
+            coding: model.coding.clone(),
+        }
+    }
+    /// Who made the files, such as "unsloth".
+    pub fn publisher(&self) -> &str {
+        self.page.rsplit('/').nth(1).unwrap_or_default()
+    }
+    fn rating(&self, purpose: Purpose) -> &Rating {
+        match purpose {
+            Purpose::Chat => &self.chat,
+            Purpose::Coding => &self.coding,
+        }
+    }
+}
+
+/// The llama.cpp that Anvil installs. Reviewed and updated with Anvil, never
+/// from outside: this decides which program runs.
 #[derive(Deserialize)]
-struct Catalog {
-    models: Vec<Download>,
+struct Runtimes {
+    /// Such as "b13056".
+    release: String,
+    /// The kinds of model it can run.
+    architectures: BTreeSet<String>,
     runtimes: BTreeMap<String, Asset>,
 }
 
@@ -85,10 +135,11 @@ pub struct Local {
     pub bytes: u64,
     /// The profile that already uses this file, with the settings you chose.
     settings: Option<Box<Profile>>,
+    about: gguf::About,
 }
 
 impl Local {
-    pub fn from_file(path: PathBuf) -> Result<Self> {
+    fn from_file(path: PathBuf) -> Result<Self> {
         let path = std::path::absolute(path)?;
         let name = path
             .file_stem()
@@ -115,6 +166,7 @@ impl Local {
             }
         }
         Ok(Self {
+            about: gguf::about(&path).unwrap_or_default(),
             name,
             path,
             bytes,
@@ -126,27 +178,20 @@ impl Local {
 #[derive(Clone)]
 pub enum Candidate {
     Existing(Local),
-    Catalog(Download),
+    Download(Download),
 }
 impl Candidate {
     pub fn name(&self) -> &str {
         match self {
             Self::Existing(m) => &m.name,
-            Self::Catalog(m) => &m.name,
+            Self::Download(m) => &m.name,
         }
     }
     pub fn bytes(&self) -> u64 {
         match self {
             Self::Existing(m) => m.bytes,
-            Self::Catalog(m) => m.files.iter().map(|a| a.bytes).sum(),
+            Self::Download(m) => m.files.iter().map(|a| a.bytes).sum(),
         }
-    }
-    pub fn publisher_page(&self) -> Option<String> {
-        let Self::Catalog(model) = self else {
-            return None;
-        };
-        let (repo, file) = model.files.first()?.url.split_once("/resolve/")?;
-        Some(format!("{repo}/tree/{}", file.split_once('/')?.0))
     }
     pub fn existing(&self) -> bool {
         matches!(self, Self::Existing(_))
@@ -160,12 +205,19 @@ pub struct Assessment {
     pub ram: u64,
     pub available: u64,
     pub vram: u64,
+    /// Bytes per second the GPU reads from its own memory, and the rest of the
+    /// computer from RAM.
+    gpu_speed: f64,
+    ram_speed: f64,
     pub disk: u64,
     pub local: Vec<Local>,
-    models: Vec<Download>,
+    list: List,
     runtime: Asset,
     pub installed_runtime: Option<PathBuf>,
-    pub use_installed_runtime: bool,
+    /// False if it's older than Anvil's, so it may not know the newest models.
+    installed_is_current: bool,
+    /// What you chose, if you did.
+    pub use_installed_runtime: Option<bool>,
     pub root: PathBuf,
 }
 
@@ -185,8 +237,16 @@ pub fn free_disk(path: &Path) -> Result<u64> {
         .context("Couldn't measure free space on the model drive")
 }
 
-/// The GPU with the most free memory of its own: its name, and the bytes free.
-fn graphics() -> Option<(String, u64)> {
+/// A graphics card, and its memory in bytes.
+#[derive(Debug, PartialEq)]
+struct Graphics {
+    name: String,
+    free: u64,
+    total: u64,
+}
+
+/// The GPU with the most free memory of its own.
+fn graphics() -> Option<Graphics> {
     // nvidia-smi sees what every program uses. Windows tells a program only
     // what it uses itself, so elsewhere a model another program has open on
     // the GPU goes unnoticed until the trial.
@@ -197,11 +257,15 @@ fn graphics() -> Option<(String, u64)> {
             (Some(total), Some(used)) => total.saturating_sub(used),
             _ => 0,
         };
-        Some((gpu.model().unwrap_or("GPU").to_owned(), free))
+        Some(Graphics {
+            name: gpu.model().unwrap_or("GPU").to_owned(),
+            free,
+            total: gpu.total_memory().unwrap_or(0),
+        })
     })
 }
 
-fn nvidia() -> Option<(String, u64)> {
+fn nvidia() -> Option<Graphics> {
     let mut command = std::process::Command::new("nvidia-smi");
     #[cfg(windows)]
     {
@@ -211,7 +275,7 @@ fn nvidia() -> Option<(String, u64)> {
     }
     let output = command
         .args([
-            "--query-gpu=memory.free,name",
+            "--query-gpu=memory.free,memory.total,name",
             "--format=csv,noheader,nounits",
         ])
         .stdin(std::process::Stdio::null())
@@ -221,15 +285,53 @@ fn nvidia() -> Option<(String, u64)> {
     nvidia_free(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// "14577, NVIDIA GeForce RTX 5060 Ti": MiB free and the name, a line per GPU.
-fn nvidia_free(text: &str) -> Option<(String, u64)> {
+/// "14577, 16311, NVIDIA GeForce RTX 5060 Ti": MiB free, MiB in all and the
+/// name, a line per GPU.
+fn nvidia_free(text: &str) -> Option<Graphics> {
     text.lines()
         .filter_map(|line| {
-            let (free, name) = line.split_once(',')?;
-            let free: u64 = free.trim().parse().ok()?;
-            Some((name.trim().to_owned(), free << 20))
+            let mut parts = line.splitn(3, ',').map(str::trim);
+            let mut memory = || Some(parts.next()?.parse::<u64>().ok()? << 20);
+            let (free, total) = (memory()?, memory()?);
+            Some(Graphics {
+                name: parts.next()?.to_owned(),
+                free,
+                total,
+            })
         })
-        .max_by_key(|(_, free)| *free)
+        .max_by_key(|gpu| gpu.free)
+}
+
+/// How fast a graphics card reads its memory. No system says, but cards with
+/// more memory have faster memory: most read all of it 28 times a second (an
+/// RTX 5060 Ti) to 55 times. The low end, so that the estimate is careful.
+fn gpu_speed(total: u64) -> f64 {
+    28.0 * total.max(GIB) as f64
+}
+
+/// How fast this computer reads its RAM, in bytes per second: measured, in
+/// about a twentieth of a second.
+fn ram_speed() -> f64 {
+    /// Larger than the processor's own memory, which is far faster.
+    const PIECE: usize = 32 << 20;
+    const TIMES: usize = 4;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    let start = std::sync::Barrier::new(threads);
+    let copy = || {
+        let (from, mut to) = (vec![1_u8; PIECE], vec![0_u8; PIECE]);
+        start.wait();
+        let clock = std::time::Instant::now();
+        for _ in 0..TIMES {
+            to.copy_from_slice(std::hint::black_box(&from));
+            std::hint::black_box(&mut to);
+        }
+        // Every byte is read and written.
+        (2 * TIMES * PIECE) as f64 / clock.elapsed().as_secs_f64().max(1e-6)
+    };
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(copy)).collect();
+        threads.into_iter().filter_map(|t| t.join().ok()).sum()
+    })
 }
 
 /// True if one of `config`'s models is on this computer, with something to
@@ -250,7 +352,9 @@ pub fn has_model(config: &Config) -> bool {
 }
 
 impl Assessment {
-    pub fn scan(root: PathBuf, config: Option<&Config>) -> Result<Self> {
+    /// `online`: look for a newer model list. Nothing else goes out, and
+    /// nothing about this computer does.
+    pub fn scan(root: PathBuf, config: Option<&Config>, online: bool) -> Result<Self> {
         let mut system = System::new()?;
         system.refresh_memory();
         system.refresh_cpu_all();
@@ -260,7 +364,8 @@ impl Assessment {
             .map_or("CPU", |c| c.brand())
             .to_owned();
         let gpu = graphics();
-        let catalog: Catalog = serde_json::from_str(include_str!("catalog.json"))?;
+        let ours: Runtimes = serde_json::from_str(include_str!("runtimes.json"))?;
+        let list = list::current(&root, online, &ours.architectures)?;
         let arch = match std::env::consts::ARCH {
             "x86_64" => "x64",
             "aarch64" => "arm64",
@@ -316,42 +421,75 @@ impl Assessment {
                 collect_ggufs(&root, 2, &mut local);
             }
         }
-        let mut seen = std::collections::BTreeSet::new();
-        local.retain(|m| seen.insert(m.path.clone()));
-        let (gpu, vram) = gpu.unwrap_or_else(|| ("No GPU identified".to_owned(), 0));
+        let mut seen = BTreeSet::new();
+        local.retain(|m| !m.about.searches && seen.insert(m.path.clone()));
+        for model in &mut local {
+            list.complete(model);
+        }
+        let gpu = gpu.unwrap_or_else(|| Graphics {
+            name: "No GPU identified".to_owned(),
+            free: 0,
+            total: 0,
+        });
+        let installed_runtime = find_runtime(config);
+        let ours_is = ours.release.trim_start_matches('b').parse().ok();
+        let available = system.available_memory();
         Ok(Self {
-            installed_runtime: find_runtime(config),
-            use_installed_runtime: true,
+            installed_is_current: installed_runtime
+                .as_deref()
+                .is_some_and(|server| install::build_of(server) >= ours_is),
+            installed_runtime,
+            use_installed_runtime: None,
             cpu,
-            gpu,
+            gpu: gpu.name,
             ram: system.total_memory(),
-            available: system.available_memory(),
-            vram,
+            available,
+            vram: gpu.free,
+            gpu_speed: gpu_speed(gpu.total),
+            // Measuring takes half a GiB for a moment.
+            ram_speed: if available > 3 * GIB {
+                ram_speed()
+            } else {
+                SLOW_RAM
+            },
             disk: free_disk(&root)?,
-            runtime: catalog
+            runtime: ours
                 .runtimes
                 .get(&platform)
                 .context("No runtime for this platform")?
                 .clone(),
             root,
             local,
-            models: catalog.models,
+            list,
         })
     }
+    /// A model file you chose, to be set up like any other.
+    pub fn model_at(&self, path: PathBuf) -> Result<Candidate> {
+        let mut model = Local::from_file(path)?;
+        self.list.complete(&mut model);
+        Ok(Candidate::Existing(model))
+    }
+
     /// The same computer, measured again: other programs come and go while
     /// you choose, and during a long download.
     fn measured_again(mut self) -> Result<Self> {
         let mut system = System::new()?;
         system.refresh_memory();
         self.available = system.available_memory();
-        self.vram = graphics().map_or(0, |(_, free)| free);
+        self.vram = graphics().map_or(0, |gpu| gpu.free);
         self.disk = free_disk(&self.root)?;
         Ok(self)
     }
 
-    /// RAM a model may use, with some left for the rest of the computer.
+    /// RAM to keep free, for other programs to grow. A little more than the test
+    /// after loading insists on (`probe::TIGHT`).
+    fn reserve(&self) -> u64 {
+        (self.ram / 10).max(3 * GIB / 2)
+    }
+
+    /// RAM a model may use.
     fn spare_ram(&self) -> u64 {
-        self.available.saturating_sub((self.ram / 5).max(2 * GIB))
+        self.available.saturating_sub(self.reserve())
     }
 
     /// Graphics memory a model may use, with some left for the screen and
@@ -364,54 +502,17 @@ impl Assessment {
         }
     }
 
-    /// RAM a model of this size needs: the weights that don't fit on the GPU,
-    /// and some to work with.
-    fn ram_for(&self, bytes: u64) -> u64 {
-        bytes.saturating_sub(self.spare_vram()) + GIB
-    }
-
-    pub fn choices(&self, purpose: Purpose) -> Vec<Candidate> {
-        let mut choices: Vec<_> = self
-            .local
-            .iter()
-            .cloned()
-            .map(Candidate::Existing)
-            .collect();
-        choices.extend(
-            self.models
-                .iter()
-                .filter(|m| m.purpose == purpose)
-                .cloned()
-                .map(Candidate::Catalog),
-        );
-        // Prefer a suitable installed model, then the largest that fits comfortably on the accelerator.
-        choices.sort_by_key(|c| {
-            let fast = if UNIFIED {
-                self.available / 2
-            } else {
-                self.spare_vram()
-            };
-            let name = c.name().to_ascii_lowercase();
-            let coding_model = name.contains("coder") || name.contains("coding");
-            let general_model = name.contains("instruct") || name.contains("chat");
-            let specialty = match purpose {
-                Purpose::Chat => coding_model,
-                Purpose::Coding => general_model && !coding_model,
-            };
-            (
-                self.problem(c).is_some(),
-                c.bytes() > fast.max(2 * GIB),
-                specialty,
-                !c.existing(),
-                std::cmp::Reverse(c.bytes()),
-            )
-        });
-        choices
-    }
-    pub fn selected_runtime(&self) -> Option<&Path> {
+    /// The installed llama.cpp, if this model should run with it. Yours for the
+    /// models you have; for a download only if it's as new as Anvil's.
+    pub fn selected_runtime(&self, candidate: &Candidate) -> Option<&Path> {
+        let usual = candidate.existing() || self.installed_is_current;
         self.installed_runtime
             .as_deref()
-            .filter(|_| self.use_installed_runtime)
+            .filter(|_| self.use_installed_runtime.unwrap_or(usual))
+    }
+    /// The day the list of models was made.
+    pub fn list_date(&self) -> &str {
+        &self.list.built
     }
     pub fn runtime_release(&self) -> String {
         self.runtime
@@ -422,7 +523,7 @@ impl Assessment {
             })
     }
     pub fn download_bytes(&self, c: &Candidate) -> u64 {
-        let runtime = if self.selected_runtime().is_some()
+        let runtime = if self.selected_runtime(c).is_some()
             || install::binary(&self.root, &self.runtime).is_some()
         {
             0
@@ -432,27 +533,24 @@ impl Assessment {
         runtime
             + match c {
                 Candidate::Existing(_) => 0,
-                Candidate::Catalog(m) => m
+                Candidate::Download(m) => m
                     .files
                     .iter()
                     .map(|a| a.remaining(&self.root.join("models")))
                     .sum(),
             }
     }
-    /// Where a model would run here, which decides how fast it is.
-    pub fn fit(&self, c: &Candidate) -> &'static str {
-        if UNIFIED {
-            "runs on the GPU"
-        } else if c.bytes() <= self.spare_vram() {
-            "fits on the GPU"
-        } else if self.vram > 2 * GIB {
-            "shared by GPU and CPU, so slower"
-        } else {
-            "runs on the CPU, so slower"
-        }
-    }
     pub fn problem(&self, c: &Candidate) -> Option<&'static str> {
-        if self.spare_ram() < self.ram_for(c.bytes()) {
+        if let Candidate::Existing(model) = c
+            && model.about.no_template
+            && !(model.settings.as_ref()).is_some_and(|s| s.chat_template_file.is_some())
+        {
+            return Some(
+                "This file has no chat template, so llama.cpp can't talk to it. Choose another \
+                 copy or model.",
+            );
+        }
+        if self.spare_ram() < self.least_ram(c) {
             Some("Too little free memory. Close other apps or choose a smaller model.")
         } else if self.disk < self.download_bytes(c) + GIB {
             Some("Too little free disk space for installation.")

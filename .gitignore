@@ -5,3 +5,4 @@
 # Desktop packages built locally.
 /Anvil.exe
 /dist/
+__pycache__/

@@ -1,0 +1,4537 @@
+{
+ "schema": 1,
+ "built": "2026-12-10",
+ "sources": [
+  {
+   "name": "Arena",
+   "url": "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset",
+   "license": "CC BY 4.0"
+  },
+  {
+   "name": "Hugging Face model pages",
+   "url": "https://huggingface.co"
+  }
+ ],
+ "models": [
+  {
+   "id": "zai-org/GLM-5.3-Flash",
+   "name": "GLM 5.3 Flash",
+   "repo": "unsloth/GLM-5.3-Flash-GGUF",
+   "revision": "a38483c8cd5df544f53d70fb281afe97369d5ab6",
+   "license": "mit",
+   "released": "2026-08-25",
+   "parameters": 320759404382,
+   "architecture": "glm5-next",
+   "context": 1048576,
+   "cache_per_token": 22528,
+   "cache_fixed": 0,
+   "expert_share": 0.949,
+   "experts_used": 0.0278,
+   "chat": {
+    "points": 1472,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1499,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00001-of-00005.gguf",
+       "bytes": 9429984,
+       "sha256": "c2f3b6ab98d3df844f322ea376059202d2eaeedcee1f0eff455345b86a137dbd"
+      },
+      {
+       "path": "UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00002-of-00005.gguf",
+       "bytes": 49989334176,
+       "sha256": "7d64cf0395672c4322012841abec502ea7e20518299bb5e3069003f06f9e6de9"
+      },
+      {
+       "path": "UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00003-of-00005.gguf",
+       "bytes": 49607025280,
+       "sha256": "7c2c63c9c30f8060428fdf2ac935dbf2ee9ad8f771d62b6ae47a7f7f2c1520e7"
+      },
+      {
+       "path": "UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00004-of-00005.gguf",
+       "bytes": 49486530144,
+       "sha256": "06c90f191871317c92dd9d25a353b687aed44c50f3ac6c713e9fe410bc2d26dd"
+      },
+      {
+       "path": "UD-IQ4_XS/GLM-5.3-Flash-UD-IQ4_XS-00005-of-00005.gguf",
+       "bytes": 7729791616,
+       "sha256": "66ebf9ec85e04d3f44af674ae4f694acbc89cc53db75e42f2f4d3646bf321c0d"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "UD-Q3_K_XL/GLM-5.3-Flash-UD-Q3_K_XL-00001-of-00004.gguf",
+       "bytes": 9429984,
+       "sha256": "be89305a221c1449cf9a5a84b5c492520a7fb23a3af1b2178a20ecf0b6ecae76"
+      },
+      {
+       "path": "UD-Q3_K_XL/GLM-5.3-Flash-UD-Q3_K_XL-00002-of-00004.gguf",
+       "bytes": 49609243584,
+       "sha256": "310b5bef056c5cc61d98e1845feac97e35d0a5aa412fca354b6cd597d66b486e"
+      },
+      {
+       "path": "UD-Q3_K_XL/GLM-5.3-Flash-UD-Q3_K_XL-00003-of-00004.gguf",
+       "bytes": 49623486016,
+       "sha256": "eacaab11505a25f00e78b4dce64795cc38bc25839372ec586745af0261673a0c"
+      },
+      {
+       "path": "UD-Q3_K_XL/GLM-5.3-Flash-UD-Q3_K_XL-00004-of-00004.gguf",
+       "bytes": 48293762496,
+       "sha256": "c650640c9f94f5f1662ac84b803405db3265ee9fc24ffe56670bb0eafd632d00"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/GLM-5.3-Flash-UD-IQ3_XXS-00001-of-00004.gguf",
+       "bytes": 9429984,
+       "sha256": "632f4fabe03ea73d20c299c8ef00c4a16e47dd9ab3f1750a8585b92eb70dfa74"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-5.3-Flash-UD-IQ3_XXS-00002-of-00004.gguf",
+       "bytes": 49261511584,
+       "sha256": "a4dba331fe92ffbd71317839cc1452c57f0b5b3f971a9e96ee5107f9a615cdac"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-5.3-Flash-UD-IQ3_XXS-00003-of-00004.gguf",
+       "bytes": 49075832480,
+       "sha256": "5b728b5b263c662201ef4a4a2b12fb509fe230d012418d0ed37c220a8a5aa230"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-5.3-Flash-UD-IQ3_XXS-00004-of-00004.gguf",
+       "bytes": 22020797792,
+       "sha256": "4b6d16e0d1381e1b4b7eeb6c9799671bf98153a995be12e75e3da93cd97981d2"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/GLM-5.3-Flash-UD-Q2_K_XL-00001-of-00004.gguf",
+       "bytes": 9429984,
+       "sha256": "2f32eba33ebc75a715e9c85a010faac4c67542e38e8970bd961d544bfe815f9e"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-5.3-Flash-UD-Q2_K_XL-00002-of-00004.gguf",
+       "bytes": 49294975936,
+       "sha256": "f4a9e1ab13d5d9620f5590c9a4aba4c169e6707a1554f3be3fe3112f80a66825"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-5.3-Flash-UD-Q2_K_XL-00003-of-00004.gguf",
+       "bytes": 49949266048,
+       "sha256": "330a8ad76c787b3ab6df062dd30abea7aafe6a0e3d5860e8720dfa4abb2434a5"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-5.3-Flash-UD-Q2_K_XL-00004-of-00004.gguf",
+       "bytes": 9466399584,
+       "sha256": "5c294f42edc5d69cf00a79ab444e61f0742e9933105fc5c85f97da54dab8946f"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-4-31B-it",
+   "name": "gemma 4 31B",
+   "repo": "unsloth/gemma-4-31B-it-GGUF",
+   "revision": "c1ac76e99d5513b141e8adde7288b85c3f9c32ec",
+   "license": "apache-2.0",
+   "released": "2026-03-11",
+   "parameters": 30697345596,
+   "architecture": "gemma4",
+   "context": 262144,
+   "cache_per_token": 81920,
+   "cache_fixed": 1258291200,
+   "chat": {
+    "points": 1443,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1455,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-Q8_0.gguf",
+       "bytes": 32635677632,
+       "sha256": "d5808e5874e660a85ab45b2da00c9e3b4a003621249a333772232d1a703e4d67"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-Q6_K.gguf",
+       "bytes": 25201486784,
+       "sha256": "4660692bca96f1d9d19c550641088789c8c0c25bb07965a1e2798e3cb16885fb"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-UD-Q5_K_XL.gguf",
+       "bytes": 21890429888,
+       "sha256": "abd37a1692ed4a6e7387a886cce871a8d4205359ce098de43f144146cf6455a3"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-UD-Q4_K_XL.gguf",
+       "bytes": 18822970304,
+       "sha256": "9e92cb6236044c6a9870af406029c74a76e0571c157a6f95df724dcc8c7a1575"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-IQ4_XS.gguf",
+       "bytes": 16372460480,
+       "sha256": "e3d40b6e363954c993a6e28b160d881dfe5a243b62746bd4092b393d4f1d54e5"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-UD-Q3_K_XL.gguf",
+       "bytes": 15380222912,
+       "sha256": "73f1de2bde15da19362e5760febc01cd31e4e72f5c29561b7ead63ee2a28c716"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-4-31B-it-UD-IQ3_XXS.gguf",
+       "bytes": 11837782976,
+       "sha256": "beb8b6e69da5d3778d781664d376f94962528c84982e1bf5aa7453d9b2d739b8"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "zai-org/GLM-4.6",
+   "name": "GLM 4.6",
+   "repo": "unsloth/GLM-4.6-GGUF",
+   "revision": "c4c3a96aa300f9c363994c1613aa590912fa0f77",
+   "license": "mit",
+   "released": "2025-09-29",
+   "parameters": 356785898816,
+   "architecture": "glm4moe",
+   "context": 202752,
+   "cache_per_token": 376832,
+   "cache_fixed": 0,
+   "expert_share": 0.942,
+   "experts_used": 0.05,
+   "chat": {
+    "points": 1440,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1446,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/GLM-4.6-UD-IQ3_XXS-00001-of-00003.gguf",
+       "bytes": 50009071936,
+       "sha256": "d58784f4c9dbfae4068b3356c2f59cbb3d1ab912634adbd33daaf5f30332e874"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-4.6-UD-IQ3_XXS-00002-of-00003.gguf",
+       "bytes": 49815944128,
+       "sha256": "6ffb64b2fce567ffb6b922338904f77702a0a91e48a5afcc7c2f3a2126562791"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-4.6-UD-IQ3_XXS-00003-of-00003.gguf",
+       "bytes": 44877381248,
+       "sha256": "381c7879f4d460f4b02e7550af0baa73fbd160f7862153b82c79dba86d20926c"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/GLM-4.6-UD-Q2_K_XL-00001-of-00003.gguf",
+       "bytes": 49808879776,
+       "sha256": "7c264fd5b5481cee33ccad74bedf810744a5d93d8c7a985cbf2cf8c0f20a9a44"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-4.6-UD-Q2_K_XL-00002-of-00003.gguf",
+       "bytes": 49693223104,
+       "sha256": "d80e2b0872324402f97b9c816826232bc0355ae2a7d21546d67d146cdcf24678"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-4.6-UD-Q2_K_XL-00003-of-00003.gguf",
+       "bytes": 35188093472,
+       "sha256": "ee615b6bf08d38d04726ee703a06f49552e12d0f63cbd82b585631d7154fb57f"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-397B-A17B",
+   "name": "Qwen3.5 397B A17B",
+   "repo": "unsloth/Qwen3.5-397B-A17B-GGUF",
+   "revision": "da33c16fa4440f831149fcf53b98a22bc07785e5",
+   "license": "apache-2.0",
+   "released": "2026-02-16",
+   "parameters": 396346350336,
+   "architecture": "qwen35moe",
+   "context": 262144,
+   "cache_per_token": 30720,
+   "cache_fixed": 0,
+   "expert_share": 0.97,
+   "experts_used": 0.0195,
+   "chat": {
+    "points": 1438,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1460,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/Qwen3.5-397B-A17B-UD-IQ3_XXS-00001-of-00004.gguf",
+       "bytes": 10943552,
+       "sha256": "71a51f7c1ee40c823cae32009f9d9d562e85355e2892d8de03c0fd024e1e0a76"
+      },
+      {
+       "path": "UD-IQ3_XXS/Qwen3.5-397B-A17B-UD-IQ3_XXS-00002-of-00004.gguf",
+       "bytes": 49480794400,
+       "sha256": "a66adebd6aa341d0be5d26b7ff23090de1ad2d6ce1a83b6d2438bfe9f5992065"
+      },
+      {
+       "path": "UD-IQ3_XXS/Qwen3.5-397B-A17B-UD-IQ3_XXS-00003-of-00004.gguf",
+       "bytes": 49320103584,
+       "sha256": "1fbb7229a7680ff4230d5180dae404457f015832d825b2f4ef64cf5309e3c999"
+      },
+      {
+       "path": "UD-IQ3_XXS/Qwen3.5-397B-A17B-UD-IQ3_XXS-00004-of-00004.gguf",
+       "bytes": 41521835200,
+       "sha256": "5ae2a4a994810f90fce832a9b8f147f936b2012984027cd0a0145eae83a82b18"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.8-27B",
+   "name": "Qwen3.8 27B",
+   "repo": "unsloth/Qwen3.8-27B-GGUF",
+   "revision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+   "license": "apache-2.0",
+   "released": "2026-08-05",
+   "parameters": 27320697856,
+   "architecture": "qwen35",
+   "context": 262144,
+   "cache_per_token": 65536,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1438,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1482,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-Q8_0.gguf",
+       "bytes": 29047086048,
+       "sha256": "a680f44a06920e5d689774823782006aa3acc8db95750323373b24139b67e348"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-UD-Q6_K.gguf",
+       "bytes": 21980441504,
+       "sha256": "6cac55f876015d6d4b94b1656d23f79f424ac9b583652aedf0633dba116576a8"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-UD-Q4_K_XL.gguf",
+       "bytes": 17659407264,
+       "sha256": "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-UD-IQ4_XS.gguf",
+       "bytes": 14352911264,
+       "sha256": "4b194b34ecec99fdfb74caef84445ccd01c987de87d96ae8ca50dc434b4b0a38"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-UD-Q3_K_XL.gguf",
+       "bytes": 13146393504,
+       "sha256": "7b20f0679da6f5c6ec7971e241630f44fe1e123e5c99bfea90c433268b355723"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-UD-IQ3_XXS.gguf",
+       "bytes": 10934860704,
+       "sha256": "c0b7c3038681ed2e3040456c1dd45f9858b6c2290bed172c70388a94874f3eee"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.8-27B-UD-Q2_K_XL.gguf",
+       "bytes": 9948666784,
+       "sha256": "18f1187f38e7994b05c08cb45c674b90b7f17523687c83a4614fe493f7ea739d"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "zai-org/GLM-4.7",
+   "name": "GLM 4.7",
+   "repo": "unsloth/GLM-4.7-GGUF",
+   "revision": "70deda3fcbe622671ff2111d7c0c7392f618e3b0",
+   "license": "mit",
+   "released": "2025-12-22",
+   "parameters": 358337791296,
+   "architecture": "glm4moe",
+   "context": 202752,
+   "cache_per_token": 376832,
+   "cache_fixed": 0,
+   "expert_share": 0.938,
+   "experts_used": 0.05,
+   "chat": {
+    "points": 1435,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1455,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/GLM-4.7-UD-IQ3_XXS-00001-of-00003.gguf",
+       "bytes": 49618438656,
+       "sha256": "4223b0f46e6e21e6b6f63ca289baa2142331f02061c7c1fd72f1091a4ef7f3f1"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-4.7-UD-IQ3_XXS-00002-of-00003.gguf",
+       "bytes": 49608726592,
+       "sha256": "53bfc53bd10c03f691bf601661940727b3d80644f3c46d46c5f851acf9eac870"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-4.7-UD-IQ3_XXS-00003-of-00003.gguf",
+       "bytes": 45893351776,
+       "sha256": "b5db07d76a609c2d84057d80fb5151f4a25a905e5247439ef8f0a462e70ae047"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/GLM-4.7-UD-Q2_K_XL-00001-of-00003.gguf",
+       "bytes": 49808879680,
+       "sha256": "b38b8339e673a26e8c232de406ce4f63ef543112691e26f0006ac2cdcf1bc86c"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-4.7-UD-Q2_K_XL-00002-of-00003.gguf",
+       "bytes": 49860339904,
+       "sha256": "3afd00719d6e8de92140e645297c7276282b885cf987142946c64ff517c2eeb5"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-4.7-UD-Q2_K_XL-00003-of-00003.gguf",
+       "bytes": 35530191552,
+       "sha256": "ff69f2aa7b502618ceffc5d0004439f2d2d3d2e734d3036828337b22793fb908"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-4-26B-A4B-it",
+   "name": "gemma 4 26B A4B",
+   "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+   "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+   "license": "apache-2.0",
+   "released": "2026-03-11",
+   "parameters": 25233142046,
+   "architecture": "gemma4",
+   "context": 262144,
+   "cache_per_token": 20480,
+   "cache_fixed": 314572800,
+   "expert_share": 0.905,
+   "experts_used": 0.0625,
+   "chat": {
+    "points": 1434,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1446,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-Q8_0.gguf",
+       "bytes": 26859861728,
+       "sha256": "5f7cbd0f4564e84342fc34321a09acb54b1a3da9215124e5bf444baa6dda152c"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-Q6_K.gguf",
+       "bytes": 23172478688,
+       "sha256": "76bf3eee49cca5b076b34a4b575ecd505dabc470512b46f1207b4f9da08385f0"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-Q5_K_XL.gguf",
+       "bytes": 21217769184,
+       "sha256": "d7553b64566bcb0b8b7d712e12e80213f3f02e756ab17099628925ce2e39e597"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+       "bytes": 17010980576,
+       "sha256": "ef728c8e0c337fd1067b947af006e38a9ef2419e56feced4fd29b4bf0636e30c"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
+       "bytes": 13597177568,
+       "sha256": "babd1e389d386352f71600765d37390f7dc993fbfad6725caccf996ffe34aecf"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf",
+       "bytes": 12907280096,
+       "sha256": "90a918830420e6a36e01c0d219e563f1d0ca7f223dffd90ad4e02ef4f3253fde"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf",
+       "bytes": 11416548832,
+       "sha256": "3b7aec683e176e1d957d007e0fb590611d82aec4db358d99b7f9714b6bc7bfc2"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-Q2_K_XL.gguf",
+       "bytes": 10546934240,
+       "sha256": "2a1d26dfe6ea00a467940a5728316af6edb366bbdba950d65b85d232392fb658"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "deepseek-ai/DeepSeek-V4-Flash",
+   "name": "DeepSeek V4 Flash",
+   "repo": "unsloth/DeepSeek-V4-Flash-GGUF",
+   "revision": "e3aa0d6a5fa4f820d9e132ac1fd1d01e1b2b49e0",
+   "license": "mit",
+   "released": "2026-04-22",
+   "parameters": 284334567511,
+   "architecture": "deepseek4",
+   "context": 1048576,
+   "cache_per_token": 88064,
+   "cache_fixed": 0,
+   "expert_share": 0.97,
+   "experts_used": 0.0234,
+   "chat": {
+    "points": 1432,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1465,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "UD-Q4_K_XL/DeepSeek-V4-Flash-UD-Q4_K_XL-00001-of-00005.gguf",
+       "bytes": 5256608,
+       "sha256": "0cecd47692e23e39de16598a4b40c4e1e53a3f2f56a965cc419fc136e9801494"
+      },
+      {
+       "path": "UD-Q4_K_XL/DeepSeek-V4-Flash-UD-Q4_K_XL-00002-of-00005.gguf",
+       "bytes": 48935523072,
+       "sha256": "1f7a6e3b8f2f4eb37ffb261c1e0d1e9784a9bb53f34a576cc475d55b67c275b8"
+      },
+      {
+       "path": "UD-Q4_K_XL/DeepSeek-V4-Flash-UD-Q4_K_XL-00003-of-00005.gguf",
+       "bytes": 48980787136,
+       "sha256": "bb8080adaaa52b4bc8b51e9316c85e9e28933f0e70ae817473711fa8dbe9690d"
+      },
+      {
+       "path": "UD-Q4_K_XL/DeepSeek-V4-Flash-UD-Q4_K_XL-00004-of-00005.gguf",
+       "bytes": 49999168416,
+       "sha256": "4b7be9d4d07c573525a15f2899a1193e3b2699dc59345d6d73ef2118c546c8f3"
+      },
+      {
+       "path": "UD-Q4_K_XL/DeepSeek-V4-Flash-UD-Q4_K_XL-00005-of-00005.gguf",
+       "bytes": 7174505088,
+       "sha256": "60fb82d6e1651544f8b1d44eb7eaf8bd20b5e70a855f5c04044f82750a5bfb20"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "UD-IQ4_XS/DeepSeek-V4-Flash-UD-IQ4_XS-00001-of-00004.gguf",
+       "bytes": 5256864,
+       "sha256": "9a1a0122a788a9c7cd4d7f866341a101a959df759e1e3cc22d11b7c0f6db735f"
+      },
+      {
+       "path": "UD-IQ4_XS/DeepSeek-V4-Flash-UD-IQ4_XS-00002-of-00004.gguf",
+       "bytes": 49431060672,
+       "sha256": "56d47c47e5fe8146fcda887d8d22429d0550d5c98f5714953079103831026a70"
+      },
+      {
+       "path": "UD-IQ4_XS/DeepSeek-V4-Flash-UD-IQ4_XS-00003-of-00004.gguf",
+       "bytes": 49160711776,
+       "sha256": "2399d4c493508822c9dfa681dd01f500ed32f05e24275166c6fc801b81263303"
+      },
+      {
+       "path": "UD-IQ4_XS/DeepSeek-V4-Flash-UD-IQ4_XS-00004-of-00004.gguf",
+       "bytes": 39306930496,
+       "sha256": "3051c7dd3b5614fb8f8bf86f16eac88b31cff15339a9a98ab558b23cc092766b"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "UD-Q3_K_XL/DeepSeek-V4-Flash-UD-Q3_K_XL-00001-of-00004.gguf",
+       "bytes": 5256864,
+       "sha256": "951458825be77e285141adb8a71bcb72abf26ab33a39bbdead9eb7d73ef7b396"
+      },
+      {
+       "path": "UD-Q3_K_XL/DeepSeek-V4-Flash-UD-Q3_K_XL-00002-of-00004.gguf",
+       "bytes": 49350774208,
+       "sha256": "63c873e288a2ab222bf902cfda53105cdf37fd714f0aa939070f8106fdda3242"
+      },
+      {
+       "path": "UD-Q3_K_XL/DeepSeek-V4-Flash-UD-Q3_K_XL-00003-of-00004.gguf",
+       "bytes": 49189072672,
+       "sha256": "9c2c9878beb485d3553fe272edcc13f5959c31ec371f5df947fa0514b83cd4dc"
+      },
+      {
+       "path": "UD-Q3_K_XL/DeepSeek-V4-Flash-UD-Q3_K_XL-00004-of-00004.gguf",
+       "bytes": 30903139232,
+       "sha256": "2deb9faaa22707d4af983955f517f961d7e939e169a11ec129066186918a13ea"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/DeepSeek-V4-Flash-UD-IQ3_XXS-00001-of-00004.gguf",
+       "bytes": 5256864,
+       "sha256": "efd54820d4124b88383e081504e480e8057ed1c20009f2002cd28884af658cd0"
+      },
+      {
+       "path": "UD-IQ3_XXS/DeepSeek-V4-Flash-UD-IQ3_XXS-00002-of-00004.gguf",
+       "bytes": 49485728288,
+       "sha256": "76c77826a6efe13a2cbe79e95973a3c7fc55f1de8b2fd235d7fa2d935b76f8fa"
+      },
+      {
+       "path": "UD-IQ3_XXS/DeepSeek-V4-Flash-UD-IQ3_XXS-00003-of-00004.gguf",
+       "bytes": 49437886752,
+       "sha256": "bf5d5bfa9cf38334b98085249cfa11d29d3875607d34a6e82dadfa739f3f0e62"
+      },
+      {
+       "path": "UD-IQ3_XXS/DeepSeek-V4-Flash-UD-IQ3_XXS-00004-of-00004.gguf",
+       "bytes": 4071015712,
+       "sha256": "9eea1aa152d81a689e01a0d3cd25d33b43fa92fe4dc473aa65ba8eaa88234e55"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/DeepSeek-V4-Flash-UD-Q2_K_XL-00001-of-00003.gguf",
+       "bytes": 5256864,
+       "sha256": "5475dce5d7189b4304d490bf559d438c967bbc924ce5384ba8e9ecc0385cb003"
+      },
+      {
+       "path": "UD-Q2_K_XL/DeepSeek-V4-Flash-UD-Q2_K_XL-00002-of-00003.gguf",
+       "bytes": 49437013568,
+       "sha256": "3faf8797868960141239b69bdd8105b0459fbc0f1927652889ae936a967fc4ca"
+      },
+      {
+       "path": "UD-Q2_K_XL/DeepSeek-V4-Flash-UD-Q2_K_XL-00003-of-00003.gguf",
+       "bytes": 47390237120,
+       "sha256": "4083f1f78e2730006acf78a458ac6b190faf1f515c30cce479a6f8d5066dda80"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "zai-org/GLM-4.5",
+   "name": "GLM 4.5",
+   "repo": "unsloth/GLM-4.5-GGUF",
+   "revision": "d4573659be99a9eb1ada9abd5d0df6d8afc5a3a4",
+   "license": "mit",
+   "released": "2025-07-20",
+   "parameters": 358337791296,
+   "architecture": "glm4moe",
+   "context": 131072,
+   "cache_per_token": 376832,
+   "cache_fixed": 0,
+   "expert_share": 0.938,
+   "experts_used": 0.05,
+   "chat": {
+    "points": 1430,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1434,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/GLM-4.5-UD-IQ3_XXS-00001-of-00003.gguf",
+       "bytes": 49690200672,
+       "sha256": "c9c97383c564a1f9cac8b74b3a3de70b02f3efb897214cca59ed2fee03f698ec"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-4.5-UD-IQ3_XXS-00002-of-00003.gguf",
+       "bytes": 49987789440,
+       "sha256": "f843fe7a0ba0b0feca471c5cc1d997311d3c5e8b75e6d513ae2bef37df442619"
+      },
+      {
+       "path": "UD-IQ3_XXS/GLM-4.5-UD-IQ3_XXS-00003-of-00003.gguf",
+       "bytes": 45503414048,
+       "sha256": "cbfefba804b8e378156ca5724e96e7f64482e54e25174e1c14c447134dc7bfcb"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/GLM-4.5-UD-Q2_K_XL-00001-of-00003.gguf",
+       "bytes": 49808879744,
+       "sha256": "6491d6bf5644d8dde33331ec39e8037009ba5a991d409fd47c43e2470a658720"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-4.5-UD-Q2_K_XL-00002-of-00003.gguf",
+       "bytes": 49779566976,
+       "sha256": "9053ec1c8404162565eef4ce79526e845481bdfd3df62b9847559a38f98fdd7e"
+      },
+      {
+       "path": "UD-Q2_K_XL/GLM-4.5-UD-Q2_K_XL-00003-of-00003.gguf",
+       "bytes": 35610964448,
+       "sha256": "38422806da75f2b874d680e4ef6d6f7c4dfc51aa7cf8d1e2892acbe2dede33a1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "XiaomiMiMo/MiMo-V2.5",
+   "name": "MiMo V2.5",
+   "repo": "unsloth/MiMo-V2.5-GGUF",
+   "revision": "f7aff7868d5f79da58b505f84626d7a807393c37",
+   "license": "mit",
+   "released": "2026-04-27",
+   "parameters": 309766601088,
+   "architecture": "mimo2",
+   "context": 1048576,
+   "cache_per_token": 23040,
+   "cache_fixed": 127795200,
+   "expert_share": 0.97,
+   "experts_used": 0.0312,
+   "chat": {
+    "points": 1428,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1466,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "UD-IQ4_XS/MiMo-V2.5-UD-IQ4_XS-00001-of-00004.gguf",
+       "bytes": 5953760,
+       "sha256": "b1894b0d8c11607396bee76eb75f8706656187c3918d22d1a49bc2eb300877b3"
+      },
+      {
+       "path": "UD-IQ4_XS/MiMo-V2.5-UD-IQ4_XS-00002-of-00004.gguf",
+       "bytes": 49698731680,
+       "sha256": "506cf1857f32262214ce45095e479ea71fb9b80b1679f3fc352d2e14e3d3c52d"
+      },
+      {
+       "path": "UD-IQ4_XS/MiMo-V2.5-UD-IQ4_XS-00003-of-00004.gguf",
+       "bytes": 49872991392,
+       "sha256": "b12e06a162558926ae86813830f72b8620d31b0078b9ff982c9b5441f78e5bea"
+      },
+      {
+       "path": "UD-IQ4_XS/MiMo-V2.5-UD-IQ4_XS-00004-of-00004.gguf",
+       "bytes": 49866144160,
+       "sha256": "3a9646928bd7c4a84fa0f4e33a6db22b06366ebe86f17cd4cb51c990cccee97f"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "UD-Q3_K_XL/MiMo-V2.5-UD-Q3_K_XL-00001-of-00004.gguf",
+       "bytes": 5953760,
+       "sha256": "d109d6fbd8a63adc586769aa00917f882ef8a3ac49a38afc1c81cdd8f9163b8d"
+      },
+      {
+       "path": "UD-Q3_K_XL/MiMo-V2.5-UD-Q3_K_XL-00002-of-00004.gguf",
+       "bytes": 49059462304,
+       "sha256": "a39281f98ecd6e79a7f1853754b53d6f6f7beef32fce07fcfab5efca7d30b83a"
+      },
+      {
+       "path": "UD-Q3_K_XL/MiMo-V2.5-UD-Q3_K_XL-00003-of-00004.gguf",
+       "bytes": 49110646080,
+       "sha256": "bc725413e9ce3f734596f53eaee8350fbae688b8d538a412a09890c66799e0d6"
+      },
+      {
+       "path": "UD-Q3_K_XL/MiMo-V2.5-UD-Q3_K_XL-00004-of-00004.gguf",
+       "bytes": 42006735584,
+       "sha256": "38379bf2565b4d4f49f809d9b0e5d719db74e2e8d4647ff3c2c0ed9c2999e54f"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2.5-UD-IQ3_XXS-00001-of-00004.gguf",
+       "bytes": 5953760,
+       "sha256": "1e090aa3bfaa60e3ebe70b6466af69c2f1691b579e326dec1a933b913d346ff7"
+      },
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2.5-UD-IQ3_XXS-00002-of-00004.gguf",
+       "bytes": 49209592736,
+       "sha256": "66fad05b5f315d3a889efbf904eff90f533121e989a011d0909e5aa70d7d9263"
+      },
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2.5-UD-IQ3_XXS-00003-of-00004.gguf",
+       "bytes": 49353386752,
+       "sha256": "e65804efe3556f6f3a5ffc9db564ae90f95b0b55dac99c67496aad12995c6bd8"
+      },
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2.5-UD-IQ3_XXS-00004-of-00004.gguf",
+       "bytes": 27351879200,
+       "sha256": "5cb4121f27534489755cfcbc9280e0909ab6af12f7749cc69a59799074c2d0d0"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2.5-UD-Q2_K_XL-00001-of-00004.gguf",
+       "bytes": 5953760,
+       "sha256": "792db558047da7f44707098d8b5c3810ea1569c372acbda534d2c128452337ab"
+      },
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2.5-UD-Q2_K_XL-00002-of-00004.gguf",
+       "bytes": 49515915424,
+       "sha256": "0ae53e27cea86e371d6fccd3a23c732917bced8eb2c48183869b9a9e5d7b84b2"
+      },
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2.5-UD-Q2_K_XL-00003-of-00004.gguf",
+       "bytes": 49666419136,
+       "sha256": "0c0bc7a537808de05ae61a5d8e3a95a02876a282902e35452b713ad31c8cc69e"
+      },
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2.5-UD-Q2_K_XL-00004-of-00004.gguf",
+       "bytes": 3812446848,
+       "sha256": "3659b8ac14a3d3662d2f66a2a007137bde22e8f403ba944be711f2c19bfd22bc"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-122B-A10B",
+   "name": "Qwen3.5 122B A10B",
+   "repo": "unsloth/Qwen3.5-122B-A10B-GGUF",
+   "revision": "51eab4d59d53f573fb9206cb3ce613f1d0aa392b",
+   "license": "apache-2.0",
+   "released": "2026-02-24",
+   "parameters": 122111526912,
+   "architecture": "qwen35moe",
+   "context": 262144,
+   "cache_per_token": 24576,
+   "cache_fixed": 0,
+   "expert_share": 0.95,
+   "experts_used": 0.0312,
+   "chat": {
+    "points": 1418,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1438,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Q8_0/Qwen3.5-122B-A10B-Q8_0-00001-of-00004.gguf",
+       "bytes": 10943552,
+       "sha256": "a6cc4bf06d44a96739a200841d2335fc437fa2d790d0975baba9da8af9e228e1"
+      },
+      {
+       "path": "Q8_0/Qwen3.5-122B-A10B-Q8_0-00002-of-00004.gguf",
+       "bytes": 49783204544,
+       "sha256": "81d470090559e5d87459fce8943ccdc9723b7f1b0c643f8289b7d0541ac62a1c"
+      },
+      {
+       "path": "Q8_0/Qwen3.5-122B-A10B-Q8_0-00003-of-00004.gguf",
+       "bytes": 49805778720,
+       "sha256": "824422fa8fe3208b6de2c04d96e1240661b07b74f71ee69f0df1dd48360f66b9"
+      },
+      {
+       "path": "Q8_0/Qwen3.5-122B-A10B-Q8_0-00004-of-00004.gguf",
+       "bytes": 30272008288,
+       "sha256": "be1ed51c1248c7accc053dca8e7f24d1b831fe1e87747c0104da4006123d68ae"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Q6_K/Qwen3.5-122B-A10B-Q6_K-00001-of-00004.gguf",
+       "bytes": 10943552,
+       "sha256": "72b6bd33099fc33de1bc0e1ca512ac438e76718ad454ff7162e522720d8001c8"
+      },
+      {
+       "path": "Q6_K/Qwen3.5-122B-A10B-Q6_K-00002-of-00004.gguf",
+       "bytes": 49978880768,
+       "sha256": "5e71fbfa73f7c9ffc4d4346581e355c1c3d86674c3d19647d075b6749348be04"
+      },
+      {
+       "path": "Q6_K/Qwen3.5-122B-A10B-Q6_K-00003-of-00004.gguf",
+       "bytes": 49688896768,
+       "sha256": "c8b2bb81a19e4642f194abc8c00b23491ae01e29bba879008f15380122c119fb"
+      },
+      {
+       "path": "Q6_K/Qwen3.5-122B-A10B-Q6_K-00004-of-00004.gguf",
+       "bytes": 1331061344,
+       "sha256": "a8902ddcfee5a906ae0be7d55b2f58a2b306b2c6b62197f3edde8e3852f9b8ab"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "UD-Q5_K_XL/Qwen3.5-122B-A10B-UD-Q5_K_XL-00001-of-00003.gguf",
+       "bytes": 10943552,
+       "sha256": "aaddf5fad610b8d681b41547f3e9a30988ce4419438e44e089cafb83843dc6e8"
+      },
+      {
+       "path": "UD-Q5_K_XL/Qwen3.5-122B-A10B-UD-Q5_K_XL-00002-of-00003.gguf",
+       "bytes": 49730924512,
+       "sha256": "fc8f3008ec634667f1f931b8537154e7b25b683e5e1a99987e5388612dc5117c"
+      },
+      {
+       "path": "UD-Q5_K_XL/Qwen3.5-122B-A10B-UD-Q5_K_XL-00003-of-00003.gguf",
+       "bytes": 42186295776,
+       "sha256": "d2d333a474b940936d58f81aafa64c48ae19b07abdf7294f5c98f51d6fa3d13d"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "UD-Q4_K_XL/Qwen3.5-122B-A10B-UD-Q4_K_XL-00001-of-00003.gguf",
+       "bytes": 10943552,
+       "sha256": "467c9bd92ea518539cf75bf5a5fbfbd35e9a0b40d766ccaa67bf120e12041df3"
+      },
+      {
+       "path": "UD-Q4_K_XL/Qwen3.5-122B-A10B-UD-Q4_K_XL-00002-of-00003.gguf",
+       "bytes": 49640779424,
+       "sha256": "ecdbd42d43b0df9fa0ef9a584e09e95a43966ef03a122aba0b87a99d44d9ad98"
+      },
+      {
+       "path": "UD-Q4_K_XL/Qwen3.5-122B-A10B-UD-Q4_K_XL-00003-of-00003.gguf",
+       "bytes": 27378273056,
+       "sha256": "13300e0f059e6fa21aa0fabde2a554f9deea366c0e54f268045769b214b28c97"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "UD-IQ4_XS/Qwen3.5-122B-A10B-UD-IQ4_XS-00001-of-00003.gguf",
+       "bytes": 10943552,
+       "sha256": "1bd4c860d2300566087683d8b971830eaea466eec8f8c5ee69f9ddc2bcea3613"
+      },
+      {
+       "path": "UD-IQ4_XS/Qwen3.5-122B-A10B-UD-IQ4_XS-00002-of-00003.gguf",
+       "bytes": 49719606080,
+       "sha256": "1f77e62d600cb255e327e76ffa058755d1de2b8a1872dd58c89eeb5f8c90e7e8"
+      },
+      {
+       "path": "UD-IQ4_XS/Qwen3.5-122B-A10B-UD-IQ4_XS-00003-of-00003.gguf",
+       "bytes": 10498961024,
+       "sha256": "c644a84cedb93cb85aaedc9bf711d6a388d8205a59566638a9eb1f5c8afd04f2"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "UD-Q3_K_XL/Qwen3.5-122B-A10B-UD-Q3_K_XL-00001-of-00003.gguf",
+       "bytes": 10943552,
+       "sha256": "e70ec702564603c9b24b03d7b456fb6ed7b9b18fc32867e350a29961c45fd3ed"
+      },
+      {
+       "path": "UD-Q3_K_XL/Qwen3.5-122B-A10B-UD-Q3_K_XL-00002-of-00003.gguf",
+       "bytes": 49772068672,
+       "sha256": "94e50d2d9e65e216dc3ced9cd8cae8a5036e9c27b651c8f63ad7eb785a421f01"
+      },
+      {
+       "path": "UD-Q3_K_XL/Qwen3.5-122B-A10B-UD-Q3_K_XL-00003-of-00003.gguf",
+       "bytes": 7187524256,
+       "sha256": "fd42cf1f8bae5ce0b4d4d3f39cc066745c41dfd7311785c72745887700377b06"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.5-122B-A10B-UD-IQ3_XXS.gguf",
+       "bytes": 44745020608,
+       "sha256": "a40f83c53128a739814132f30a442b029d02ff3224e32d0f52946427d48efe3c"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-122B-A10B-UD-Q2_K_XL.gguf",
+       "bytes": 41845347520,
+       "sha256": "be44a62acb10d79f501d75ef3faee0219b50b305352f3db4bad13f76591121bd"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3-Next-80B-A3B-Instruct",
+   "name": "Qwen3 Next 80B A3B",
+   "repo": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF",
+   "revision": "6688872b7a4e5eb8a121ceea08009530a024ba1d",
+   "license": "apache-2.0",
+   "released": "2025-09-09",
+   "parameters": 79674391296,
+   "architecture": "qwen3next",
+   "context": 262144,
+   "cache_per_token": 98304,
+   "cache_fixed": 0,
+   "expert_share": 0.97,
+   "experts_used": 0.0195,
+   "chat": {
+    "points": 1417,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1441,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Q8_0/Qwen3-Next-80B-A3B-Instruct-Q8_0-00001-of-00002.gguf",
+       "bytes": 49778432128,
+       "sha256": "431f9763857bf8052b03ab6ccaf8035d797174e8ba2d8dc042064a554b15a2bc"
+      },
+      {
+       "path": "Q8_0/Qwen3-Next-80B-A3B-Instruct-Q8_0-00002-of-00002.gguf",
+       "bytes": 35033623392,
+       "sha256": "1dc8aa48dbee993d90992a164e18389aed744de92bcadd22387f75364459edf4"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Q6_K/Qwen3-Next-80B-A3B-Instruct-Q6_K-00001-of-00002.gguf",
+       "bytes": 49746770368,
+       "sha256": "e2f25badaa209030bb8e02832e88b6136468c4f493dbd50a24fbb75f4e830e3b"
+      },
+      {
+       "path": "Q6_K/Qwen3-Next-80B-A3B-Instruct-Q6_K-00002-of-00002.gguf",
+       "bytes": 15793883680,
+       "sha256": "bbcd4ff645b67bb8297358e298da2153be90a972967db64dd922a40d1dcbb072"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Q5_K_M/Qwen3-Next-80B-A3B-Instruct-Q5_K_M-00001-of-00002.gguf",
+       "bytes": 49575036512,
+       "sha256": "50e962664e0a4696cdddc4fe5d7e89b1417f9b2937f73bc88409bf418d8b0eb5"
+      },
+      {
+       "path": "Q5_K_M/Qwen3-Next-80B-A3B-Instruct-Q5_K_M-00002-of-00002.gguf",
+       "bytes": 7232542080,
+       "sha256": "9ec34786463bf64d7beb918c91f9a9b90920e7db43543ecd7b3b378f786778ac"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf",
+       "bytes": 48506100512,
+       "sha256": "f73551b55e3796526c37772c96227151fa11af328802b8f9865d635104e280fd"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3-Next-80B-A3B-Instruct-IQ4_XS.gguf",
+       "bytes": 42644478752,
+       "sha256": "706c5575670d053829fda267691c667e9859e5f7668703afedb2dbe53d0a7374"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-Next-80B-A3B-Instruct-Q3_K_M.gguf",
+       "bytes": 38299874080,
+       "sha256": "7705e294047a8c285b5f86556bef81e12bc9309988a9ad7e806e81cb730a86ee"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3-Next-80B-A3B-Instruct-UD-IQ3_XXS.gguf",
+       "bytes": 33094593312,
+       "sha256": "112b5330af5d40b731cb92c4eb8d08fd3b315bcb6825969076c352fb0499d01d"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-Next-80B-A3B-Instruct-UD-Q2_K_XL.gguf",
+       "bytes": 30126545696,
+       "sha256": "c6f32e2d60f1362eaf551653f247f13e5977db6f2844d18a7e0ee9bd8b2858a9"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "XiaomiMiMo/MiMo-V2-Flash",
+   "name": "MiMo V2 Flash",
+   "repo": "unsloth/MiMo-V2-Flash-GGUF",
+   "revision": "04c761fbebcf4f3239b1cfdafec85533dcc0dea3",
+   "license": "mit",
+   "released": "2025-12-16",
+   "parameters": 308778780864,
+   "architecture": "mimo2",
+   "context": 262144,
+   "cache_per_token": 23040,
+   "cache_fixed": 127795200,
+   "expert_share": 0.97,
+   "experts_used": 0.0312,
+   "chat": {
+    "points": 1411,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1442,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Q3_K_M/MiMo-V2-Flash-Q3_K_M-00001-of-00003.gguf",
+       "bytes": 49268863296,
+       "sha256": "aadee8cc192178c17a4f3185375b78dde04267dd2279a6032137df1b1d40363c"
+      },
+      {
+       "path": "Q3_K_M/MiMo-V2-Flash-Q3_K_M-00002-of-00003.gguf",
+       "bytes": 49644346368,
+       "sha256": "fe64fb1c2cf78f8a9b519aeaf2940a3c9ec8a0aed0297db25d6dc03cf78d1247"
+      },
+      {
+       "path": "Q3_K_M/MiMo-V2-Flash-Q3_K_M-00003-of-00003.gguf",
+       "bytes": 48390804736,
+       "sha256": "4357744b075d1a58aa0015bbc964aa9ec6d53ecaf676acacbf6d8386348b3419"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2-Flash-UD-IQ3_XXS-00001-of-00003.gguf",
+       "bytes": 49250754560,
+       "sha256": "31e0ac93262c18658e62532ea317e46db914408551945e7f9b2948093439dc43"
+      },
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2-Flash-UD-IQ3_XXS-00002-of-00003.gguf",
+       "bytes": 49932344160,
+       "sha256": "e018a9b797b52d338452647f199fef2b82cc10cf075cb2e1d6bf68f4ec729df0"
+      },
+      {
+       "path": "UD-IQ3_XXS/MiMo-V2-Flash-UD-IQ3_XXS-00003-of-00003.gguf",
+       "bytes": 28272363232,
+       "sha256": "b0f1083a5b771f2dee9fa998b287c2ff83174abb9439b6a94a7eaa4859afe3df"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2-Flash-UD-Q2_K_XL-00001-of-00003.gguf",
+       "bytes": 49452183520,
+       "sha256": "f7bab3e3679429134a371025d211598a384e38707082a4fb9fd6f8c63cee5331"
+      },
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2-Flash-UD-Q2_K_XL-00002-of-00003.gguf",
+       "bytes": 49283277344,
+       "sha256": "bf10b5af5128981a22ca2b97ffb2b592cab74b4d40ae25c28ea292c7ccd0b106"
+      },
+      {
+       "path": "UD-Q2_K_XL/MiMo-V2-Flash-UD-Q2_K_XL-00003-of-00003.gguf",
+       "bytes": 17542312000,
+       "sha256": "d71a42ef278ca56619e00bfc8f1d9d48bef6efcfd5a00f7262aac93c286d8692"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen4-35B-A3B",
+   "name": "Qwen4 35B A3B",
+   "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+   "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+   "license": "apache-2.0",
+   "released": "2026-12-03",
+   "parameters": 56376690560,
+   "architecture": "qwen4exp",
+   "context": 1048576,
+   "cache_per_token": 20480,
+   "cache_fixed": 0,
+   "expert_share": 0.571,
+   "experts_used": 0.0312,
+   "table_share": 0.403,
+   "chat": {
+    "points": 1407,
+    "judges": [
+     "GPQA"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1482,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+       "bytes": 38232743776,
+       "sha256": "6c05843b3969dfe5cddd363859390cbd3c945442feee71928c03a15ac539ba04"
+      },
+      {
+       "path": "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+       "bytes": 21760487616,
+       "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf",
+       "bytes": 29186981984,
+       "sha256": "7a514ffeccea084e8e3713aac9b63f0df1d14c39b2aa806b845ae2645d4d550a"
+      },
+      {
+       "path": "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf",
+       "bytes": 21760487616,
+       "sha256": "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf",
+       "bytes": 27838636640,
+       "sha256": "22db74d363c3e30d1c5d6aee2a73cecbf845cb4d072119bafe2b942cd26639a3"
+      },
+      {
+       "path": "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf",
+       "bytes": 15360344256,
+       "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+       "bytes": 24719106144,
+       "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"
+      },
+      {
+       "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+       "bytes": 11520258240,
+       "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+       "bytes": 20516282464,
+       "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"
+      },
+      {
+       "path": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+       "bytes": 11520258240,
+       "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+       "bytes": 17214963808,
+       "sha256": "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30"
+      },
+      {
+       "path": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+       "bytes": 11520258240,
+       "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-35B-A3B",
+   "name": "Qwen3.5 35B A3B",
+   "repo": "unsloth/Qwen3.5-35B-A3B-GGUF",
+   "revision": "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+   "license": "apache-2.0",
+   "released": "2026-02-24",
+   "parameters": 34660610688,
+   "architecture": "qwen35moe",
+   "context": 262144,
+   "cache_per_token": 20480,
+   "cache_fixed": 0,
+   "expert_share": 0.929,
+   "experts_used": 0.0312,
+   "chat": {
+    "points": 1395,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1415,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-Q8_0.gguf",
+       "bytes": 36903139968,
+       "sha256": "3808866c016ab02b4adb26b873f7008a2cdd2c0704a39704050119ab0631db46"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-Q6_K.gguf",
+       "bytes": 28852861568,
+       "sha256": "56ddab06cc049b66fee8cff294c0b0e5e848f3381ed0da1a3a16a7bd80e8280a"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-UD-Q5_K_XL.gguf",
+       "bytes": 26385922688,
+       "sha256": "fa35af22dd694b8146bfb990c1227d834ee8ab83a4b91772105a14a9e09fde3d"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf",
+       "bytes": 22241950336,
+       "sha256": "1b0ac637dfa092bbba2793977db9485a40c4f8b42df5fe342f0076d61b66ae83"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-UD-IQ4_XS.gguf",
+       "bytes": 17486174848,
+       "sha256": "745def087c9ec34d12a94eb9b31eb52dba958b36def510b7e8f6f2e6bf1be123"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-UD-Q3_K_XL.gguf",
+       "bytes": 16601176704,
+       "sha256": "fef37f41877128b0c82195c5cd173ca0e02394f48c7667dbf96172fa300fc945"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-UD-IQ3_XXS.gguf",
+       "bytes": 13080066688,
+       "sha256": "9f7f59280fcac9373f9122de0ed7a19e014fc14120a68b343ea46ac5f5dd96cd"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-35B-A3B-UD-Q2_K_XL.gguf",
+       "bytes": 12156754560,
+       "sha256": "855b8d11f4b52e7ea4b9eeea2fbe3555c4d96d5b7b74702b6144810db3e77270"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "inclusionAI/Ling-3.0-flash",
+   "name": "Ling 3.0 flash",
+   "repo": "bartowski/Ling-3.0-flash-GGUF",
+   "revision": "7e1a1243566501d52af98e9aa7a7a61986279c6d",
+   "license": "mit",
+   "released": "2026-08-02",
+   "parameters": 127486405600,
+   "architecture": "bailingmoe3",
+   "context": 262144,
+   "cache_per_token": 9856,
+   "cache_fixed": 0,
+   "expert_share": 0.948,
+   "experts_used": 0.0156,
+   "chat": {
+    "points": 1387,
+    "judges": [
+     "HLE"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1443,
+    "judges": [
+     "SWE-bench Pro"
+    ],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-Q8_0/Ling-3.0-flash-Q8_0-00001-of-00004.gguf",
+       "bytes": 39386128704,
+       "sha256": "ff69cd3e9fad265947817cadaadcf83682392551279eeecc71eb970812bc6077"
+      },
+      {
+       "path": "Ling-3.0-flash-Q8_0/Ling-3.0-flash-Q8_0-00002-of-00004.gguf",
+       "bytes": 39383925568,
+       "sha256": "085e2cc96b9430b9b9c6fabac25f64ddef17d22e7b9ab3af97243e1879a9c7c3"
+      },
+      {
+       "path": "Ling-3.0-flash-Q8_0/Ling-3.0-flash-Q8_0-00003-of-00004.gguf",
+       "bytes": 39383925568,
+       "sha256": "7d164b2c2201d1a4a06d449da527894bc294b54a127cbb803de177fe18aabf4d"
+      },
+      {
+       "path": "Ling-3.0-flash-Q8_0/Ling-3.0-flash-Q8_0-00004-of-00004.gguf",
+       "bytes": 17479393280,
+       "sha256": "15f1e016a2bda1436c6d9cbae28c8a8e67a09465001a97badd6aa01ff8e00341"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-Q6_K/Ling-3.0-flash-Q6_K-00001-of-00003.gguf",
+       "bytes": 39327378880,
+       "sha256": "b6a2c828fec9d8c6138fcd87c9f77e97ddadf5108ee64019553df3e6a4119504"
+      },
+      {
+       "path": "Ling-3.0-flash-Q6_K/Ling-3.0-flash-Q6_K-00002-of-00003.gguf",
+       "bytes": 39371225984,
+       "sha256": "00326665805c3d9eb96130e4be7aed6920addcb39b2cb938fb5433f930aab0b9"
+      },
+      {
+       "path": "Ling-3.0-flash-Q6_K/Ling-3.0-flash-Q6_K-00003-of-00003.gguf",
+       "bytes": 30560784224,
+       "sha256": "9bee8f3daa17885124e4ebf56f094513a0a89c51bc74922e7a1ccafa42bc6689"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-Q5_K_L/Ling-3.0-flash-Q5_K_L-00001-of-00003.gguf",
+       "bytes": 39995964064,
+       "sha256": "f6166637bd14738bc8b4bb7b84f63fee315883370142bc0933febb7eb81aec32"
+      },
+      {
+       "path": "Ling-3.0-flash-Q5_K_L/Ling-3.0-flash-Q5_K_L-00002-of-00003.gguf",
+       "bytes": 39395335328,
+       "sha256": "425a82dc95f0bfdf79052b44674a17a5fd1ebf548b34c819bbe01f6fdc900f15"
+      },
+      {
+       "path": "Ling-3.0-flash-Q5_K_L/Ling-3.0-flash-Q5_K_L-00003-of-00003.gguf",
+       "bytes": 11518322688,
+       "sha256": "24a96ff30193b1556a54c9cc5097c833b1d1db8fd6e544bfc28de0795be5b798"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-Q4_K_L/Ling-3.0-flash-Q4_K_L-00001-of-00002.gguf",
+       "bytes": 39886046016,
+       "sha256": "a126cd16eebc530e7095137af4b785dc00cd49c6526a788122543f21cad274b0"
+      },
+      {
+       "path": "Ling-3.0-flash-Q4_K_L/Ling-3.0-flash-Q4_K_L-00002-of-00002.gguf",
+       "bytes": 38217593728,
+       "sha256": "8f5f18ab076ce4989ae06fed44fc0bc9e00137299b0b6c9f3619a8d33e857011"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-IQ4_XS/Ling-3.0-flash-IQ4_XS-00001-of-00002.gguf",
+       "bytes": 39935439872,
+       "sha256": "8e410d122a3a0464580bd9002364108f5acbd46ca94e0771266f1ae4fb019292"
+      },
+      {
+       "path": "Ling-3.0-flash-IQ4_XS/Ling-3.0-flash-IQ4_XS-00002-of-00002.gguf",
+       "bytes": 28803761344,
+       "sha256": "e497ffa415f179aac525a83cf4c664ffdabeb2ef83a4c9e395d65b1c3d71b914"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-Q3_K_XL/Ling-3.0-flash-Q3_K_XL-00001-of-00002.gguf",
+       "bytes": 39593669024,
+       "sha256": "ecd3a50bb59b664adeb3b51073c7ef71c76c6a017f0a8052d94b72fa1d42a419"
+      },
+      {
+       "path": "Ling-3.0-flash-Q3_K_XL/Ling-3.0-flash-Q3_K_XL-00002-of-00002.gguf",
+       "bytes": 22186101664,
+       "sha256": "f1efd1887f6a774ee0908d6f78ef3b693d01ea7f7ceeaa815ed2995fc4f6d8df"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-IQ3_XXS/Ling-3.0-flash-IQ3_XXS-00001-of-00002.gguf",
+       "bytes": 39875464736,
+       "sha256": "047ab76de550f1b589278c5f0d2e7904f1f5f94a9d31188ab67f1e0185362a37"
+      },
+      {
+       "path": "Ling-3.0-flash-IQ3_XXS/Ling-3.0-flash-IQ3_XXS-00002-of-00002.gguf",
+       "bytes": 14243040800,
+       "sha256": "a72b6c41b0e7b9606612459d7d30d790e315c9840d130c624e2733811dff673d"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Ling-3.0-flash-Q2_K_L.gguf",
+       "bytes": 46293719296,
+       "sha256": "30c50cd66e1511f38044b7a6ab963b1ac63d696770c5e91360d91c19961097ae"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+   "name": "Qwen3 30B A3B 2507",
+   "repo": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+   "revision": "eea7b2be5805a5f151f8847ede8e5f9a9284bf77",
+   "license": "apache-2.0",
+   "released": "2025-07-28",
+   "parameters": 30532122624,
+   "architecture": "qwen3moe",
+   "context": 262144,
+   "cache_per_token": 98304,
+   "cache_fixed": 0,
+   "expert_share": 0.95,
+   "experts_used": 0.0625,
+   "chat": {
+    "points": 1384,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1416,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-Q8_0.gguf",
+       "bytes": 32483932576,
+       "sha256": "47514861adaa7ae7f32818fe54595c7cbed2753417ba78df53054fcf7b9dcd88"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-Q6_K.gguf",
+       "bytes": 25092532640,
+       "sha256": "b1a3ed3bc584d58d25253c408cbbf894f974dffa2df74e016469289e686ef701"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-UD-Q5_K_XL.gguf",
+       "bytes": 21740302752,
+       "sha256": "f04781e9930be5ea2446af38cd26a9e40860079ce760cdc2bc0a73566e7298e6"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
+       "bytes": 18556686752,
+       "sha256": "6c997b8af17debdfb01d890214400ccbab00db6acc0ba8da5de1cc906c4774d0"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-IQ4_XS.gguf",
+       "bytes": 16378073504,
+       "sha256": "bd03aa8b332adb414eb842ec725b4a5dd116b17b57d4e5543ba742587a3c5e21"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-Q3_K_M.gguf",
+       "bytes": 14711847328,
+       "sha256": "e145c9d2f5d11c9583eb099aa75100b7ab943e77d5240c9a2cd936f81c89ef43"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-UD-IQ3_XXS.gguf",
+       "bytes": 12906959264,
+       "sha256": "4218b4f9e9e88fbcd0d50292f54322607f9dd40ccfb50956dab689622480e68f"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Qwen3-30B-A3B-Instruct-2507-UD-Q2_K_XL.gguf",
+       "bytes": 11787538848,
+       "sha256": "762f4cb878317f68c2764c1c83a0e45ef3a9b0a0ebe71972a23c67ce5b08a37b"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.6-35B-A3B",
+   "name": "Qwen3.6 35B A3B",
+   "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+   "revision": "a483e9e6cbd595906af30beda3187c2663a1118c",
+   "license": "apache-2.0",
+   "released": "2026-04-15",
+   "parameters": 34660610688,
+   "architecture": "qwen35moe",
+   "context": 262144,
+   "cache_per_token": 20480,
+   "cache_fixed": 0,
+   "expert_share": 0.929,
+   "experts_used": 0.0312,
+   "chat": {
+    "points": 1356,
+    "judges": [
+     "GPQA",
+     "HLE",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1405,
+    "judges": [
+     "SWE-bench",
+     "SWE-bench Pro"
+    ],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-Q8_0.gguf",
+       "bytes": 36903140320,
+       "sha256": "d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-UD-Q6_K.gguf",
+       "bytes": 29308320736,
+       "sha256": "4fe53b148b46f9b88830e2a3055c5b15c3a4d1e3ddc9a1384a108d8b9d59f043"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-UD-Q5_K_XL.gguf",
+       "bytes": 26592508896,
+       "sha256": "25233af7642e3a91bd52cc4aeefdbd4a117479088e06cf1aea5b6bedb443c506"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+       "bytes": 22360456160,
+       "sha256": "707a55a8a4397ecde44de0c499d3e68c1ad1d240d1da65826b4949d1043f4450"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+       "bytes": 17730509792,
+       "sha256": "649d7508507b84638732c4f52c24c8b15843c6dca2f3ff793ae07c14a67ebbb3"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf",
+       "bytes": 13211155424,
+       "sha256": "9c964e657212fea1f24905dd7b0a89b82fd807d19fab0b41da14251b07b88fbe"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf",
+       "bytes": 12290628576,
+       "sha256": "96b9c0af5c77a4ecaabe3983175112b5ece763261c1ece12b2494b692a70dad7"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "thinkingmachines/Inkling-2-Mini",
+   "name": "Inkling 2 Mini",
+   "repo": "unsloth/Inkling-2-Mini-GGUF",
+   "revision": "8078d149286eec7193795413b9e0643da6d11fa1",
+   "license": "apache-2.0",
+   "released": "2026-11-17",
+   "parameters": 26070390272,
+   "architecture": "inkling2_loop",
+   "context": 1048576,
+   "cache_per_token": 32768,
+   "cache_fixed": 251658240,
+   "passes": 2.0,
+   "expert_share": 0.938,
+   "experts_used": 0.0625,
+   "chat": {
+    "points": 1344,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1451,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+       "bytes": 17629760736,
+       "sha256": "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Inkling-2-Mini-UD-IQ4_XS.gguf",
+       "bytes": 15733756512,
+       "sha256": "374970bf6f151fc50da49419751c3e77b82e373a3b9445ded617bd386cd12163"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Inkling-2-Mini-UD-Q3_K_XL.gguf",
+       "bytes": 13631779296,
+       "sha256": "e2d03e8c92ac21cff0e3309b95f40dfd27d1825184f0d2bc09db249797273639"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+       "bytes": 11663310784,
+       "sha256": "fd9ccedae17c1bb89744612fbb46730b5275f2a342133d0419776bd1ae311657"
+      }
+     ]
+    },
+    {
+     "quant": "Q2_K_M",
+     "parts": [
+      {
+       "path": "Inkling-2-Mini-UD-Q2_K_XL.gguf",
+       "bytes": 9138716608,
+       "sha256": "b42841608ea380ddde5a3f1125081357128a3c71b80d006246de4e31292fc6c1"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-3-12b-it",
+   "name": "gemma 3 12b",
+   "repo": "unsloth/gemma-3-12b-it-GGUF",
+   "revision": "d15e4c7dc21dc55d56bf8549db57a71ad8a2a35d",
+   "license": "gemma",
+   "released": "2025-03-01",
+   "parameters": 11766034176,
+   "architecture": "gemma3",
+   "context": 131072,
+   "cache_per_token": 65536,
+   "cache_fixed": 503316480,
+   "chat": {
+    "points": 1334,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1281,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-Q8_0.gguf",
+       "bytes": 12510212576,
+       "sha256": "a774cd9c6f289a6159f4a3f92a7ebca887e15073f92016d53c3593cb440a5982"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-Q6_K.gguf",
+       "bytes": 9660811616,
+       "sha256": "5a99903816f50b6b7d63fe96e1ed51d6e03c795051e99146719f3e066a863069"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-UD-Q5_K_XL.gguf",
+       "bytes": 8462578016,
+       "sha256": "02d547d3cb4ba915d44eaf241d2aed59b518ad1a60915b94d7f06b1fdf40bace"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-UD-Q4_K_XL.gguf",
+       "bytes": 7432229216,
+       "sha256": "68d0b2d09575a5ad04c71c61598d1a74b63d26db89cc6e379314ade5f3beb0b3"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-IQ4_XS.gguf",
+       "bytes": 6550964576,
+       "sha256": "e209a303d9d0841c1ab29a728b930ef630ba27766aa0067258f9e400f7ae8c65"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-UD-Q3_K_XL.gguf",
+       "bytes": 6142818656,
+       "sha256": "51b181d0c4b3e46c53ee4b31f2d8eba86dca0524da9cf688e0aa701525bf357b"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-3-12b-it-UD-IQ3_XXS.gguf",
+       "bytes": 4834206176,
+       "sha256": "eddc5fdf75bc2f68ec389b4359d7b52af31b9024f5b7d1cc0f7db123450c80c5"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-4-12B-it",
+   "name": "gemma 4 12B",
+   "repo": "unsloth/gemma-4-12b-it-GGUF",
+   "revision": "fc034cfff751157913579611efad8462ac1be606",
+   "license": "apache-2.0",
+   "released": "2026-05-23",
+   "parameters": 11907350576,
+   "architecture": "gemma4",
+   "context": 262144,
+   "cache_per_token": 16384,
+   "cache_fixed": 503316480,
+   "chat": {
+    "points": 1325,
+    "judges": [
+     "GPQA",
+     "HLE",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1338,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-Q8_0.gguf",
+       "bytes": 12669647680,
+       "sha256": "f20e7ff1be28c283eeeb18fc895733791c56a5851d5cd3fe9691b7f7d12afa72"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-Q6_K.gguf",
+       "bytes": 9786022720,
+       "sha256": "6f394336500bb5409bd68c31aa9d75097b5e6104f6cf30c82a09a7b64df41faf"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-UD-Q5_K_XL.gguf",
+       "bytes": 8606021440,
+       "sha256": "d9d55dbb17c73cf274cc1e701a1564a5b35ec03ffde474e7c6c93c3562d8d825"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-UD-Q4_K_XL.gguf",
+       "bytes": 7366423360,
+       "sha256": "90fd944d227e9d9b68e7e2c7d5b57b79d4c66ed521b0919fbbd932cf834f6f8e"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-IQ4_XS.gguf",
+       "bytes": 6375734080,
+       "sha256": "b0037d0e0de0290177045ca214b2a0fb1079d18bde57842b3ca32f5b0cd76774"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-UD-Q3_K_XL.gguf",
+       "bytes": 6022684480,
+       "sha256": "30adc491834f9e57625331b5ae2a51d59a817458d6d9406eca4fd71ff88b9295"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-4-12b-it-UD-IQ3_XXS.gguf",
+       "bytes": 4639716160,
+       "sha256": "0cf13ac91a6c1b1aaaeae633181c75af0f1fa3da1a89abf2086038e105c789f0"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-9B",
+   "name": "Qwen3.5 9B",
+   "repo": "unsloth/Qwen3.5-9B-GGUF",
+   "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+   "license": "apache-2.0",
+   "released": "2026-02-27",
+   "parameters": 8953803264,
+   "architecture": "qwen35",
+   "context": 262144,
+   "cache_per_token": 32768,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1323,
+    "judges": [
+     "GPQA",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1336,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.5-9B-Q8_0.gguf",
+       "bytes": 9527502048,
+       "sha256": "809626574d0cb43d4becfa56169980da2bb448f2299270f7be443cb89d0a6ae4"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.5-9B-Q6_K.gguf",
+       "bytes": 7458301152,
+       "sha256": "91898433cf5ce0a8f45516a4cc3e9343b6e01d052d01f684309098c66a326c59"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-9B-UD-Q5_K_XL.gguf",
+       "bytes": 6743680224,
+       "sha256": "96cf42ddb97f9572410a72b9ed6f2299b1e887ee08da4c2a6c01e897cfa9f673"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+       "bytes": 5966095584,
+       "sha256": "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.5-9B-IQ4_XS.gguf",
+       "bytes": 5168653536,
+       "sha256": "7e918aeca06c52bcb528ea6b04b4ec957e75ee8c0a73138854c0dfcf371ea429"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.5-9B-UD-IQ3_XXS.gguf",
+       "bytes": 4016235744,
+       "sha256": "40d0f32cd3030b04f0784139a589fb63e876cfbf8667d56311b79783c74fd149"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "ibm-granite/granite-4.2-8b",
+   "name": "granite 4.2 8b",
+   "repo": "bartowski/granite-4.2-8b-GGUF",
+   "revision": "a592100df8fe4931c7cffbac7b28e8176a1d52da",
+   "license": "apache-2.0",
+   "released": "2026-08-07",
+   "parameters": 8791592960,
+   "architecture": "granite",
+   "context": 131072,
+   "cache_per_token": 163840,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1319,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1375,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "granite-4.2-8b-Q8_0.gguf",
+       "bytes": 9345614240,
+       "sha256": "b06eac4b12ee3b65a8bf9c6fd122fe46203291fd9c09cba7765d4d6400419aa9"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "granite-4.2-8b-Q6_K.gguf",
+       "bytes": 7521223072,
+       "sha256": "f39edecda3cfc42f2448caa44c4b1753dbf511ccdf4eb18b09f1e9f5922f900d"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "granite-4.2-8b-Q5_K_L.gguf",
+       "bytes": 6663553440,
+       "sha256": "01bc7821b5ecb1ce28cf486db906e023dcc4ef3972a69f6ea7c0f46adae184c1"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "granite-4.2-8b-Q4_K_L.gguf",
+       "bytes": 5844353440,
+       "sha256": "208f31f98a73a6554b975808d1753e91671777236e112bcc272912e4a10fcc45"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "granite-4.2-8b-IQ4_XS.gguf",
+       "bytes": 4939563424,
+       "sha256": "729d7338f221e3f080a43a0c29ba0ea4b862e2c4b08c52d85426022c0cf5e71b"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "granite-4.2-8b-IQ3_XXS.gguf",
+       "bytes": 3723215264,
+       "sha256": "5317537413439a229c0ca501999395655d47a3bebad3e5d6c26fa0ed4713d603"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Nanbeige/Nanbeige4.2-3B",
+   "name": "Nanbeige4.2 3B",
+   "repo": "bartowski/Nanbeige_Nanbeige4.2-3B-GGUF",
+   "revision": "17562eefe9752007209148d5f7a6e275fc8d8077",
+   "license": "apache-2.0",
+   "released": "2026-07-21",
+   "parameters": 4169800704,
+   "architecture": "nanbeige",
+   "context": 262144,
+   "cache_per_token": 90112,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1306,
+    "judges": [
+     "GPQA",
+     "HLE"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1361,
+    "judges": [
+     "SWE-bench",
+     "SWE-bench Pro"
+    ],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Nanbeige_Nanbeige4.2-3B-Q8_0.gguf",
+       "bytes": 4434787488,
+       "sha256": "837ba713ef3a3b5c9aee82e5dcba07600ea7db36ae392419f982b3bfaec04ef2"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Nanbeige_Nanbeige4.2-3B-Q6_K.gguf",
+       "bytes": 3595603104,
+       "sha256": "93f884a2d8d6cafc5406df84be64f197a407889904b18db7c6e82fd35f2b0170"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Nanbeige_Nanbeige4.2-3B-Q5_K_L.gguf",
+       "bytes": 3391413408,
+       "sha256": "c122af482385297e0cc7651a50df440aa6b43f7d601e4da740ac5c402ae84fd1"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Nanbeige_Nanbeige4.2-3B-Q4_K_L.gguf",
+       "bytes": 3062832288,
+       "sha256": "143c16eb1c3ee43abd600ff68397d818c7fb391f2223b2db961edc066f508bb8"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Nanbeige_Nanbeige4.2-3B-IQ4_XS.gguf",
+       "bytes": 2441753760,
+       "sha256": "f7a5b27759fd2f2624697b19fdc0b872133698529ad9a926b12fe56f6250fefc"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Nanbeige_Nanbeige4.2-3B-IQ3_XXS.gguf",
+       "bytes": 1894630560,
+       "sha256": "9a9ab269840e53802b6ccf845322036fd3c6c043ac39abc795ae89df93d3a1b2"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-3n-E4B-it",
+   "name": "gemma 3n E4B",
+   "repo": "unsloth/gemma-3n-E4B-it-GGUF",
+   "revision": "90fa8b0e431faeae50c305828bc260d6f71720e1",
+   "license": "gemma",
+   "released": "2025-06-03",
+   "parameters": 6866172400,
+   "architecture": "gemma3n",
+   "context": 32768,
+   "cache_per_token": 14336,
+   "cache_fixed": 58720256,
+   "table_share": 0.355,
+   "chat": {
+    "points": 1306,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1268,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-3n-E4B-it-Q8_0.gguf",
+       "bytes": 7353292928,
+       "sha256": "80e3a8cff3f29b2d2a6f580d8aaaf9269fff767c48eacf4306294718a76eb262"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-3n-E4B-it-Q6_K.gguf",
+       "bytes": 6272219264,
+       "sha256": "1f84a8d37d33a4f457d5bf89fcebf3f47eb7a4b799945ff0472b77a25c5a3593"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-3n-E4B-it-UD-Q5_K_XL.gguf",
+       "bytes": 5857728640,
+       "sha256": "3ead3fe0506efa4d22a4e26e037d97262b4df1861f74a554c13ba11e3b8ef04a"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-3n-E4B-it-UD-Q4_K_XL.gguf",
+       "bytes": 5385042048,
+       "sha256": "49f8ac599ea6b01e7421ffb584f92f89583224ad5b490d7870e3b4fd503e50eb"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-3n-E4B-it-IQ4_XS.gguf",
+       "bytes": 4271954048,
+       "sha256": "51626e8b3eff18855ba618a00df8a54104de2a316dc38677a8784652afcec7b0"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-3n-E4B-it-UD-IQ3_XXS.gguf",
+       "bytes": 3349244032,
+       "sha256": "2f25dac930b95175ccc86301d8ce604ea8995928e80813dce503922a8ea057b0"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-4B",
+   "name": "Qwen3.5 4B",
+   "repo": "unsloth/Qwen3.5-4B-GGUF",
+   "revision": "e87f176479d0855a907a41277aca2f8ee7a09523",
+   "license": "apache-2.0",
+   "released": "2026-02-27",
+   "parameters": 4205751296,
+   "architecture": "qwen35",
+   "context": 262144,
+   "cache_per_token": 32768,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1301,
+    "judges": [
+     "GPQA",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1312,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.5-4B-Q8_0.gguf",
+       "bytes": 4482403488,
+       "sha256": "10cc391b403021dd11c614679d2fd92f611c3681d29e29651b717316965d61e1"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.5-4B-Q6_K.gguf",
+       "bytes": 3525956768,
+       "sha256": "fdedd781c9ce676ab66b018ca247ff78e8a33c98098a822c1e2d5075e7718f66"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-4B-UD-Q5_K_XL.gguf",
+       "bytes": 3250869408,
+       "sha256": "b4c36a8e14a80c21bcab5a067ce342b2e70e28f60b4aa95ad12203fa17b87426"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+       "bytes": 2912109728,
+       "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.5-4B-IQ4_XS.gguf",
+       "bytes": 2477053088,
+       "sha256": "658a9e7e406deb06d0179755e3c14f6a82915a4be4962a2f92a64d948d2e572f"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.5-4B-UD-IQ3_XXS.gguf",
+       "bytes": 1949047968,
+       "sha256": "00aab66a2359a9afc52f0ab757e61f9be1656e6fcaba8468bd95579a8b2cbc40"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "ibm-granite/granite-4.2-3b",
+   "name": "granite 4.2 3b",
+   "repo": "bartowski/granite-4.2-3b-GGUF",
+   "revision": "4093456941a783ab5d8268e00a7725532c1e9af3",
+   "license": "apache-2.0",
+   "released": "2026-08-07",
+   "parameters": 3659737600,
+   "architecture": "granite",
+   "context": 131072,
+   "cache_per_token": 81920,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1293,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1360,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "granite-4.2-3b-Q8_0.gguf",
+       "bytes": 3892652448,
+       "sha256": "e19fcdad9951136060e81e53c8ee72860f0abe8ca4dc0adba76dee16bd296d58"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "granite-4.2-3b-Q6_K.gguf",
+       "bytes": 3120638368,
+       "sha256": "ac21c68228030a1d4d15dc1c82040b58a3570df51bff5e2298134fd4ffb7ad72"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "granite-4.2-3b-Q5_K_L.gguf",
+       "bytes": 2831378848,
+       "sha256": "333d06445ca6d36c8afcb6f8f56cdf5f68748c8c210e705a3014511d22d611f6"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "granite-4.2-3b-Q4_K_L.gguf",
+       "bytes": 2507794848,
+       "sha256": "915ea31df50ecfb3169ee2f2ec21200bb331e072a7c4082f9150ad5660fd8fd3"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "granite-4.2-3b-IQ4_XS.gguf",
+       "bytes": 2075830688,
+       "sha256": "41988523bf918be0d155f128019bd96a26bd179c92f65c8b5a7798f64144cabd"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "granite-4.2-3b-IQ3_XXS.gguf",
+       "bytes": 1574685088,
+       "sha256": "2f4f2414a8c0e6c3e2053d1d529f1e164fd997015764f3e89996c1181f2b6495"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-3-4b-it",
+   "name": "gemma 3 4b",
+   "repo": "unsloth/gemma-3-4b-it-GGUF",
+   "revision": "5a3566e716d80f709ed7b79817eaf7733d2a1fce",
+   "license": "gemma",
+   "released": "2025-02-20",
+   "parameters": 3880263168,
+   "architecture": "gemma3",
+   "context": 131072,
+   "cache_per_token": 20480,
+   "cache_fixed": 182452224,
+   "chat": {
+    "points": 1291,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1230,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-3-4b-it-Q8_0.gguf",
+       "bytes": 4130402176,
+       "sha256": "81bf0583ab5bad155a5a3b15d155a880a1a1e4f7de2de5c06f10f64ac49f8336"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-3-4b-it-Q6_K.gguf",
+       "bytes": 3190740096,
+       "sha256": "df3fb9a1449296d26258c0771d5280ceb71559ad98e2db658799a05218ed9fa1"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-4b-it-UD-Q5_K_XL.gguf",
+       "bytes": 2836231296,
+       "sha256": "e540df85f0c29966972d1ba6cd74aab44c7fc87c9df300f05656ee8d8f67c42c"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-4b-it-UD-Q4_K_XL.gguf",
+       "bytes": 2544288896,
+       "sha256": "c05bd745da387bf9200ffa7070665305d886d5093638c4f8b6c3862ea26ca8aa"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-3-4b-it-IQ4_XS.gguf",
+       "bytes": 2263241856,
+       "sha256": "5afc930350e5578ab83cf25c4cbac7eef422852bfa1169a438b40fce059306ec"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-3-4b-it-UD-IQ3_XXS.gguf",
+       "bytes": 1710751616,
+       "sha256": "31c2e68af523bdd83aa572714950d8359b52559f1b800420f3f20727aa6272d4"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "ibm-granite/granite-4.1-8b",
+   "name": "granite 4.1 8b",
+   "repo": "unsloth/granite-4.1-8b-GGUF",
+   "revision": "6f9671f73eb03273bc09319194b8a4e810e03a8f",
+   "license": "apache-2.0",
+   "released": "2026-04-06",
+   "parameters": 8791592960,
+   "architecture": "granite",
+   "context": 131072,
+   "cache_per_token": 163840,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1291,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1346,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-Q8_0.gguf",
+       "bytes": 9345611136,
+       "sha256": "ac2ad3e017fa98aecac34ac8b5d6996faca82919030cea4fcd6bb1444e82edda"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-Q6_K.gguf",
+       "bytes": 7216477568,
+       "sha256": "17faed942e1363e0deda704068b698c6ab411899b4756cd96471168db272ec63"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-UD-Q5_K_XL.gguf",
+       "bytes": 6290830720,
+       "sha256": "d84beb950ecc4be6c7a014f89ae6d83c792e234c596df11cdaa421371274d461"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-UD-Q4_K_XL.gguf",
+       "bytes": 5494551936,
+       "sha256": "4025a8b2d13fcc8474a9101d90bab4a11c1074faddd929e96b7a65c7418b720b"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-IQ4_XS.gguf",
+       "bytes": 4833129856,
+       "sha256": "afb7f7b971d6ef310325fc93b157ba90bb602f5c58f6cf2304f54598c4a0ab4c"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-UD-Q3_K_XL.gguf",
+       "bytes": 4581389696,
+       "sha256": "4983ca9a12f8dad726afa423d2f69558dfb0cef6d34aa197a0270c25e19c50ed"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "granite-4.1-8b-UD-IQ3_XXS.gguf",
+       "bytes": 3606148480,
+       "sha256": "13d47e05d432acd518860d6835fd2b86437a6866d67fbacba8f6522b341e9dd0"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "openai/gpt-oss-20b",
+   "name": "gpt-oss-20b",
+   "repo": "unsloth/gpt-oss-20b-GGUF",
+   "revision": "d449b42d93e1c2c7bda5312f5c25c8fb91dfa9b4",
+   "license": "apache-2.0",
+   "released": "2025-08-04",
+   "parameters": 20914757184,
+   "architecture": "gpt-oss",
+   "context": 131072,
+   "cache_per_token": 24576,
+   "cache_fixed": 15728640,
+   "expert_share": 0.914,
+   "experts_used": 0.125,
+   "chat": {
+    "points": 1288,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "coding": {
+    "points": 1306,
+    "judges": [
+     "Arena"
+    ],
+    "ranked": true
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gpt-oss-20b-Q8_0.gguf",
+       "bytes": 12109567168,
+       "sha256": "bcd455d4034ec02f71a875b46cb17df44a97911d7258291973be4d21f98329f3"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "openbmb/MiniCPM5-2B",
+   "name": "MiniCPM5 2B",
+   "repo": "bartowski/MiniCPM5-2B-GGUF",
+   "revision": "31fee0334c4ed9f1e079afe586ba30cb83e0f883",
+   "license": "apache-2.0",
+   "released": "2026-09-06",
+   "parameters": 2516756480,
+   "architecture": "llama",
+   "context": 131072,
+   "cache_per_token": 43008,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1258,
+    "judges": [
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1320,
+    "judges": [
+     "SWE-bench"
+    ],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-Q8_0.gguf",
+       "bytes": 2679712992,
+       "sha256": "a62c4b475bb5998391d520d29f2617dbdc197a46b9dcca9ca693a96bfdde5b51"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-Q6_K.gguf",
+       "bytes": 2107305184,
+       "sha256": "c9f424852aa737b3f5f2f83096a6214d86a8ea2516f3a0fbaa04a3b4feba477d"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-Q5_K_M.gguf",
+       "bytes": 1920175328,
+       "sha256": "c32c4e0203ac181f5771291725a76dfd94bdc6c54ee79fcb17ebaea3c19c500b"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-Q4_K_L.gguf",
+       "bytes": 1714719968,
+       "sha256": "4072c7254b87a54d992a9d6d8105e7fd7f3bdb7b7ec6f53e1da73a9db8682cff"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-IQ4_XS.gguf",
+       "bytes": 1463942368,
+       "sha256": "5fb17322eee91152bd4279cb95577652c2bf5c0cc367318f47a8c3a86b15146d"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-Q3_K_L.gguf",
+       "bytes": 1287011552,
+       "sha256": "28f0fcf33852c9764796742155a03184edc642802547f710cdcb38fdb6441dc6"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "MiniCPM5-2B-IQ3_XXS.gguf",
+       "bytes": 1143844064,
+       "sha256": "47966e5c83c7f6105b1afbab972c9cc9942b9e99e7d94d9bb2d9aa22bcb1fb3d"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-4-E2B-it",
+   "name": "gemma 4 E2B",
+   "repo": "unsloth/gemma-4-E2B-it-GGUF",
+   "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
+   "license": "apache-2.0",
+   "released": "2026-03-02",
+   "parameters": 4647450147,
+   "architecture": "gemma4",
+   "context": 131072,
+   "cache_per_token": 14336,
+   "cache_fixed": 29360128,
+   "table_share": 0.38,
+   "chat": {
+    "points": 1245,
+    "judges": [
+     "GPQA",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1250,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-4-E2B-it-Q8_0.gguf",
+       "bytes": 5048352864,
+       "sha256": "605d3c2647d7c58c1e4b5375ccb5702acf94c2611b4c8d4877812f8fdd32d053"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-4-E2B-it-Q6_K.gguf",
+       "bytes": 4501721184,
+       "sha256": "f7b8980ecc1c115898fd8d9a3d421d90becbac984194a44b478669c26815843d"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-4-E2B-it-UD-Q4_K_XL.gguf",
+       "bytes": 3184496736,
+       "sha256": "b52f438017efaec5debf1c0d8be690571e212a07c312f1102bbce927258cfc32"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-4-E2B-it-IQ4_XS.gguf",
+       "bytes": 2983944288,
+       "sha256": "c149620926221669c4941ae6dac259953cc729c48e4a4edb69e9807b782fd1e3"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-4-E2B-it-UD-IQ3_XXS.gguf",
+       "bytes": 2372993120,
+       "sha256": "7d307b29d861d88f532e9c5d7593b20e326379599a1a3742cb9c4616eb81758a"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-2B",
+   "name": "Qwen3.5 2B",
+   "repo": "unsloth/Qwen3.5-2B-GGUF",
+   "revision": "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+   "license": "apache-2.0",
+   "released": "2026-02-28",
+   "parameters": 1881825088,
+   "architecture": "qwen35",
+   "context": 262144,
+   "cache_per_token": 12288,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1226,
+    "judges": [
+     "GPQA",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1229,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.5-2B-Q8_0.gguf",
+       "bytes": 2012012800,
+       "sha256": "1b04acba824817554f4ce23639bc8495ff70453b8fcb047900c731521021f2c1"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.5-2B-Q6_K.gguf",
+       "bytes": 1574961408,
+       "sha256": "fc90339420b4298887aafb307a4291c55440b730133bbffe6ba9630503dcb548"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-2B-UD-Q5_K_XL.gguf",
+       "bytes": 1466687744,
+       "sha256": "67bff9774bc55e44af2eee3c448dc054478b45c0607858fc6df5b336b55f36f4"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-2B-UD-Q4_K_XL.gguf",
+       "bytes": 1339752704,
+       "sha256": "0af96165ea615bea39a04118d63f0b6d35908aea850ee4a51aa6151d851b8b35"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.5-2B-IQ4_XS.gguf",
+       "bytes": 1172996352,
+       "sha256": "3639f34b5ca22aa1c51f3616566eae8c355111554f6924ad97ee2652ed11c1cd"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.5-2B-UD-IQ3_XXS.gguf",
+       "bytes": 931823872,
+       "sha256": "36347f47f9eab7d433c7c37be1f87ac2253378c3d530da3cb25fb5f71f8f1a58"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "Qwen/Qwen3.5-0.8B",
+   "name": "Qwen3.5 0.8B",
+   "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+   "revision": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+   "license": "apache-2.0",
+   "released": "2026-02-28",
+   "parameters": 752393024,
+   "architecture": "qwen35",
+   "context": 262144,
+   "cache_per_token": 12288,
+   "cache_fixed": 0,
+   "chat": {
+    "points": 1143,
+    "judges": [
+     "GPQA",
+     "MMLU-Pro"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1137,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Qwen3.5-0.8B-Q8_0.gguf",
+       "bytes": 811843840,
+       "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Qwen3.5-0.8B-Q6_K.gguf",
+       "bytes": 639029504,
+       "sha256": "8408c5c222111cec253682b49eece2a02ed641ded68490001ec4ee160e71098e"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-0.8B-UD-Q5_K_XL.gguf",
+       "bytes": 606585088,
+       "sha256": "299824f81e5a1d84bf49db6b603b1c002a4e910c6e9f242a504ddc51e758ee0e"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Qwen3.5-0.8B-UD-Q4_K_XL.gguf",
+       "bytes": 558772480,
+       "sha256": "3177ebd67afe4438374da19e690bc1b98756f7e0fea9240e1be404336156a7b5"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "Qwen3.5-0.8B-IQ4_XS.gguf",
+       "bytes": 492605696,
+       "sha256": "619917ae92f61eb6515a7070e944a0a7c2b198a2cf6536386f475485188a36ff"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "Qwen3.5-0.8B-UD-IQ3_XXS.gguf",
+       "bytes": 398237952,
+       "sha256": "3dc1f2217751ca270d41f6fc3084160c386465fe09bf4596576dccd7a4565b8a"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "google/gemma-3-1b-it",
+   "name": "gemma 3 1b",
+   "repo": "unsloth/gemma-3-1b-it-GGUF",
+   "revision": "f0b45be0aac41bd6a100a4b5734cad5f67255bfb",
+   "license": "gemma",
+   "released": "2025-03-10",
+   "parameters": 999885952,
+   "architecture": "gemma3",
+   "context": 32768,
+   "cache_per_token": 4096,
+   "cache_fixed": 23068672,
+   "chat": {
+    "points": 1132,
+    "judges": [
+     "GPQA"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1125,
+    "judges": [],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "gemma-3-1b-it-Q8_0.gguf",
+       "bytes": 1069306400,
+       "sha256": "616dfb049ad14288d971d96f5ca4953fdebbf1e3cd407ad159f3bfd47090201d"
+      }
+     ]
+    },
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "gemma-3-1b-it-Q6_K.gguf",
+       "bytes": 1011738656,
+       "sha256": "078d867f4c0d46ba6249987a8ab80ebff766415e10899522a359a48cefd035f7"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-1b-it-UD-Q5_K_XL.gguf",
+       "bytes": 874293536,
+       "sha256": "bf6ebc12a0dfb72dbb897a954b871e6598009e1363fd7ae3d62e7b00a2b1d8d7"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "gemma-3-1b-it-UD-Q4_K_XL.gguf",
+       "bytes": 807035168,
+       "sha256": "3174c6f22786abe1d6fc78cb9fdc3b22ab3b91daa826d2212c52255786a96c6b"
+      }
+     ]
+    },
+    {
+     "quant": "IQ4_XS",
+     "parts": [
+      {
+       "path": "gemma-3-1b-it-IQ4_XS.gguf",
+       "bytes": 714435104,
+       "sha256": "9f80c5a5ed08f28a34f1befd41446e8ff6bcc41b746c8d0c4507c3f706437e6a"
+      }
+     ]
+    },
+    {
+     "quant": "IQ3_XXS",
+     "parts": [
+      {
+       "path": "gemma-3-1b-it-UD-IQ3_XXS.gguf",
+       "bytes": 591648032,
+       "sha256": "63507241df3c4912dbcb52719886ff1cfdb0fa5f02d7d3e5223ecd7ad74ef1f2"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "known": {
+  "aion1023b": [
+   1216,
+   1218
+  ],
+  "ayaexpanse32b": [
+   1224,
+   1197
+  ],
+  "ayaexpanse8b": [
+   1185,
+   1160
+  ],
+  "c4aicommanda032025": [
+   1259,
+   1265
+  ],
+  "c4aicommandr082024": [
+   1164,
+   1160
+  ],
+  "c4aicommandr7b122024": [
+   1157,
+   1153
+  ],
+  "c4aicommandrplus082024": [
+   1198,
+   1197
+  ],
+  "c4aicommandrv01": [
+   1112,
+   1102
+  ],
+  "chatglm36b": [
+   972,
+   964
+  ],
+  "commandareasoning082025": [
+   1312,
+   1324
+  ],
+  "deepseekcoderv2": [
+   1191,
+   1251
+  ],
+  "deepseekcoderv2lite": [
+   1122,
+   1114
+  ],
+  "deepseekcoderv2litebase": [
+   1102,
+   1091
+  ],
+  "deepseekr1": [
+   1373,
+   1371
+  ],
+  "deepseekr10528": [
+   1428,
+   1427
+  ],
+  "deepseekv2": [
+   1196,
+   1196
+  ],
+  "deepseekv25": [
+   1271,
+   1301
+  ],
+  "deepseekv251210": [
+   1294,
+   1309
+  ],
+  "deepseekv3": [
+   1332,
+   1325
+  ],
+  "deepseekv30324": [
+   1375,
+   1368
+  ],
+  "deepseekv31": [
+   1420,
+   1417
+  ],
+  "deepseekv31terminus": [
+   1419,
+   1426
+  ],
+  "deepseekv32": [
+   1425,
+   1451
+  ],
+  "deepseekv32exp": [
+   1425,
+   1435
+  ],
+  "deepseekv32speciale": [
+   1397,
+   1419
+  ],
+  "deepseekv41flash": [
+   1442,
+   1494
+  ],
+  "deepseekv4flash": [
+   1432,
+   1465
+  ],
+  "deepseekv4pro": [
+   1451,
+   1466
+  ],
+  "diffusiongemma26ba4b": [
+   1338,
+   1353
+  ],
+  "ernie4521ba3bbasept": [
+   1192,
+   1191
+  ],
+  "ernie45300ba47bbasept": [
+   1270,
+   1278
+  ],
+  "ernie45300ba47bpt": [
+   1295,
+   1306
+  ],
+  "ernie55flashpreview": [
+   1418,
+   1490
+  ],
+  "exaone3524b": [
+   1078,
+   1064
+  ],
+  "exaone3532b": [
+   1175,
+   1172
+  ],
+  "exaone3578b": [
+   1117,
+   1108
+  ],
+  "exaone4533b": [
+   1317,
+   1330
+  ],
+  "gemma117b": [
+   1094,
+   1084
+  ],
+  "gemma227b": [
+   1231,
+   1211
+  ],
+  "gemma22b": [
+   1156,
+   1112
+  ],
+  "gemma29b": [
+   1207,
+   1173
+  ],
+  "gemma2b": [
+   1002,
+   1010
+  ],
+  "gemma312b": [
+   1334,
+   1281
+  ],
+  "gemma31b": [
+   1132,
+   1125
+  ],
+  "gemma327b": [
+   1358,
+   1322
+  ],
+  "gemma34b": [
+   1291,
+   1230
+  ],
+  "gemma3ne4b": [
+   1306,
+   1268
+  ],
+  "gemma412b": [
+   1325,
+   1338
+  ],
+  "gemma426ba4b": [
+   1434,
+   1446
+  ],
+  "gemma431b": [
+   1443,
+   1455
+  ],
+  "gemma4e2b": [
+   1245,
+   1250
+  ],
+  "gemma4e4b": [
+   1280,
+   1288
+  ],
+  "gemma7b": [
+   1056,
+   1048
+  ],
+  "glm45": [
+   1430,
+   1434
+  ],
+  "glm45air": [
+   1384,
+   1397
+  ],
+  "glm45v": [
+   1333,
+   1347
+  ],
+  "glm46": [
+   1440,
+   1446
+  ],
+  "glm46fp8": [
+   1366,
+   1384
+  ],
+  "glm46v": [
+   1376,
+   1391
+  ],
+  "glm47": [
+   1435,
+   1455
+  ],
+  "glm47flash": [
+   1351,
+   1382
+  ],
+  "glm47fp8": [
+   1390,
+   1411
+  ],
+  "glm49b": [
+   1130,
+   1122
+  ],
+  "glm49bhf": [
+   1150,
+   1145
+  ],
+  "glm5": [
+   1446,
+   1460
+  ],
+  "glm51": [
+   1462,
+   1480
+  ],
+  "glm51fp8": [
+   1408,
+   1431
+  ],
+  "glm52": [
+   1470,
+   1488
+  ],
+  "glm53": [
+   1475,
+   1495
+  ],
+  "glm53flash": [
+   1472,
+   1499
+  ],
+  "glm5fp8": [
+   1405,
+   1427
+  ],
+  "gptoss120b": [
+   1365,
+   1379
+  ],
+  "gptoss20b": [
+   1288,
+   1306
+  ],
+  "granite302b": [
+   1080,
+   1090
+  ],
+  "granite302bbase": [
+   1053,
+   1037
+  ],
+  "granite308b": [
+   1096,
+   1112
+  ],
+  "granite308bbase": [
+   1098,
+   1087
+  ],
+  "granite311ba400m": [
+   1028,
+   1009
+  ],
+  "granite311ba400mbase": [
+   1026,
+   1006
+  ],
+  "granite312b": [
+   1127,
+   1149
+  ],
+  "granite312bbase": [
+   1068,
+   1054
+  ],
+  "granite313ba800m": [
+   1077,
+   1063
+  ],
+  "granite313ba800mbase": [
+   1063,
+   1048
+  ],
+  "granite318b": [
+   1150,
+   1186
+  ],
+  "granite318bbase": [
+   1113,
+   1103
+  ],
+  "granite40hsmall": [
+   1241,
+   1249
+  ],
+  "granite4130b": [
+   1286,
+   1295
+  ],
+  "granite413b": [
+   1218,
+   1219
+  ],
+  "granite418b": [
+   1291,
+   1346
+  ],
+  "granite4230b": [
+   1361,
+   1393
+  ],
+  "granite423b": [
+   1293,
+   1360
+  ],
+  "granite428b": [
+   1319,
+   1375
+  ],
+  "hunyuan7b": [
+   1253,
+   1259
+  ],
+  "hunyuana13b": [
+   1274,
+   1282
+  ],
+  "hy3": [
+   1440,
+   1470
+  ],
+  "hy3preview": [
+   1402,
+   1429
+  ],
+  "hy4preview": [
+   1447,
+   1493
+  ],
+  "inkling": [
+   1444,
+   1462
+  ],
+  "inkling2mini": [
+   1344,
+   1451
+  ],
+  "inkling2small": [
+   1403,
+   1471
+  ],
+  "inklingsmall": [
+   1414,
+   1453
+  ],
+  "kexaone236ba23b": [
+   1331,
+   1346
+  ],
+  "kimik2": [
+   1355,
+   1391
+  ],
+  "kimik25": [
+   1445,
+   1469
+  ],
+  "kimik26": [
+   1456,
+   1483
+  ],
+  "kimik2thinking": [
+   1383,
+   1419
+  ],
+  "kimik3": [
+   1475,
+   1501
+  ],
+  "kimik31pro": [
+   1459,
+   1492
+  ],
+  "lfm2512b": [
+   1174,
+   1171
+  ],
+  "lfm2512bthinking": [
+   1164,
+   1160
+  ],
+  "lfm25230m": [
+   1106,
+   1095
+  ],
+  "lfm2524ba2b": [
+   1326,
+   1363
+  ],
+  "lfm25350m": [
+   1105,
+   1095
+  ],
+  "lfm25vl450m": [
+   1065,
+   1051
+  ],
+  "lfm28ba1b": [
+   1155,
+   1150
+  ],
+  "lfm317b": [
+   1272,
+   1323
+  ],
+  "ling30flash": [
+   1387,
+   1443
+  ],
+  "ling31flash": [
+   1442,
+   1486
+  ],
+  "lingflash20": [
+   1361,
+   1388
+  ],
+  "llada20flash": [
+   1316,
+   1329
+  ],
+  "llada21flash": [
+   1336,
+   1351
+  ],
+  "llama31405b": [
+   1284,
+   1291
+  ],
+  "llama3170b": [
+   1261,
+   1260
+  ],
+  "llama318b": [
+   1187,
+   1195
+  ],
+  "llama31nemotron70bhf": [
+   1223,
+   1225
+  ],
+  "llama31tulu370b": [
+   1256,
+   1235
+  ],
+  "llama31tulu38b": [
+   1193,
+   1183
+  ],
+  "llama321b": [
+   1055,
+   1070
+  ],
+  "llama323b": [
+   1110,
+   1098
+  ],
+  "llama3290bvision": [
+   1222,
+   1224
+  ],
+  "llama3370b": [
+   1274,
+   1268
+  ],
+  "llama33nemotronsuper49bv1": [
+   1308,
+   1296
+  ],
+  "llama33nemotronsuper49bv15": [
+   1338,
+   1356
+  ],
+  "llama4maverick17b128e": [
+   1287,
+   1301
+  ],
+  "llama4maverick17b128efp8": [
+   1287,
+   1297
+  ],
+  "llama4scout17b16e": [
+   1279,
+   1286
+  ],
+  "mathstral7bv01": [
+   1115,
+   1106
+  ],
+  "metallama370b": [
+   1179,
+   1177
+  ],
+  "metallama38b": [
+   1086,
+   1073
+  ],
+  "mimo7bbase": [
+   1157,
+   1152
+  ],
+  "mimo7brl": [
+   1204,
+   1204
+  ],
+  "mimov25": [
+   1428,
+   1466
+  ],
+  "mimov25pro": [
+   1464,
+   1486
+  ],
+  "mimov2flash": [
+   1411,
+   1442
+  ],
+  "minicpm51b": [
+   1168,
+   1164
+  ],
+  "minicpm52b": [
+   1258,
+   1320
+  ],
+  "minicpmv4735ba3b": [
+   1341,
+   1356
+  ],
+  "minimaxm140k": [
+   1337,
+   1353
+  ],
+  "minimaxm2": [
+   1340,
+   1392
+  ],
+  "minimaxm21": [
+   1369,
+   1409
+  ],
+  "minimaxm25": [
+   1359,
+   1403
+  ],
+  "minimaxm27": [
+   1405,
+   1453
+  ],
+  "minimaxm3": [
+   1426,
+   1467
+  ],
+  "minimaxm31flash": [
+   1435,
+   1483
+  ],
+  "minimaxtext01": [
+   1302,
+   1313
+  ],
+  "ministral8b2410": [
+   1191,
+   1202
+  ],
+  "mistral7bv01": [
+   1028,
+   1009
+  ],
+  "mistral7bv02": [
+   1090,
+   1082
+  ],
+  "mistrallarge2407": [
+   1229,
+   1232
+  ],
+  "mistrallarge2411": [
+   1265,
+   1275
+  ],
+  "mistralnemo2407": [
+   1132,
+   1124
+  ],
+  "mistralnemobase2407": [
+   1118,
+   1109
+  ],
+  "mistralsmall2409": [
+   1160,
+   1156
+  ],
+  "mistralsmall24b2501": [
+   1234,
+   1246
+  ],
+  "mistralsmall24bbase2501": [
+   1196,
+   1196
+  ],
+  "mistralsmall3124b2503": [
+   1277,
+   1309
+  ],
+  "mistralsmall4119b2603": [
+   1345,
+   1361
+  ],
+  "mixtral8x22bv01": [
+   1162,
+   1166
+  ],
+  "mixtral8x7bv01": [
+   1132,
+   1126
+  ],
+  "molmo28b": [
+   1287,
+   1296
+  ],
+  "nanbeige413b": [
+   1275,
+   1284
+  ],
+  "nanbeige423b": [
+   1306,
+   1361
+  ],
+  "nanbeige4333b": [
+   1367,
+   1429
+  ],
+  "nanbeige433b": [
+   1343,
+   1403
+  ],
+  "nanbeige43bthinking2511": [
+   1270,
+   1278
+  ],
+  "nemotroncascade230ba3b": [
+   1340,
+   1356
+  ],
+  "nemotronh56bbase8k": [
+   1238,
+   1242
+  ],
+  "nvidianemotron35lightning30ba3b": [
+   1330,
+   1381
+  ],
+  "nvidianemotron35supervl120ba12b": [
+   1407,
+   1442
+  ],
+  "nvidianemotron3nano30ba3b": [
+   1348,
+   1379
+  ],
+  "nvidianemotron3nano30ba3bbase": [
+   1275,
+   1283
+  ],
+  "nvidianemotron3nano30ba3bfp8": [
+   1313,
+   1325
+  ],
+  "nvidianemotron3super120ba12b": [
+   1377,
+   1404
+  ],
+  "nvidianemotron3super120ba12bfp8": [
+   1364,
+   1382
+  ],
+  "nvidianemotron3ultra550ba55b": [
+   1446,
+   1468
+  ],
+  "olmo3132b": [
+   1311,
+   1347
+  ],
+  "olmo3132bthink": [
+   1271,
+   1290
+  ],
+  "olmo332bthink": [
+   1299,
+   1318
+  ],
+  "olmo7b": [
+   1032,
+   1016
+  ],
+  "phi35mini": [
+   1126,
+   1117
+  ],
+  "phi3medium128k": [
+   1144,
+   1137
+  ],
+  "phi3medium4k": [
+   1138,
+   1130
+  ],
+  "phi3mini128k": [
+   1050,
+   1039
+  ],
+  "phi3mini4k": [
+   1073,
+   1093
+  ],
+  "phi3small8k": [
+   1110,
+   1101
+  ],
+  "phi4": [
+   1217,
+   1231
+  ],
+  "phi4mini": [
+   1166,
+   1162
+  ],
+  "phi4reasoning": [
+   1255,
+   1261
+  ],
+  "phi4reasoningplus": [
+   1260,
+   1267
+  ],
+  "qwen157b": [
+   1083,
+   1107
+  ],
+  "qwen205b": [
+   990,
+   967
+  ],
+  "qwen215b": [
+   1030,
+   1011
+  ],
+  "qwen2505b": [
+   1005,
+   984
+  ],
+  "qwen2514b": [
+   1196,
+   1196
+  ],
+  "qwen2515b": [
+   1072,
+   1057
+  ],
+  "qwen253b": [
+   1115,
+   1106
+  ],
+  "qwen2572b": [
+   1269,
+   1292
+  ],
+  "qwen257b": [
+   1133,
+   1126
+  ],
+  "qwen25coder32b": [
+   1230,
+   1276
+  ],
+  "qwen25omni7b": [
+   1171,
+   1168
+  ],
+  "qwen27b": [
+   1107,
+   1096
+  ],
+  "qwen3235ba22b": [
+   1393,
+   1398
+  ],
+  "qwen330ba3b": [
+   1317,
+   1337
+  ],
+  "qwen330ba3b2507": [
+   1384,
+   1416
+  ],
+  "qwen330ba3bbase": [
+   1234,
+   1238
+  ],
+  "qwen330ba3bthinking2507": [
+   1300,
+   1311
+  ],
+  "qwen332b": [
+   1340,
+   1358
+  ],
+  "qwen34b2507": [
+   1242,
+   1247
+  ],
+  "qwen34bthinking2507": [
+   1255,
+   1261
+  ],
+  "qwen3508b": [
+   1143,
+   1137
+  ],
+  "qwen35122ba10b": [
+   1418,
+   1438
+  ],
+  "qwen3527b": [
+   1409,
+   1432
+  ],
+  "qwen352b": [
+   1226,
+   1229
+  ],
+  "qwen3535ba3b": [
+   1395,
+   1415
+  ],
+  "qwen35397ba17b": [
+   1438,
+   1460
+  ],
+  "qwen354b": [
+   1301,
+   1312
+  ],
+  "qwen359b": [
+   1323,
+   1336
+  ],
+  "qwen3627b": [
+   1356,
+   1408
+  ],
+  "qwen3635ba3b": [
+   1356,
+   1405
+  ],
+  "qwen3827b": [
+   1438,
+   1482
+  ],
+  "qwen38flashnext": [
+   1418,
+   1487
+  ],
+  "qwen3coder480ba35b": [
+   1356,
+   1418
+  ],
+  "qwen3codernext": [
+   1341,
+   1400
+  ],
+  "qwen3next80ba3b": [
+   1417,
+   1441
+  ],
+  "qwen3next80ba3bthinking": [
+   1369,
+   1392
+  ],
+  "qwen3vl235ba22b": [
+   1420,
+   1439
+  ],
+  "qwen435ba3b": [
+   1407,
+   1482
+  ],
+  "ring261t": [
+   1428,
+   1455
+  ],
+  "ringflash20": [
+   1334,
+   1366
+  ],
+  "seedoss36b": [
+   1280,
+   1289
+  ],
+  "seedoss36bbase": [
+   1231,
+   1235
+  ],
+  "seedoss36bbasewosyn": [
+   1218,
+   1220
+  ],
+  "smollm135m": [
+   965,
+   939
+  ],
+  "smollm17b": [
+   1008,
+   987
+  ],
+  "smollm2135m": [
+   979,
+   955
+  ],
+  "smollm217b": [
+   1042,
+   1048
+  ],
+  "smollm2360m": [
+   997,
+   974
+  ],
+  "smollm33b": [
+   1200,
+   1200
+  ],
+  "smollm33bbase": [
+   1124,
+   1115
+  ],
+  "smollm360m": [
+   980,
+   956
+  ],
+  "step3": [
+   1350,
+   1367
+  ],
+  "step35flash": [
+   1403,
+   1435
+  ],
+  "step5preview": [
+   1444,
+   1481
+  ],
+  "tinyayaglobal": [
+   1207,
+   1208
+  ],
+  "tmld24varloopresearch": [
+   1360,
+   1395
+  ]
+ }
+}

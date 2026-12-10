@@ -769,7 +769,7 @@ fn without_a_model_the_window_says_so_and_offers_setup() {
 
 #[test]
 #[cfg(any(target_os = "macos", windows))]
-#[ignore = "requires an isolated home and downloads a 1.1 GB chat model"]
+#[ignore = "requires an isolated home and downloads a chat model of about 1 GB"]
 fn installs_a_chat_model_through_the_wizard_and_reopens_the_profile() {
     let home = anvil_setup::first_run::home().unwrap();
     let isolated = std::env::var_os("ANVIL_TEST_SETUP_DIR").map(std::path::PathBuf::from);
@@ -802,8 +802,8 @@ fn installs_a_chat_model_through_the_wizard_and_reopens_the_profile() {
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model to set up")
         .click();
     frames(&mut h, 3);
-    h.get_by_label("Qwen2.5-1.5B-Instruct  ·  1.0 GiB  ·  Download")
-        .click();
+    // The smallest in the list that comes with Anvil.
+    h.get_by_label_contains("Qwen3.5 0.8B").click();
     frames(&mut h, 3);
     let button = h
         .query_by_label("Download and test")

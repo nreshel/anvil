@@ -1,11 +1,25 @@
 use super::*;
 use anvil_llm::CancellationToken;
 use sha2::{Digest, Sha256};
-use std::process::Stdio;
+use std::process::{Command as Program, Stdio};
 use std::time::Duration;
 use tokio::process::Command;
 
-fn utility(name: &str) -> Result<Command> {
+/// A program without a console window of its own.
+fn quiet(path: &Path) -> Program {
+    let mut cmd = Program::new(path);
+    cmd.stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// A program that comes with the system, from where the system keeps it.
+pub(super) fn utility(name: &str) -> Result<Program> {
     let path = if cfg!(windows) {
         PathBuf::from(std::env::var_os("SystemRoot").context("Windows folder unavailable")?)
             .join("System32")
@@ -13,14 +27,7 @@ fn utility(name: &str) -> Result<Command> {
     } else {
         Path::new("/usr/bin").join(name)
     };
-    let mut cmd = Command::new(path);
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    Ok(cmd)
+    Ok(quiet(&path))
 }
 
 fn exe(dir: &Path) -> Option<PathBuf> {
@@ -88,7 +95,14 @@ async fn fetch(
             asset.name
         );
     }
-    let part = dir.join(format!("{}.part", asset.name));
+    let part = dir.join(asset.partial());
+    // Leftovers of an older version of this file can't be continued.
+    for old in entries(dir) {
+        let name = old.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with(&format!("{}.", asset.name)) && name.ends_with(".part") && old != part {
+            fs::remove_file(&old)?;
+        }
+    }
     if part.exists() && part.metadata()?.len() >= asset.bytes {
         if valid(&part, asset, cancel).await? {
             fs::rename(&part, &dest)?;
@@ -100,31 +114,32 @@ async fn fetch(
             asset.name
         );
     }
-    let mut cmd = utility("curl")?;
-    cmd.args([
-        "--disable",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--retry",
-        "2",
-        "--connect-timeout",
-        "15",
-        "--speed-limit",
-        "1024",
-        "--speed-time",
-        "45",
-        "--continue-at",
-        "-",
-        "--output",
-    ])
-    .arg(&part)
-    .arg(&asset.url);
+    let mut cmd = Command::from(utility("curl")?);
+    cmd.kill_on_drop(true)
+        .args([
+            "--disable",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "15",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "45",
+            "--continue-at",
+            "-",
+            "--output",
+        ])
+        .arg(&part)
+        .arg(&asset.url);
     let work = cmd.output();
     tokio::pin!(work);
     let mut tick = tokio::time::interval(Duration::from_millis(350));
@@ -152,8 +167,34 @@ async fn fetch(
     Ok(dest)
 }
 
+/// A llama.cpp that runs here, and what to add when starting it.
+#[derive(Debug)]
+pub(super) struct Runtime {
+    pub(super) path: PathBuf,
+    pub(super) options: String,
+}
+
+/// The options that keep a server's memory in check, of those it has.
+///
+/// Left alone, it keeps up to 8 GiB of earlier conversations, and 32 copies of
+/// the current one to go back to. And on Windows, a file it reads through a
+/// memory map stays in RAM whole, with the part that went to the GPU. A 15 GiB
+/// model on a 16 GB card took 17 GiB of RAM that way, and 6 without.
+pub(super) fn limits(help: &str) -> String {
+    let mut options = vec!["--cache-ram 512", "--ctx-checkpoints 4"];
+    if cfg!(windows) {
+        // Its name before and since late 2026.
+        options.extend(["--load-mode none", "--no-mmap"]);
+    }
+    options.retain(|option| {
+        let name = option.split(' ').next().unwrap_or(option);
+        help.contains(name)
+    });
+    options.join(" ")
+}
+
 /// Runs `server` once, to see that it starts and has the options Anvil uses.
-async fn check(server: &Path) -> Result<()> {
+async fn check(server: PathBuf) -> Result<Runtime> {
     /// Windows' code for "a DLL this program needs isn't on this computer".
     const MISSING_DLL: i32 = 0xC000_0135_u32 as i32;
     const OPTIONS: [&str; 7] = [
@@ -167,11 +208,9 @@ async fn check(server: &Path) -> Result<()> {
         // it all on the CPU unless told otherwise.
         "--fit",
     ];
-    let mut cmd = Command::new(server);
-    cmd.args(crate::server_subcommand(server));
-    cmd.arg("--help").kill_on_drop(true).stdin(Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
+    let mut cmd = Command::from(quiet(&server));
+    cmd.args(crate::server_subcommand(&server));
+    cmd.arg("--help").kill_on_drop(true);
     let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await
         .context("It didn't answer within 15 seconds")??;
@@ -188,7 +227,34 @@ async fn check(server: &Path) -> Result<()> {
         "It doesn't have the options {}",
         missing.join(", ")
     );
-    Ok(())
+    Ok(Runtime {
+        path: server,
+        options: limits(&help),
+    })
+}
+
+/// Which build of llama.cpp a server is: newer ones run newer kinds of model.
+pub(super) fn build_of(server: &Path) -> Option<u32> {
+    let output = quiet(server)
+        .args(crate::server_subcommand(server))
+        .arg("--version")
+        .output()
+        .ok()?;
+    let text = [output.stderr, output.stdout].concat();
+    build_in(&String::from_utf8_lossy(&text))
+}
+
+/// 13056, from "version: 1.1.1-dev (build 13056, commit d7e1e799b)" or the
+/// older "version: 13056 (d7e1e799b)".
+pub(super) fn build_in(text: &str) -> Option<u32> {
+    let version = text
+        .lines()
+        .find_map(|line| line.strip_prefix("version: "))?;
+    let number = version
+        .split_once("(build ")
+        .map_or(version, |(_, build)| build);
+    let digits = number.find(|c: char| !c.is_ascii_digit());
+    number[..digits.unwrap_or(number.len())].parse().ok()
 }
 
 pub(super) async fn prepare(
@@ -196,22 +262,24 @@ pub(super) async fn prepare(
     candidate: &Candidate,
     cancel: &CancellationToken,
     status: &impl Fn(String),
-) -> Result<(PathBuf, Local)> {
+) -> Result<(Runtime, Local)> {
     let runtime = &scan.runtime;
-    let bin = if let Some(installed) = scan.selected_runtime() {
+    let bin = if let Some(installed) = scan.selected_runtime(candidate) {
         status(format!(
             "Checking installed llama.cpp at {}",
             installed.display()
         ));
-        check(installed).await.context("The detected llama.cpp could not run Anvil's server options. Turn off “Use installed llama.cpp” and retry with the catalog runtime")?;
-        installed.to_path_buf()
+        check(installed.to_path_buf()).await.context(
+            "The installed llama.cpp doesn't have the options Anvil uses. Turn off “Use \
+             installed llama.cpp” to use Anvil's own copy",
+        )?
     } else if let Some(binary) = binary(&scan.root, runtime) {
-        binary
+        check(binary).await?
     } else {
         let archive = fetch(&scan.root, runtime, cancel, status).await?;
         let staging = tempfile::tempdir_in(&scan.root)?;
-        let mut tar = utility("tar")?;
-        let out = tar
+        let out = Command::from(utility("tar")?)
+            .kill_on_drop(true)
             .arg("-xf")
             .arg(&archive)
             .arg("-C")
@@ -224,20 +292,28 @@ pub(super) async fn prepare(
             String::from_utf8_lossy(&out.stderr)
         );
         // Checked before it moves into place, and before the far larger model.
-        check(&exe(staging.path()).context("Runtime archive is missing llama-server")?)
+        let found = exe(staging.path()).context("Runtime archive is missing llama-server")?;
+        let checked = check(found)
             .await
             .context("The downloaded llama.cpp doesn't run on this computer")?;
         fs::rename(staging.path(), runtime_dir(&scan.root, runtime))?;
-        binary(&scan.root, runtime).context("Runtime installation incomplete")?
+        Runtime {
+            path: binary(&scan.root, runtime).context("Runtime installation incomplete")?,
+            ..checked
+        }
     };
     let local = match candidate {
         Candidate::Existing(m) => m.clone(),
-        Candidate::Catalog(m) => {
+        Candidate::Download(m) => {
             let dir = scan.root.join("models");
             for asset in &m.files {
                 fetch(&dir, asset, cancel, status).await?;
             }
-            Local::from_file(dir.join(&m.files.first().context("Empty model download")?.name))?
+            let first = m.files.first().context("Empty model download")?;
+            let mut local = Local::from_file(dir.join(&first.name))?;
+            // The list knows more about it than its header says.
+            local.about.shape = Some(m.shape);
+            local
         }
     };
     Ok((bin, local))

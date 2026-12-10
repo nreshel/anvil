@@ -2148,8 +2148,10 @@ README ("Set up a model") says what you see; this is how it decides.
 
 | File (`anvil-setup/src/first_run`) | What it does |
 |---|---|
-| `mod.rs` | measures the computer, finds models and llama.cpp, ranks the choices |
-| `catalog.json` | what Anvil offers to download: file, size, address, checksum |
+| `mod.rs` | measures the computer, finds models and llama.cpp |
+| `list.rs`, `models.json` | the models Anvil can offer (next section), and the list for when there's no connection |
+| `runtimes.json` | the llama.cpp Anvil installs: file, address, checksum, and the kinds of model it runs |
+| `rank.rs` | chooses among them for this computer, and how to run the choice |
 | `install.rs` | downloads, checks, unpacks |
 | `gguf.rs` | reads a model file's header |
 | `probe.rs` | chooses the settings, tests them, saves what passes |
@@ -2176,3 +2178,100 @@ README ("Set up a model") says what you see; this is how it decides.
 | 122 | General chat is its own mode, without tools. | In Ask mode a 1.5B model looked for answers in the project's files. |
 | 123 | `Anvil.exe` contains the C runtime. | A new PC may not have it, and then Anvil can't start to say so. llama.cpp needs it too: setup checks and links to it. |
 | 124 | Unit tests use addresses that can't exist. | A mistake in one made it download a model for real. |
+
+## Model recommendations from online sources (2026-12-10)
+
+Setup offered two models from 2024 for each purpose, and took the largest that fit. New models
+appear every month, and size says little about quality. Now a GitHub job makes a list every day,
+and Anvil picks from it.
+
+| Part | What it does |
+|---|---|
+| `scripts/model-list/build.py` | makes the list: which models there are, how good they are, their files |
+| `.github/workflows/model-list.yml` | runs it every day and puts the list on the branch `model-list` |
+| `first_run/list.rs` | downloads the list, checks every entry |
+| `first_run/rank.rs` | scores each model, in every size and with every setting, for this computer |
+
+### Concepts: bringing scores to one scale
+
+- **Every source has its own scale**: Arena's points are around 1400, GPQA is a percentage.
+  Models that both rank give pairs of scores. The straight line that comes closest to all pairs
+  (least squares) turns one scale into the other.
+- **How well they agree** is the square of the correlation, r²: 1 if the line explains
+  everything, 0 if it explains nothing. It's also the source's weight. On 2026-12-10: MMLU-Pro
+  0.84, GPQA 0.80, Humanity's Last Exam 0.57, LiveBench 0.15.
+- **A maker's own results are a claim.** A 3B model claimed more than models ten times its size.
+  84 models have both claims and an Arena rank. They show what a claim is worth: half a point per
+  point, with size and age counting too. The average miss is 31 points, and that's taken off.
+
+### Concepts: how fast a model will be
+
+- **Memory speed decides.** To write one token, the whole model is read from memory once. A
+  16 GB model on a card that reads 448 GB/s can't do more than 28 tokens/s.
+- **A mixture of experts** reads only a few of its experts for each token: gpt-oss-20b reads a
+  fifth of its file. So it's quick for its size, and its experts can be in RAM while the rest is
+  on the GPU. llama.cpp's `--fit` divides it that way by itself.
+- **Not every layer remembers everything.** In newer models most layers look back a few hundred
+  tokens only, or keep a summary. Counting them like the others asked 60 GB for Gemma 4 31B with
+  32K of context. It takes under 4.
+
+### What the live test found
+
+Ollama's copy of gpt-oss-20b failed the coding check in 5 of 6 tries: instead of a file name it
+wrote thousands of dots. The file has no **chat template**, the text that says how a conversation
+is written down for this model. llama.cpp then guesses a format the model was never trained on.
+Setup now looks for the template before it loads anything.
+
+**Inkling 2 Mini filled the RAM.** It's 15 GiB, most of it on a 16 GB card, yet 0.1 GB of RAM
+stayed free. Two causes, neither of them the model:
+
+- llama.cpp reads a file through a *memory map*: the file appears as memory, and Windows keeps
+  every part that was read. On Windows llama.cpp can't give back the part that went to the GPU
+  when the rest of the file is still in use. `--load-mode none` reads the file normally.
+- It remembers conversations, to skip reading them again: up to 8 GiB of earlier ones and 32
+  copies (*checkpoints*) of the current one. `--cache-ram 512 --ctx-checkpoints 4` limits that.
+
+With both limits it took 5.9 GiB, at the same speed. On Anvil's twelve coding tasks (16 GB card,
+32 GB RAM, 2026-12-10):
+
+| Model | Passed | Tokens/s | RAM left at the lowest |
+|---|---|---|---|
+| Inkling 2 Mini IQ4_XS, one run without the limits on what it remembers | 10 of 12 | 49 | 6.0 GiB |
+| the same, two runs with them, context in 8 bits | 21 of 24 | 50 | 13.6 GiB |
+| gpt-oss-20b, four runs on 2026-12-09 | 28 of 48 | 90 | - |
+| Qwen4 35B in Ollama, 28 attempts on 2026-12-09 | 24 of 28 | 54 to 56 | - |
+
+Arena's order (1451 for Inkling, 1306 for gpt-oss) was right here.
+
+**Tuning beyond that gained little.** With Inkling: 52.3 tokens/s as it is, 54.1 with the
+context in 8 bits (and 0.6 GiB less RAM), 53.9 with less of the card kept free, 55.3 with a
+cache for the experts (and 1.3 GiB more RAM). So setup works out one setting and tests that.
+
+**How much RAM a model needs** can be calculated without loading it: llama.cpp comes with
+`llama-fit-params`. Anvil's own sum stays within 0.5 GiB of it for Inkling and Qwen4. The server
+takes 1.6 to 1.7 GiB more, whatever the model and wherever it is. That was measured with two
+small models on the card, divided, and in RAM. Inkling takes another 1.7 GiB we can't explain;
+the RAM Anvil keeps free covers it.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 125 | A list made once a day on GitHub, not searches by every Anvil. | One place to check and fix, no account or key needed, and nobody learns what computer you have. |
+| 126 | Arena sets the scale. LiveBench and Artificial Analysis aren't used. | LiveBench agreed too little (0.15) and had four home-sized models. Artificial Analysis forbids it. |
+| 127 | Only known labs, and three publishers of files. | A third of the trending models were other people's "uncensored" copies. |
+| 128 | The list never says which program runs, and Anvil builds every address itself. | Whoever changes the list can then at worst offer a bad model from a trusted publisher. |
+| 129 | The job publishes nothing if the new list looks wrong. | Yesterday's list is better than an empty one on a day a site is down. |
+| 130 | The score is the quality, less what compression, waiting and downloading cost. | "The largest that fits" chose 25 GB files for 10 points, and models too slow to code with. |
+| 131 | Measure the RAM, estimate the graphics card from its size. | No system tells a card's speed. A wrong guess changes little, because what fits on a card is quick. |
+| 132 | A file without a chat template isn't offered. | See above. |
+| 133 | Use the sampling settings in the model file, and think briefly. | Its maker knows best. Thinking uses up the reply's tokens, so it leaves no room for the answer. |
+| 134 | If the answer is wrong, ask for tool calls the other way before loading again. | It takes seconds, and models differ. Less context can't make an answer right. |
+| 135 | An installed llama.cpp older than Anvil's isn't used for downloads. | It may not know the newest models. Yours still runs the models you have. |
+| 136 | Compare every size of a model with every context, in 16 and in 8 bits. | "Doesn't fit" was said of models that fit with another size or a shorter context. |
+| 137 | Limit what llama-server remembers, with the options this llama.cpp has. | See above. Decision 108 did it by hand for one PC; now setup does it on every computer. |
+| 138 | Keep a tenth of the RAM free (at least 1.5 GiB), not a fifth. | The need is now calculated with the context and the server, so it needs less margin. |
+| 139 | Name a better model that only lacks free memory, and by how much. Leave out those the computer could never hold. | Otherwise a good model you could run seems to be missing. |
+| 140 | A download costs fewer points on a computer with more memory. | 25 GiB are a lot for a laptop and little for a workstation. |
+| 141 | Speed beyond what's comfortable earns up to 10 points. | With a 24 GB card, a model at 35 tokens/s came 1 point before one as good and several times faster. |
+| 142 | A model file you choose is tuned like the rest. Only its compression stays as it is. | Its header says how much memory the context takes. The list adds what it knows about that model. |

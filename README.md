@@ -28,12 +28,10 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
    llama.cpp and Hugging Face caches, Ollama and LM Studio, or a GGUF file you choose;
    and `llama-server` or `llama serve` in the configuration, on the PATH or from
    Homebrew. It checks that the server has the options Anvil uses.
-3. **Recommends a model**: the largest that fits, and one you have before a download.
-   Downloads come from a list kept with Anvil,
-   [catalog.json](crates/anvil-setup/src/first_run/catalog.json): the publisher's own
-   4-bit files on Hugging Face and one llama.cpp release on GitHub, each with its size
-   and SHA-256 checksum. An interrupted download resumes, and nothing that fails its
-   checksum is used.
+3. **Recommends a model**: the one that's best for your purpose and still quick here. It
+   says why: the model's score, who gave it, where it would run and about how fast. One you
+   have already wins unless a download is clearly better. See
+   [Where the recommendations come from](#where-the-recommendations-come-from).
 4. **Tunes it**: the longest context (up to 32K tokens) whose memory fits beside the
    model, worked out from the model file. If your configuration already has settings for
    the model, those are tried first. Without a GPU that works, it uses the CPU.
@@ -48,6 +46,35 @@ uses that file and leaves setup out.
 
 On a Windows PC that has never had it, llama.cpp needs Microsoft's
 [Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe). Setup says so.
+
+### Where the recommendations come from
+
+A [GitHub job](.github/workflows/model-list.yml) makes a list of models every day, and
+setup downloads it (100 KB) when you open it. Nothing about your computer is sent: Anvil
+compares the list with your computer itself. Offline, it uses the last list it got, or the
+one that came with Anvil.
+
+- **How good a model is** comes from Arena, where people choose the
+  better of two answers without knowing which model wrote them. Arena ranks few small
+  models. For the others, the list uses the test results on their Hugging Face pages,
+  marked down because most come from the model's own maker.
+- **The files** come from Hugging Face, only from Unsloth, ggml-org and bartowski, and only
+  for models of known labs with a license that allows reuse. Each has its size and SHA-256
+  checksum. An interrupted download resumes, and nothing that fails its checksum is used.
+- **llama.cpp** isn't in the list. Anvil itself names the one release it installs
+  ([runtimes.json](crates/anvil-setup/src/first_run/runtimes.json)), so the list can't
+  change which program runs.
+- **What suits your computer** is worked out on your computer. Anvil tries every size of every
+  model, from 8 bits to 2, with contexts from 32K down to 4K tokens, and keeps the combination
+  that's best and still quick in the memory you have free. Models your computer could never
+  hold aren't shown. If a better one would fit with other programs closed, setup says how much
+  memory it lacks. A model file of your own gets the same treatment, in the size it has.
+- **The speed** is an estimate, from your RAM's measured speed and the size of your graphics
+  card. The test then measures it.
+
+Ranking data: [Arena leaderboard dataset](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), rescaled and combined with other
+results by [build.py](scripts/model-list/build.py).
 
 ## Configuration
 
@@ -398,7 +425,7 @@ crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors)
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model
 crates/anvil-gui       the `anvil-gui` window (egui): chats, review and apply, files and editor
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
-scripts/               start the server, smoke test
+scripts/               start the server, smoke test, make the model list
 evals/                 the eval tasks, and the results of each `anvil eval`
 exercises/             small learning programs, one per milestone
 LEARNING.md            concepts, decisions and numbers, one entry per milestone

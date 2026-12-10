@@ -1,6 +1,6 @@
 use std::sync::{Arc, mpsc};
 
-use anvil_setup::first_run::{self, Assessment, Candidate, GIB, Local, Purpose, Verified};
+use anvil_setup::first_run::{self, Assessment, Candidate, GIB, Place, Purpose, Rating, Verified};
 use eframe::egui::{self, Frame, RichText, ScrollArea};
 
 use super::{App, CancellationToken, Mode, Models, dialogs};
@@ -16,6 +16,8 @@ pub(super) struct Setup {
     purpose: Purpose,
     scan: Option<Arc<Assessment>>,
     choices: Vec<Candidate>,
+    /// A better model, and how much memory it lacks.
+    out_of_reach: Option<(Candidate, u64)>,
     selected: usize,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
@@ -40,6 +42,41 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// Where the model runs on this computer, and how fast.
+fn outlook(scan: &Assessment, candidate: &Candidate, purpose: Purpose) -> String {
+    let outlook = scan.outlook(candidate, purpose);
+    let place = match outlook.place {
+        Place::Gpu => "on the GPU",
+        Place::Both => "on the GPU and in RAM",
+        Place::Cpu => "on the CPU",
+    };
+    // Two digits: it's an estimate.
+    let digits = if outlook.speed >= 100.0 { 10.0 } else { 1.0 };
+    let speed = (outlook.speed / digits).round() * digits;
+    let context = outlook.setting.ctx / 1024;
+    format!("{place}  ·  {context}K context  ·  ~{speed} tokens/s")
+}
+
+/// Why the model is worth choosing: how good it is, and who says so.
+fn quality(rating: Option<&Rating>, purpose: Purpose) -> String {
+    let Some(rating) = rating else {
+        return "No ranking has this model".into();
+    };
+    let what = match purpose {
+        Purpose::Chat => "Chat score",
+        Purpose::Coding => "Coding score",
+    };
+    let points = rating.points;
+    if rating.ranked {
+        format!("{what} {points:.0}, from people's votes on Arena")
+    } else if rating.judges.is_empty() {
+        format!("{what} about {points:.0}")
+    } else {
+        let tests = rating.judges.join(" and ");
+        format!("{what} about {points:.0}, from its maker's results in {tests}")
+    }
+}
+
 impl App {
     pub(super) fn open_model_setup(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
@@ -61,7 +98,10 @@ impl App {
             }
         }
         self.handle.spawn_blocking(move || {
-            let result = first_run::home().and_then(|root| Assessment::scan(root, config.as_ref()));
+            // Tests stay off the network.
+            let online = !cfg!(test);
+            let result =
+                first_run::home().and_then(|root| Assessment::scan(root, config.as_ref(), online));
             let _ = worker.send(Event::Scanned(
                 result.map(Arc::new).map_err(|e| format!("{e:#}")),
             ));
@@ -71,6 +111,7 @@ impl App {
             purpose: Purpose::Chat,
             scan: None,
             choices: Vec::new(),
+            out_of_reach: None,
             selected: 0,
             tx,
             rx,
@@ -89,7 +130,7 @@ impl App {
         while let Ok(event) = setup.rx.try_recv() {
             match event {
                 Event::Scanned(Ok(scan)) => {
-                    setup.choices = scan.choices(setup.purpose);
+                    setup.choose_from(&scan);
                     setup.scan = Some(scan);
                 }
                 Event::Scanned(Err(error)) => setup.error = Some(error),
@@ -180,6 +221,9 @@ impl App {
     }
 }
 
+/// Where the scores come from. Its license asks for this credit.
+const ARENA: &str = "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset";
+
 #[derive(PartialEq)]
 enum Choice {
     Test,
@@ -188,6 +232,12 @@ enum Choice {
 }
 
 impl Setup {
+    fn choose_from(&mut self, scan: &Assessment) {
+        self.choices = scan.choices(self.purpose);
+        self.out_of_reach = scan.out_of_reach(self.purpose);
+        self.selected = 0;
+    }
+
     fn contents(&mut self, ui: &mut egui::Ui) {
         let title = if self.passed.is_some() {
             "Your model is ready"
@@ -214,39 +264,53 @@ impl Setup {
         }
         if let Some(scan) = self.scan.clone() {
             self.model_choices(ui, &scan);
-            if let Some(path) = &scan.installed_runtime {
-                let mut use_installed = scan.use_installed_runtime;
+            if let (Some(path), Some(candidate)) =
+                (&scan.installed_runtime, self.choices.get(self.selected))
+            {
+                let mut use_installed = scan.selected_runtime(candidate).is_some();
                 if ui
                     .checkbox(&mut use_installed, "Use installed llama.cpp")
                     .on_hover_text(path.display().to_string())
                     .changed()
                     && let Some(current) = &mut self.scan
                 {
-                    Arc::make_mut(current).use_installed_runtime = use_installed;
+                    Arc::make_mut(current).use_installed_runtime = Some(use_installed);
                     self.error = None;
                 }
             }
             let scan = self.scan.as_ref().unwrap_or(&scan);
             if let Some(candidate) = self.choices.get(self.selected) {
                 let bytes = scan.download_bytes(candidate);
+                let installed = scan.selected_runtime(candidate).is_some();
                 ui.add_space(14.0);
                 if bytes > 0 {
-                    let what = if scan.selected_runtime().is_some() {
+                    let what = if installed {
                         "Download"
                     } else {
                         "Download, llama.cpp included"
                     };
-                    ui.label(format!("{what}  ·  {}", size(bytes)));
-                }
-                let page = candidate.publisher_page();
-                let release = scan.selected_runtime().is_none();
-                // An empty row would still take its height.
-                if page.is_some() || release {
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(url) = page {
-                            ui.hyperlink_to("Qwen on Hugging Face", url);
+                    let details = match candidate {
+                        Candidate::Download(model) => {
+                            format!("  ·  {}  ·  {} license", model.quant, model.license)
                         }
-                        if release {
+                        Candidate::Existing(_) => String::new(),
+                    };
+                    ui.label(format!("{what}  ·  {}{details}", size(bytes)))
+                        .on_hover_text(
+                            "How far the model is compressed: Q8 keeps 8 bits of each number, Q4 \
+                             4. Fewer bits take less memory, and the answers get a little worse.",
+                        );
+                }
+                // An empty row would still take its height.
+                if !candidate.existing() || !installed {
+                    ui.horizontal_wrapped(|ui| {
+                        if let Candidate::Download(model) = candidate {
+                            let files = format!("{} on Hugging Face", model.publisher());
+                            ui.hyperlink_to(files, &model.page);
+                            ui.hyperlink_to("Arena ranking", ARENA)
+                                .on_hover_text("Ranking data from Arena, CC BY 4.0");
+                        }
+                        if !installed {
                             ui.hyperlink_to("llama.cpp release", scan.runtime_release());
                         }
                     });
@@ -337,8 +401,7 @@ impl Setup {
             (Purpose::Coding, "Coding", "Code exploration and edits"),
         ];
         if widgets::segmented(ui, &mut self.purpose, &purposes) {
-            self.choices = scan.choices(self.purpose);
-            self.selected = 0;
+            self.choose_from(scan);
             self.error = None;
         }
         ui.add_space(16.0);
@@ -353,10 +416,10 @@ impl Setup {
             .selected_text(name)
             .show_ui(ui, |ui| {
                 for (i, candidate) in self.choices.iter().enumerate() {
-                    let source = if candidate.existing() {
-                        "On this computer"
-                    } else {
-                        "Download"
+                    let source = match (scan.problem(candidate), candidate.existing()) {
+                        (Some(_), _) => "Doesn't fit now",
+                        (None, true) => "On this computer",
+                        (None, false) => "Download",
                     };
                     let label = format!(
                         "{}  ·  {}  ·  {source}",
@@ -371,31 +434,56 @@ impl Setup {
             .response;
         widgets::name_widget(&picker, egui::Role::ComboBox, "Model to set up");
         if let Some(candidate) = self.choices.get(self.selected) {
-            let source = if candidate.existing() {
-                "Existing model"
-            } else {
-                "4-bit model"
-            };
             let rank = if self.selected == 0 && scan.problem(candidate).is_none() {
                 "Recommended  ·  "
             } else {
                 ""
             };
-            ui.weak(format!(
-                "{rank}{source}  ·  {}  ·  {}",
-                size(candidate.bytes()),
-                scan.fit(candidate)
-            ));
+            ui.weak(format!("{rank}{}", outlook(scan, candidate, self.purpose)));
+            let rating = scan.rating(candidate, self.purpose);
+            ui.weak(quality(rating.as_ref(), self.purpose))
+                .on_hover_text(format!(
+                    "On Arena, people choose the better of two answers without knowing who \
+                     wrote them. 100 points more win about 64% of the time.\n\nModel list of {}",
+                    scan.list_date()
+                ));
+            // What you have is sorted below a better download. Say so, or the
+            // wait looks like the only way.
+            let yours = self.choices.iter().find(|yours| yours.existing());
+            if let (false, Some(yours)) = (candidate.existing(), yours)
+                && let Some(rating) = scan.rating(yours, self.purpose)
+                && scan.problem(yours).is_none()
+            {
+                let points = rating.points;
+                ui.weak(format!("You have {} (about {points:.0})", yours.name()));
+            }
+            if let (0, Some((better, missing))) = (self.selected, &self.out_of_reach) {
+                let points = scan
+                    .rating(better, self.purpose)
+                    .map(|rating| format!(" (about {:.0})", rating.points))
+                    .unwrap_or_default();
+                let why = if better.existing() {
+                    "is already here and would suit you better"
+                } else {
+                    "would suit you better"
+                };
+                ui.weak(format!(
+                    "{}{points} {why}, but needs {} more free memory. Close other programs and \
+                     rescan to use it.",
+                    better.name(),
+                    size(*missing)
+                ));
+            }
         }
         if ui.link("Choose a GGUF file…").clicked()
             && let Some(path) = rfd::FileDialog::new()
                 .add_filter("GGUF models", &["gguf"])
                 .pick_file()
         {
-            match Local::from_file(path) {
+            match scan.model_at(path) {
                 Ok(model) => {
                     self.selected = self.choices.len();
-                    self.choices.push(Candidate::Existing(model));
+                    self.choices.push(model);
                     self.error = None;
                 }
                 Err(error) => self.error = Some(format!("{error:#}")),

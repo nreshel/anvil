@@ -7,7 +7,9 @@ use crate::models::{Host, Machine};
 use crate::{Build, client_for, profile_strategy, sampling_for, tool_settings};
 use anvil_agent::Action;
 use anvil_config::{RouteConfig, StructuredOutput};
-use anvil_llm::{CancellationToken, ChatRequest, Message, Stats, chat_json};
+use anvil_llm::{
+    CancellationToken, ChatRequest, LlmError, Message, Stats, StructuredError, chat_json,
+};
 use anvil_tools::{ToolCall, Toolbox};
 
 pub struct Verified {
@@ -21,66 +23,45 @@ pub struct Verified {
 pub(super) enum Trial {
     /// As your settings file already runs it.
     Yours,
-    /// With this much context; llama.cpp divides the model between GPU and CPU.
-    Automatic { ctx: u32 },
+    /// Like this; llama.cpp divides the model between GPU and CPU.
+    Automatic(Setting),
     /// Without the GPU: for drivers that can't run it.
     CpuOnly { ctx: u32 },
 }
 
-/// The smallest context that leaves a chat or a task some room.
-const SMALLEST: u32 = 4096;
-/// What a coding task needs: the prompt, a file or two, and the reply.
-const USEFUL: u32 = 8192;
+/// Little memory, and nothing a driver might not know.
+const SAFE: Setting = Setting {
+    ctx: rank::SMALLEST,
+    compact: false,
+};
 
-/// What to try, the best first.
-pub(super) fn trials(scan: &Assessment, model: &Local) -> Vec<Trial> {
+/// RAM a model needs when nothing of it goes to the GPU.
+fn ram_without_gpu(scan: &Assessment, model: &Local) -> u64 {
+    let mut scan = scan.clone();
+    scan.vram = 0;
+    scan.ram_for(model.bytes, model.about.shape.as_ref(), SAFE)
+}
+
+/// What to try, the best first. Not several to keep the fastest: on an RTX 5060
+/// Ti they were within 6% of each other, and each has to load the model again.
+pub(super) fn trials(scan: &Assessment, model: &Local, purpose: Purpose) -> Vec<Trial> {
     let yours = model.settings.as_ref().and_then(|s| s.ctx_size).is_some();
-    let ctx = context_for(scan, model);
+    let shape = model.about.shape.as_ref();
+    let setting = scan.plan(model.bytes, shape, purpose).setting;
     let mut trials = Vec::new();
     if yours {
         trials.push(Trial::Yours);
     }
-    trials.push(Trial::Automatic { ctx });
-    if ctx > SMALLEST {
-        trials.push(Trial::Automatic { ctx: SMALLEST });
+    trials.push(Trial::Automatic(setting));
+    if setting != SAFE {
+        trials.push(Trial::Automatic(SAFE));
     }
-    if scan.spare_ram() >= model.bytes + GIB {
+    if scan.spare_ram() >= ram_without_gpu(scan, model) {
         trials.push(Trial::CpuOnly {
-            ctx: ctx.min(SMALLEST),
+            ctx: setting.ctx.min(SAFE.ctx),
         });
     }
     trials
-}
-
-/// The longest useful context whose cache fits beside the weights.
-fn context_for(scan: &Assessment, model: &Local) -> u32 {
-    /// Scratch space for the model's calculations.
-    const WORKSPACE: u64 = GIB / 2;
-    let shape = gguf::shape(&model.path);
-    let cache = |ctx: u32| shape.map(|shape| shape.cache_per_token * u64::from(ctx));
-    let on_gpu = model.bytes <= scan.spare_vram();
-    // What's left once the weights are loaded, where they are loaded.
-    let room = if on_gpu {
-        scan.spare_vram() - model.bytes
-    } else {
-        let in_ram = model.bytes.saturating_sub(scan.spare_vram());
-        scan.spare_ram().saturating_sub(in_ram)
-    };
-    let room = room.saturating_sub(WORKSPACE);
-    let fits = |ctx: u32| cache(ctx).is_some_and(|cache| cache <= room);
-    let ctx = if (on_gpu || UNIFIED) && fits(32768) {
-        32768
-    } else if (on_gpu || UNIFIED) && fits(16384) {
-        16384
-    } else if on_gpu || shape.is_none() || fits(USEFUL) {
-        // On a full GPU, llama.cpp moves a layer to the CPU to make room. On a
-        // CPU, a longer prompt would take minutes to read.
-        USEFUL
-    } else {
-        SMALLEST
-    };
-    let trained = shape.and_then(|shape| shape.trained_context);
-    ctx.min(trained.unwrap_or(u32::MAX))
 }
 
 /// The profile to test, and to save if it passes. `url` comes with the port.
@@ -106,17 +87,28 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
     });
     profile.model.clone_from(&model.name);
     profile.model_path = Some(model.path.clone());
-    profile.temperature = profile.temperature.or(Some(match purpose {
-        Purpose::Chat => 0.6,
-        Purpose::Coding => 0.2,
-    }));
-    profile.top_p = profile.top_p.or(Some(0.9));
+    // Its maker knows best, if the file says.
+    if !model.about.brings_sampling {
+        profile.temperature = profile.temperature.or(Some(match purpose {
+            Purpose::Chat => 0.6,
+            Purpose::Coding => 0.2,
+        }));
+        profile.top_p = profile.top_p.or(Some(0.9));
+    }
+    // Thinking comes out of the reply's tokens: leave room for the answer.
+    if model.about.takes_effort && profile.reasoning_effort.is_none() {
+        profile.reasoning_effort = Some("low".into());
+    }
     profile.load_timeout_secs = profile.load_timeout_secs.or(Some(60));
-    if let Trial::Automatic { ctx } | Trial::CpuOnly { ctx } = trial {
-        profile.ctx_size = Some(ctx);
-        profile.gpu_layers = matches!(trial, Trial::CpuOnly { .. }).then_some(0);
-        profile.cache_type_k = None;
-        profile.cache_type_v = None;
+    let (ctx, gpu_layers, compact) = match trial {
+        Trial::Yours => (profile.ctx_size, profile.gpu_layers, None),
+        Trial::Automatic(setting) => (Some(setting.ctx), None, Some(setting.compact)),
+        Trial::CpuOnly { ctx } => (Some(ctx), Some(0), Some(false)),
+    };
+    (profile.ctx_size, profile.gpu_layers) = (ctx, gpu_layers);
+    if let Some(compact) = compact {
+        let kind = compact.then(|| "q8_0".to_owned());
+        (profile.cache_type_k, profile.cache_type_v) = (kind.clone(), kind);
     }
     // Rounded up to a tenth, so the file is pleasant to read.
     profile.min_free_ram_gb = Some((ram_needed as f64 / GIB as f64 * 10.0).ceil() / 10.0);
@@ -135,7 +127,7 @@ fn free_port() -> Result<u16> {
 /// The settings file with `profile` added for `purpose`.
 pub(super) fn configuration(
     root: &Path,
-    bin: &Path,
+    runtime: &install::Runtime,
     profile: Profile,
     purpose: Purpose,
 ) -> Result<Config> {
@@ -153,7 +145,8 @@ pub(super) fn configuration(
         ];
     }
     config.sandbox.dir = root.join("sandboxes");
-    config.server.binary = bin.into();
+    config.server.binary.clone_from(&runtime.path);
+    config.server.extra_args.clone_from(&runtime.options);
     config.server.port = free_port()?;
     config.server.host = "127.0.0.1".into();
     // The other purpose's model may have been deleted since.
@@ -167,7 +160,7 @@ pub(super) fn configuration(
     }
     // Both models share these limits, so the smaller context sets them.
     let smallest = config.profiles.values().filter_map(|p| p.ctx_size).min();
-    let smallest = smallest.unwrap_or(SMALLEST);
+    let smallest = smallest.unwrap_or(rank::SMALLEST);
     config.agent.reply_max_tokens = (smallest / 4).clamp(1024, 4096);
     // Past 16K, reading the prompt costs more than the extra history is worth.
     config.context.budget_tokens = smallest
@@ -239,10 +232,7 @@ async fn exercise(config: &Config, purpose: Purpose, cancel: &CancellationToken)
     let Action::Tool(call @ ToolCall::ReadFile { .. }) = read.value else {
         anyhow::bail!("Coding check: model did not choose read_file");
     };
-    ensure!(
-        matches!(&call, ToolCall::ReadFile{path,..} if path=="sum.py"),
-        "Coding check: wrong file"
-    );
+    // A wrong path ends here: the toolbox stays inside the temporary project.
     let output = toolbox.run(&call, cancel).await?;
     request.messages.push(Message::assistant(read.json));
     request.messages.push(Message::user(format!("Tool result:\n{}\nUse edit on sum.py to replace a - b with a + b. Preserve the rest of the file.",output.text)));
@@ -250,10 +240,6 @@ async fn exercise(config: &Config, purpose: Purpose, cancel: &CancellationToken)
     let Action::Tool(call @ ToolCall::Edit { .. }) = edit.value else {
         anyhow::bail!("Coding check: model did not choose edit");
     };
-    ensure!(
-        matches!(&call, ToolCall::Edit{path,..} if path=="sum.py"),
-        "Coding check: wrong edit target"
-    );
     toolbox.run(&call, cancel).await?;
     ensure!(
         fs::read_to_string(path)?.trim_end() == "def add(a, b):\n    return a + b",
@@ -275,12 +261,28 @@ struct SlowLoad {
     limit: Duration,
 }
 
+/// The model runs, but its answers are wrong. Less context won't change that.
+#[derive(Debug, thiserror::Error)]
+#[error("{0:#}")]
+struct WrongAnswers(anyhow::Error);
+
+/// False if the server failed rather than the model.
+pub(super) fn answered(error: &anyhow::Error) -> bool {
+    let request = error.downcast_ref::<StructuredError>();
+    !error.is::<LlmError>() && !matches!(request, Some(StructuredError::Llm(_)))
+}
+
+/// Less free memory than this part of it all, and other programs start to
+/// stall.
+const TIGHT: u64 = 12;
+
+/// Loads the model and tests it. Returns the settings that passed.
 async fn run(
-    config: &Config,
+    mut config: Config,
     purpose: Purpose,
     cancel: &CancellationToken,
     status: &impl Fn(String),
-) -> Result<Stats> {
+) -> Result<(Config, Stats)> {
     let server = Server(Host::with_log(
         config.clone(),
         config.sandbox.dir.with_file_name("setup-server.log"),
@@ -301,16 +303,36 @@ async fn run(
         }
         .into(),
     );
-    let stats = tokio::time::timeout(Duration::from_secs(90), exercise(config, purpose, cancel))
-        .await
-        .context("Model test timed out")??;
-    let mut sys = System::new()?;
-    sys.refresh_memory();
-    ensure!(
-        sys.available_memory() >= (sys.total_memory() / 12).max(GIB),
-        "Too little memory remained during the test"
-    );
-    Ok(stats)
+    // Models differ in how they're best asked for a tool call, and none is
+    // right every time. Another try costs seconds, another load a minute.
+    let usual = profile.structured_output;
+    let other = match (purpose, usual) {
+        (Purpose::Chat, _) => usual,
+        (Purpose::Coding, StructuredOutput::Schema) => StructuredOutput::Tools,
+        (Purpose::Coding, StructuredOutput::Tools) => StructuredOutput::Schema,
+    };
+    let mut wrong = anyhow::anyhow!("The model gave no answer");
+    for way in [usual, other] {
+        if let Some(profile) = config.profiles.get_mut(&config.profile) {
+            profile.structured_output = way;
+        }
+        let check = exercise(&config, purpose, cancel);
+        let check = tokio::time::timeout(Duration::from_secs(90), check).await;
+        match check.context("Model test timed out")? {
+            Ok(stats) => {
+                let mut sys = System::new()?;
+                sys.refresh_memory();
+                ensure!(
+                    sys.available_memory() >= (sys.total_memory() / TIGHT).max(GIB),
+                    "Too little memory remained during the test"
+                );
+                return Ok((config, stats));
+            }
+            Err(error) if answered(&error) && !cancel.is_cancelled() => wrong = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(WrongAnswers(wrong).into())
 }
 
 /// `scan` as the computer is now. It runs a program, so not on an async thread.
@@ -342,38 +364,45 @@ pub async fn configure(
             anyhow::bail!("{problem}");
         }
     }
-    let (binary, model) = tokio::select! {
+    let (runtime, model) = tokio::select! {
         result = install::prepare(scan,candidate,cancel,&status) => result?,
         () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
     };
     // A download can take an hour: measure again before loading.
     let now = measured_again(scan).await?;
-    ensure!(
-        now.spare_ram() >= now.ram_for(model.bytes),
-        "Free memory changed during installation. Close other apps and retry."
-    );
+    if let Some(problem) = now.problem(&Candidate::Existing(model.clone())) {
+        anyhow::bail!("{problem}");
+    }
     let mut failure = String::new();
-    for trial in trials(&now, &model) {
+    let mut answers_wrong = false;
+    for trial in trials(&now, &model, purpose) {
+        if answers_wrong && matches!(trial, Trial::Automatic(_)) {
+            continue;
+        }
         let ram = match trial {
-            Trial::CpuOnly { .. } => model.bytes + GIB,
-            Trial::Yours | Trial::Automatic { .. } => now.ram_for(model.bytes),
+            Trial::CpuOnly { .. } => ram_without_gpu(&now, &model),
+            Trial::Yours => now.least_ram(&Candidate::Existing(model.clone())),
+            Trial::Automatic(setting) => {
+                now.ram_for(model.bytes, model.about.shape.as_ref(), setting)
+            }
         };
-        let profile = profile(&model, trial, purpose, ram);
+        // Anvil checks this before every later load, as setup just did.
+        let profile = profile(&model, trial, purpose, ram + now.reserve());
         let ctx = profile.ctx_size.unwrap_or_default();
-        let config = configuration(&scan.root, &binary, profile, purpose)?;
+        let config = configuration(&scan.root, &runtime, profile, purpose)?;
         status(match trial {
             Trial::Yours => format!("Loading {} with your settings", model.name),
-            Trial::Automatic { ctx } => {
+            Trial::Automatic(Setting { ctx, .. }) => {
                 format!("Loading {} with a {ctx} token context", model.name)
             }
             Trial::CpuOnly { .. } => format!("Loading {} without the GPU", model.name),
         });
         let result = tokio::select! {
-            result = run(&config,purpose,cancel,&status) => result,
+            result = run(config, purpose, cancel, &status) => result,
             () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
         };
         match result {
-            Ok(stats) => {
+            Ok((config, stats)) => {
                 ensure!(!cancel.is_cancelled(), "Setup cancelled");
                 let path = save(&scan.root, &config)?;
                 let speed = stats
@@ -397,13 +426,15 @@ pub async fn configure(
             }
             Err(error) if error.is::<SlowLoad>() => return Err(error),
             Err(error) => {
+                // Your own settings may have been the reason.
+                answers_wrong = trial != Trial::Yours && error.is::<WrongAnswers>();
                 failure = format!("{error:#}");
                 status(format!("Trial failed: {failure}"));
             }
         }
     }
-    let runtime_hint = if scan.selected_runtime().is_some() {
-        " You can also turn off “Use installed llama.cpp” to try the catalog runtime."
+    let runtime_hint = if scan.selected_runtime(candidate).is_some() {
+        " You can also turn off “Use installed llama.cpp” to try Anvil's own copy."
     } else {
         ""
     };

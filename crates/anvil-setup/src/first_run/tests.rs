@@ -1,53 +1,279 @@
-use super::probe::{Trial, configuration, profile, save, trials};
+use super::probe::{Trial, answered, configuration, profile, save, trials};
 use super::*;
 
-fn fixture(dir: &Path) -> Assessment {
-    let mut catalog: Catalog = serde_json::from_str(include_str!("catalog.json")).unwrap();
-    // No test here may download a model, even if the code it tests goes wrong.
-    let files = catalog.models.iter_mut().flat_map(|model| &mut model.files);
-    for asset in files.chain(catalog.runtimes.values_mut()) {
-        asset.url = asset.url.replace("https://", "https://example.invalid/");
+/// A model as it's in the list, with files of these sizes.
+fn listed(name: &str, points: f64, shape: gguf::Shape, files: &[(&str, f64)]) -> Model {
+    let rating = Rating {
+        points,
+        judges: vec!["Arena".into()],
+        ranked: true,
+    };
+    let asset = |quant: &str, gib: f64| Asset {
+        name: format!("{name}-{quant}.gguf"),
+        bytes: (gib * GIB as f64) as u64,
+        sha256: "0".repeat(64),
+        // No test here may download a model, even if the code it tests goes wrong.
+        url: "https://example.invalid/model.gguf".into(),
+    };
+    let files = files.iter().map(|(quant, gib)| Files {
+        quant: (*quant).into(),
+        parts: vec![asset(quant, *gib)],
+    });
+    Model {
+        name: name.into(),
+        license: "apache-2.0".into(),
+        page: String::new(),
+        shape,
+        chat: rating.clone(),
+        coding: rating,
+        files: files.collect(),
     }
+}
+
+fn plain() -> gguf::Shape {
+    gguf::Shape {
+        cache_per_token: 32768,
+        trained_context: Some(32768),
+        ..Default::default()
+    }
+}
+
+/// A laptop with an 8 GB card, and three models to choose from.
+fn fixture(dir: &Path) -> Assessment {
+    let experts = gguf::Shape {
+        expert_share: 0.9,
+        experts_used: 0.0625,
+        ..plain()
+    };
     Assessment {
         cpu: String::new(),
         gpu: String::new(),
         ram: 16 * GIB,
         available: 12 * GIB,
         vram: 8 * GIB,
-        disk: 15 * GIB,
+        gpu_speed: gpu_speed(8 * GIB),
+        ram_speed: 60e9,
+        disk: 25 * GIB,
         installed_runtime: None,
-        use_installed_runtime: true,
+        installed_is_current: true,
+        use_installed_runtime: None,
         local: Vec::new(),
-        models: catalog.models,
-        runtime: catalog.runtimes.remove("win-x64-cpu").unwrap(),
+        list: List {
+            built: "2026-12-10".into(),
+            models: vec![
+                listed(
+                    "Large 27B",
+                    1480.0,
+                    plain(),
+                    &[("Q8_0", 27.0), ("Q4_K_M", 16.0)],
+                ),
+                listed(
+                    "Mixture 26B",
+                    1440.0,
+                    experts,
+                    &[("Q8_0", 25.0), ("Q4_K_M", 13.0)],
+                ),
+                listed(
+                    "Middle 9B",
+                    1330.0,
+                    plain(),
+                    &[("Q8_0", 8.9), ("Q4_K_M", 5.4)],
+                ),
+                listed(
+                    "Small 2B",
+                    1230.0,
+                    plain(),
+                    &[("Q8_0", 1.9), ("Q4_K_M", 1.2)],
+                ),
+            ],
+            known: [
+                ("gptoss20b".to_owned(), [1290.0, 1310.0]),
+                ("tiny1b".to_owned(), [1000.0, 1000.0]),
+            ]
+            .into(),
+        },
+        runtime: Asset {
+            name: "llama.zip".into(),
+            bytes: GIB / 32,
+            sha256: "0".repeat(64),
+            url: "https://example.invalid/download/b13056/llama.zip".into(),
+        },
         root: dir.to_owned(),
     }
 }
 
+/// This context, kept in 16 bits or in 8.
+fn with(ctx: u32, compact: bool) -> Trial {
+    Trial::Automatic(Setting { ctx, compact })
+}
+
+fn server(path: &Path) -> install::Runtime {
+    install::Runtime {
+        path: path.to_owned(),
+        options: "--cache-ram 512".into(),
+    }
+}
+
+/// The name and compression of the first choice.
+fn best(scan: &Assessment, purpose: Purpose) -> String {
+    match scan.choices(purpose).remove(0) {
+        Candidate::Existing(model) => model.name,
+        Candidate::Download(model) => format!("{} {}", model.name, model.quant),
+    }
+}
+
 #[test]
-fn ranks_models_by_purpose_and_memory_and_protects_disk_space() {
+#[cfg(not(target_os = "macos"))]
+fn the_best_model_is_the_one_that_is_good_and_quick_here() {
     let dir = tempfile::tempdir().unwrap();
     let mut scan = fixture(dir.path());
-    for purpose in [Purpose::Chat, Purpose::Coding] {
-        let choices = scan.choices(purpose);
-        assert!(choices[0].name().contains("7B"));
-        assert_eq!(
-            choices[0].name().contains("Coder"),
-            purpose == Purpose::Coding
-        );
-    }
-    // Without a GPU, the weights have to fit in RAM.
-    scan.vram = 0;
+    // The mixture's experts fit in RAM, and it stays quick.
+    assert_eq!(best(&scan, Purpose::Coding), "Mixture 26B Q4_K_M");
+    // Not with other programs open: the largest one on the GPU.
     scan.available = 6 * GIB;
-    let choices = scan.choices(Purpose::Coding);
-    assert!(choices[0].name().contains("1.5B"));
-    assert!(scan.problem(&choices[0]).is_none());
-    assert!(scan.problem(&choices[1]).is_some());
+    assert_eq!(best(&scan, Purpose::Coding), "Middle 9B Q4_K_M");
+    // Without a GPU, waiting for the 9B costs more than it's better.
+    (scan.vram, scan.ram_speed) = (0, 25e9);
+    assert_eq!(best(&scan, Purpose::Coding), "Small 2B Q4_K_M");
+    // A large card takes the best one. Its larger file is hardly better, and
+    // 11 GB more to download.
+    (scan.vram, scan.gpu_speed) = (32 * GIB, gpu_speed(32 * GIB));
+    scan.available = 12 * GIB;
+    assert_eq!(best(&scan, Purpose::Coding), "Large 27B Q4_K_M");
+    // Of a small model, less compression costs little.
+    scan.list.models.retain(|model| model.name == "Small 2B");
+    assert_eq!(best(&scan, Purpose::Coding), "Small 2B Q8_0");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn of_two_models_about_as_good_the_faster_one_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.gpu_speed) = (24 * GIB, gpu_speed(24 * GIB));
+    let experts = scan.list.models[1].shape;
+    let models = |slow: f64, quick: f64| {
+        vec![
+            listed("Slow 14B", slow, plain(), &[("Q4_K_M", 8.0)]),
+            listed("Quick 14B A1B", quick, experts, &[("Q4_K_M", 8.0)]),
+        ]
+    };
+    scan.list.models = models(1403.0, 1400.0);
+    assert_eq!(best(&scan, Purpose::Coding), "Quick 14B A1B Q4_K_M");
+    // Clearly better is worth more than speed.
+    scan.list.models = models(1420.0, 1400.0);
+    assert_eq!(best(&scan, Purpose::Coding), "Slow 14B Q4_K_M");
+}
+
+/// The list that comes with Anvil, on computers people have. It changes with
+/// every release, so this holds it to what must stay true.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn ordinary_computers_get_a_usable_first_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtimes: Runtimes = serde_json::from_str(include_str!("runtimes.json")).unwrap();
+    let mut scan = fixture(dir.path());
+    scan.list = list::current(dir.path(), false, &runtimes.architectures).unwrap();
+    scan.disk = 100 * GIB;
+    // RAM and graphics memory in GiB, and RAM speed in GB/s.
+    for (ram, vram, speed) in [
+        (8, 0, 20.0),
+        (16, 0, 35.0),
+        (16, 4, 35.0),
+        (16, 8, 50.0),
+        (32, 0, 75.0),
+        (32, 12, 75.0),
+        (32, 16, 75.0),
+        (64, 24, 80.0),
+        (128, 32, 80.0),
+    ] {
+        (scan.ram, scan.available) = (ram * GIB, ram * GIB * 65 / 100);
+        (scan.vram, scan.gpu_speed) = (vram * GIB * 9 / 10, gpu_speed(vram * GIB));
+        scan.ram_speed = speed * 1e9;
+        for purpose in [Purpose::Chat, Purpose::Coding] {
+            let first = scan.choices(purpose).remove(0);
+            let outlook = scan.outlook(&first, purpose);
+            println!(
+                "{ram} GB, card {vram} GB, {purpose:?}: {} {:.1} GiB {outlook:?}",
+                best(&scan, purpose),
+                first.bytes() as f64 / GIB as f64,
+            );
+            assert_eq!(scan.problem(&first), None);
+            // About as fast as people read.
+            assert!(outlook.speed > 5.0);
+        }
+    }
+}
+
+#[test]
+fn what_doesnt_fit_comes_last_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.available) = (0, 6 * GIB);
+    let choices = scan.choices(Purpose::Chat);
+    assert_eq!(scan.problem(&choices[0]), None);
+    let last = choices.last().unwrap();
+    assert!(scan.problem(last).unwrap().contains("memory"));
+    // Its smallest file: that one comes closest to fitting.
+    assert!(matches!(last, Candidate::Download(model) if model.quant == "Q4_K_M"));
     scan.disk = GIB;
-    assert!(scan.problem(&choices[0]).is_some());
-    scan.disk = 20 * GIB;
-    scan.available = GIB;
-    assert!(scan.problem(&choices[0]).is_some());
+    assert!(scan.problem(&choices[0]).unwrap().contains("disk"));
+}
+
+#[test]
+fn a_model_that_is_here_wins_unless_a_download_is_clearly_better() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.list.models.retain(|model| model.name == "Middle 9B");
+    // 1310 and here, against 1330 less what compression costs.
+    scan.local = vec![local(dir.path(), "gpt-oss-20b-MXFP4", 5.0)];
+    assert_eq!(best(&scan, Purpose::Coding), "gpt-oss-20b-MXFP4");
+    // A tiny one that happens to be here, and one nobody has ranked.
+    for name in ["tiny-1b", "my-own-model"] {
+        scan.local = vec![local(dir.path(), name, 1.0)];
+        assert_eq!(best(&scan, Purpose::Coding), "Middle 9B Q4_K_M", "{name}");
+        assert_eq!(scan.choices(Purpose::Coding).len(), 2);
+    }
+    // The listed file itself, from an earlier setup: not offered twice.
+    scan.local = vec![local(dir.path(), "Middle 9B-Q4_K_M", 5.4)];
+    let choices = scan.choices(Purpose::Coding);
+    assert_eq!(choices.len(), 1);
+    assert!(choices[0].existing());
+}
+
+#[test]
+fn the_estimate_matches_a_measured_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    // gpt-oss-20b on an RTX 5060 Ti: 89 to 94 tokens/s (LEARNING.md).
+    (scan.vram, scan.gpu_speed) = (15 * GIB, gpu_speed(16 * GIB));
+    let mut model = local(dir.path(), "gpt-oss-20b", 12.85);
+    let shape = model.about.shape.as_mut().unwrap();
+    (shape.expert_share, shape.experts_used) = (0.914, 0.125);
+    (shape.cache_per_token, shape.cache_fixed) = (24576, 15_728_640);
+    let outlook = scan.outlook(&Candidate::Existing(model), Purpose::Coding);
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(outlook.place, Place::Gpu);
+        assert!((80.0..100.0).contains(&outlook.speed), "{outlook:?}");
+    }
+    assert!(ram_speed() > 1e9);
+}
+
+#[test]
+fn tables_stay_in_ram() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    // 9 GiB of which 4 are tables: the rest fits on an 8 GB card.
+    let mut model = local(dir.path(), "tables", 9.0);
+    model.about.shape.as_mut().unwrap().table_share = 4.0 / 9.0;
+    let candidate = Candidate::Existing(model);
+    assert_eq!(scan.problem(&candidate), None);
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(scan.outlook(&candidate, Purpose::Chat).place, Place::Gpu);
+    // But the tables need RAM, however large the card.
+    (scan.vram, scan.available) = (24 * GIB, 7 * GIB);
+    assert!(scan.problem(&candidate).is_some());
 }
 
 #[test]
@@ -69,13 +295,13 @@ fn size_estimate_accounts_for_an_interrupted_download() {
     let dir = tempfile::tempdir().unwrap();
     let scan = fixture(dir.path());
     let c = scan.choices(Purpose::Chat).remove(0);
-    let Candidate::Catalog(model) = &c else {
+    let Candidate::Download(model) = &c else {
         unreachable!()
     };
     let before = scan.download_bytes(&c);
     let files = dir.path().join("models");
     fs::create_dir(&files).unwrap();
-    let partial = files.join(format!("{}.part", model.files[0].name));
+    let partial = files.join(model.files[0].partial());
     fs::write(partial, b"GGUF").unwrap();
     assert_eq!(scan.download_bytes(&c), before - 4);
 }
@@ -121,11 +347,11 @@ async fn an_incompatible_installed_runtime_is_detected_before_any_download() {
     });
     fs::write(&config.server.binary, b"invalid executable").unwrap();
     scan.installed_runtime = find_runtime(Some(&config));
+    let candidate = scan.choices(Purpose::Chat).remove(0);
     assert_eq!(
-        scan.selected_runtime(),
+        scan.selected_runtime(&candidate),
         Some(config.server.binary.as_path())
     );
-    let candidate = scan.choices(Purpose::Chat).remove(0);
     assert_eq!(scan.download_bytes(&candidate), candidate.bytes());
     let result = install::prepare(
         &scan,
@@ -141,8 +367,13 @@ async fn an_incompatible_installed_runtime_is_detected_before_any_download() {
             .contains("Use installed llama.cpp")
     );
     assert!(!temp.path().join("models").exists());
-    scan.use_installed_runtime = false;
+    scan.use_installed_runtime = Some(false);
     assert!(scan.download_bytes(&candidate) > candidate.bytes());
+    // An older one may not know a new model, but runs those you have.
+    (scan.use_installed_runtime, scan.installed_is_current) = (None, false);
+    assert_eq!(scan.selected_runtime(&candidate), None);
+    let yours = Candidate::Existing(local(temp.path(), "yours", 1.0));
+    assert!(scan.selected_runtime(&yours).is_some());
 }
 
 #[test]
@@ -167,62 +398,191 @@ fn scopes_model_discovery_to_ggufs_and_ignores_auxiliary_files() {
 /// A model said to be `gib` GiB. Only its header is written.
 fn local(dir: &Path, name: &str, gib: f64) -> Local {
     let path = dir.join(format!("{name}.gguf"));
-    fs::write(&path, gguf::tests::header(&gguf::tests::QWEN_7B)).unwrap();
+    fs::write(
+        &path,
+        gguf::tests::header("qwen2", "", gguf::tests::QWEN_7B),
+    )
+    .unwrap();
     let mut model = Local::from_file(path).unwrap();
     model.bytes = (gib * GIB as f64) as u64;
     model
 }
 
 #[test]
-fn a_model_that_fits_the_gpu_needs_little_ram() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut scan = fixture(dir.path());
-    // A 16 GB card, and 32 GB of RAM with 20 free: a 12.8 GB model is already
-    // here. Counting RAM alone, Anvil offered a 4.4 GB download instead.
-    (scan.ram, scan.available, scan.vram) = (32 * GIB, 20 * GIB, 14 * GIB + GIB / 5);
-    scan.local = vec![local(dir.path(), "gpt-oss-20b", 12.85)];
-    for purpose in [Purpose::Chat, Purpose::Coding] {
-        let best = scan.choices(purpose).remove(0);
-        assert_eq!(best.name(), "gpt-oss-20b");
-        assert_eq!(scan.problem(&best), None);
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(scan.fit(&best), "fits on the GPU");
-    }
-    // Another program has the GPU, and the weights don't fit in RAM either:
-    // the small model is the one that stays quick without a GPU.
-    scan.vram = GIB;
-    let choices = scan.choices(Purpose::Chat);
-    assert_eq!(choices[0].name(), "Qwen2.5-1.5B-Instruct");
-    assert!(scan.problem(choices.last().unwrap()).is_some());
-}
-
-#[test]
-fn the_context_grows_with_the_memory_beside_the_weights() {
+#[cfg(not(target_os = "macos"))]
+fn the_settings_suit_the_memory_beside_the_weights() {
     let dir = tempfile::tempdir().unwrap();
     let mut scan = fixture(dir.path());
     let model = local(dir.path(), "qwen-7b", 4.4);
-    let first = |scan: &Assessment| trials(scan, &model)[0];
-    // Its cache takes 1.75 GiB for 32K tokens.
-    assert_eq!(first(&scan), Trial::Automatic { ctx: 32768 });
+    let all = |scan: &Assessment| trials(scan, &model, Purpose::Coding);
+    // 32K tokens take 1.75 GiB, or 0.93 in 8 bits.
+    assert_eq!(all(&scan)[0], with(32768, false));
     scan.vram = 7 * GIB;
-    assert_eq!(first(&scan), Trial::Automatic { ctx: 16384 });
-    // Full: llama.cpp moves a layer out rather than leave no room for a task.
+    assert_eq!(all(&scan)[0], with(32768, true));
+    // Full: a shorter context keeps more of the model on the GPU.
     scan.vram = 5 * GIB + GIB / 2;
-    assert_eq!(first(&scan), Trial::Automatic { ctx: 8192 });
+    assert_eq!(all(&scan)[0], with(16384, true));
     // No GPU: a long prompt would take minutes to read.
     scan.vram = 0;
-    assert_eq!(first(&scan), Trial::Automatic { ctx: 8192 });
-    let last = trials(&scan, &model).pop();
-    assert_eq!(last, Some(Trial::CpuOnly { ctx: 4096 }));
+    assert_eq!(all(&scan)[0], with(8192, false));
+    assert_eq!(all(&scan).pop(), Some(Trial::CpuOnly { ctx: 4096 }));
     // Too little RAM to hold it without the GPU: don't even try.
-    (scan.vram, scan.available) = (8 * GIB, 6 * GIB);
-    assert_eq!(
-        trials(&scan, &model),
-        [
-            Trial::Automatic { ctx: 32768 },
-            Trial::Automatic { ctx: 4096 }
-        ]
-    );
+    (scan.vram, scan.available) = (8 * GIB, 5 * GIB);
+    assert_eq!(all(&scan), [with(32768, false), with(4096, false)]);
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn experts_in_ram_leave_the_gpu_to_a_long_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.available = 14 * GIB;
+    // 13 GiB on an 8 GB card. Layers in RAM make every token wait for it.
+    let mut model = local(dir.path(), "mixture", 13.0);
+    let plan = |model: &Local| {
+        let shape = model.about.shape.as_ref();
+        scan.plan(model.bytes, shape, Purpose::Coding)
+    };
+    let slow = plan(&model);
+    let shape = model.about.shape.as_mut().unwrap();
+    (shape.expert_share, shape.experts_used) = (0.9, 0.0625);
+    let quick = plan(&model);
+    assert!(quick.speed > 4.0 * slow.speed, "{quick:?}, {slow:?}");
+    assert_eq!(quick.setting.ctx, 32768);
+}
+
+/// What llama.cpp's own calculation (`llama-fit-params`) said on a 16 GB card
+/// with 15010 MiB free.
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn the_memory_needed_matches_llama_cpp() {
+    const MIB: f64 = (1 << 20) as f64;
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.vram = 15010 << 20;
+    let inkling = gguf::Shape {
+        cache_per_token: 32768,
+        cache_fixed: 243 << 20,
+        ..Default::default()
+    };
+    let qwen4 = gguf::Shape {
+        cache_per_token: 20480,
+        cache_fixed: 223 << 20,
+        table_share: 0.403,
+        ..Default::default()
+    };
+    for (shape, bytes, compact, expected) in [
+        (inkling, 15_733_756_512, false, 3211.0),
+        (inkling, 15_733_756_512, true, 2583.0),
+        (qwen4, 36_078_191_648, false, 21380.0),
+        (qwen4, 36_078_191_648, true, 20948.0),
+    ] {
+        let setting = Setting {
+            ctx: 32768,
+            compact,
+        };
+        let ram = scan.ram_for(bytes, Some(&shape), setting) - rank::OVERHEAD;
+        let ram = ram as f64 / MIB;
+        assert!((ram - expected).abs() < 512.0, "{ram:.0}, not {expected}");
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_better_model_just_out_of_reach_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    // The best one fits: nothing to say.
+    assert!(scan.out_of_reach(Purpose::Coding).is_none());
+    scan.available = 6 * GIB;
+    let (better, missing) = scan.out_of_reach(Purpose::Coding).unwrap();
+    assert_eq!(better.name(), "Mixture 26B");
+    assert!((GIB..6 * GIB).contains(&missing), "{missing}");
+    // It's still in the list, but one this computer could never hold isn't.
+    let names = |scan: &Assessment| -> Vec<String> {
+        let choices = scan.choices(Purpose::Coding);
+        choices.iter().map(|c| c.name().to_owned()).collect()
+    };
+    assert!(names(&scan).contains(&"Mixture 26B".to_owned()));
+    (scan.ram, scan.vram, scan.available) = (8 * GIB, 0, 5 * GIB);
+    assert!(!names(&scan).contains(&"Mixture 26B".to_owned()));
+}
+
+#[test]
+fn a_servers_memory_is_limited_with_the_options_it_has() {
+    let new = "--cache-ram N --ctx-checkpoints N --load-mode MODE";
+    let both = "--cache-ram 512 --ctx-checkpoints 4";
+    if cfg!(windows) {
+        assert_eq!(install::limits(new), format!("{both} --load-mode none"));
+        assert_eq!(install::limits("--mmap, --no-mmap"), "--no-mmap");
+    } else {
+        assert_eq!(install::limits(new), both);
+    }
+    assert_eq!(install::limits("--model FNAME"), "");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_file_you_choose_is_tuned_like_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.list.models[1].shape.table_share = 0.05;
+    let choose = |scan: &Assessment, name: &str| {
+        let path = local(dir.path(), name, 1.0).path;
+        let Candidate::Existing(mut model) = scan.model_at(path).unwrap() else {
+            unreachable!()
+        };
+        model.bytes = (4.4 * GIB as f64) as u64;
+        model
+    };
+    // Nobody knows this one: its header says what it needs.
+    let own = choose(&scan, "my-own-model");
+    let first = |scan: &Assessment, model: &Local| trials(scan, model, Purpose::Coding)[0];
+    assert_eq!(first(&scan, &own), with(32768, false));
+    scan.vram = 7 * GIB;
+    assert_eq!(first(&scan, &own), with(32768, true));
+    let candidate = Candidate::Existing(own);
+    assert!(scan.rating(&candidate, Purpose::Coding).is_none());
+    scan.available = 2 * GIB;
+    assert!(scan.problem(&candidate).unwrap().contains("memory"));
+    // Of one in the list, the list knows more than its header.
+    let tables = |model: Local| model.about.shape.unwrap().table_share;
+    assert!(tables(choose(&scan, "Mixture-26B-Q4_K_M")) > 0.0);
+}
+
+#[test]
+fn a_wrong_answer_is_told_from_a_broken_server() {
+    use anvil_llm::{LlmError, StructuredError};
+    assert!(answered(&anyhow::anyhow!("Coding check: wrong")));
+    let mismatch = StructuredError::Schema("bad".into());
+    assert!(answered(&mismatch.into()));
+    assert!(!answered(&LlmError::EndedEarly.into()));
+    assert!(!answered(
+        &StructuredError::Llm(LlmError::EndedEarly).into()
+    ));
+}
+
+#[test]
+fn a_models_own_settings_are_respected() {
+    let dir = tempfile::tempdir().unwrap();
+    let scan = fixture(dir.path());
+    let mut model = local(dir.path(), "model", 1.0);
+    let made = |model: &Local| {
+        let trial = with(8192, false);
+        let made = profile(model, trial, Purpose::Coding, GIB);
+        (made.temperature, made.top_p, made.reasoning_effort)
+    };
+    assert_eq!(made(&model), (Some(0.2), Some(0.9), None));
+    (model.about.brings_sampling, model.about.takes_effort) = (true, true);
+    assert_eq!(made(&model), (None, None, Some("low".into())));
+    // Without a template it can't be used, unless your settings name one.
+    model.about.no_template = true;
+    let problem = |model: &Local| scan.problem(&Candidate::Existing(model.clone()));
+    assert!(problem(&model).unwrap().contains("template"));
+    let mut yours = profile(&model, Trial::Yours, Purpose::Chat, GIB);
+    yours.chat_template_file = Some("template.jinja".into());
+    model.settings = Some(Box::new(yours));
+    assert_eq!(problem(&model), None);
 }
 
 #[test]
@@ -232,7 +592,7 @@ fn your_own_settings_for_a_model_are_tried_first() {
     let mut config: Config = toml::from_str(include_str!("defaults.toml")).unwrap();
     let mut mine = profile(
         &local(dir.path(), "mine", 1.0),
-        Trial::Automatic { ctx: 131072 },
+        with(131_072, false),
         Purpose::Chat,
         GIB,
     );
@@ -247,17 +607,22 @@ fn your_own_settings_for_a_model_are_tried_first() {
     config.profiles.insert("mine".into(), mine);
     let found = configured(&config);
     let model = &found[0];
-    assert_eq!(trials(&scan, model)[0], Trial::Yours);
+    assert_eq!(trials(&scan, model, Purpose::Coding)[0], Trial::Yours);
     let kept = profile(model, Trial::Yours, Purpose::Coding, GIB);
     assert_eq!(kept.ctx_size, Some(131072));
     assert_eq!(kept.cache_type_k.as_deref(), Some("q8_0"));
     // If they don't work here, the sampling is still yours.
-    let fallback = profile(model, trials(&scan, model)[1], Purpose::Coding, GIB);
+    let fallback = profile(
+        model,
+        trials(&scan, model, Purpose::Coding)[1],
+        Purpose::Coding,
+        GIB,
+    );
     assert_eq!(fallback.cache_type_k, None);
     assert_eq!(fallback.temperature, Some(1.0));
     assert_eq!(fallback.reasoning_effort.as_deref(), Some("low"));
     // The measured one is measured again, not kept.
-    assert_ne!(trials(&scan, &found[1])[0], Trial::Yours);
+    assert_ne!(trials(&scan, &found[1], Purpose::Coding)[0], Trial::Yours);
 }
 
 #[test]
@@ -268,10 +633,11 @@ fn setup_repairs_a_broken_settings_file_and_keeps_a_copy() {
     fs::write(&path, "profile = 3").unwrap();
     let model = local(root, "new", 1.0);
     let made = |purpose| {
-        let profile = profile(&model, Trial::Automatic { ctx: 8192 }, purpose, GIB);
-        configuration(root, Path::new("llama-server"), profile, purpose).unwrap()
+        let profile = profile(&model, with(8192, false), purpose, GIB);
+        configuration(root, &server(Path::new("llama-server")), profile, purpose).unwrap()
     };
     let config = made(Purpose::Chat);
+    assert_eq!(config.server.extra_args, "--cache-ram 512");
     assert_eq!(config.agent.reply_max_tokens, 2048);
     assert_eq!(config.context.budget_tokens, 6144);
     assert!(config.route.is_none());
@@ -306,7 +672,7 @@ fn setup_opens_by_itself_only_without_a_model() {
     config.server.binary = server;
     assert!(!has_model(&config));
     let model = local(dir.path(), "here", 1.0);
-    let mut profile = profile(&model, Trial::Automatic { ctx: 8192 }, Purpose::Chat, GIB);
+    let mut profile = profile(&model, with(8192, false), Purpose::Chat, GIB);
     profile.model_path = Some(dir.path().join("elsewhere.gguf"));
     config.profiles.insert("a".into(), profile.clone());
     assert!(!has_model(&config));
@@ -317,12 +683,18 @@ fn setup_opens_by_itself_only_without_a_model() {
 
 #[test]
 fn outside_programs_are_read_correctly() {
-    let two = "1024, NVIDIA T400\n14551, NVIDIA GeForce RTX 5060 Ti\n";
-    assert_eq!(
-        nvidia_free(two),
-        Some(("NVIDIA GeForce RTX 5060 Ti".to_owned(), 14551 << 20))
-    );
+    let two = "1024, 2048, NVIDIA T400\n14551, 16311, NVIDIA GeForce RTX 5060 Ti\n";
+    let card = Graphics {
+        name: "NVIDIA GeForce RTX 5060 Ti".into(),
+        free: 14551 << 20,
+        total: 16311 << 20,
+    };
+    assert_eq!(nvidia_free(two), Some(card));
     assert_eq!(nvidia_free("No devices were found"), None);
+    let new = "load_backend: loaded CUDA\nversion: 1.1.1-dev (build 13056, commit d7e1e799b)\n";
+    assert_eq!(install::build_in(new), Some(13056));
+    assert_eq!(install::build_in("version: 4567 (abcdef0)"), Some(4567));
+    assert_eq!(install::build_in("llama-server"), None);
     let dir = Path::new("models");
     let library = dir.join("manifests/registry.ollama.ai/library");
     assert_eq!(
@@ -337,4 +709,46 @@ fn outside_programs_are_read_correctly() {
         ollama_manifest(dir, "me/mine:1"),
         dir.join("manifests/registry.ollama.ai/me/mine/1")
     );
+}
+
+/// Takes one file from the list through all of setup, for both purposes:
+///
+/// ```text
+/// ANVIL_TEST_SETUP_DIR=C:/somewhere ANVIL_TEST_MODEL="granite 4.2 3b IQ4_XS" \
+///     cargo test -p anvil-setup a_listed_model -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "downloads and runs the model you name"]
+async fn a_listed_model_passes_setup() {
+    let root = PathBuf::from(std::env::var("ANVIL_TEST_SETUP_DIR").unwrap());
+    let wanted = std::env::var("ANVIL_TEST_MODEL").unwrap();
+    // For its llama.cpp.
+    let config = Config::load(Path::new("../../anvil.toml")).ok();
+    let scan = Assessment::scan(root, config.as_ref(), false).unwrap();
+    let files = |model: &Model| -> Vec<_> {
+        let new = |files| Download::new(model, files);
+        model.files.iter().map(new).collect()
+    };
+    let model = (scan.list.models.iter().flat_map(files))
+        .find(|model| format!("{} {}", model.name, model.quant) == wanted)
+        .expect("not in the list");
+    let candidate = Candidate::Download(model);
+    let token = anvil_llm::CancellationToken::new();
+    let mut failed = Vec::new();
+    for purpose in [Purpose::Coding, Purpose::Chat] {
+        println!("{:?}", scan.outlook(&candidate, purpose));
+        let last = std::cell::RefCell::new(String::new());
+        let report = |message: String| {
+            // A download reports three times a second.
+            if *last.borrow() != message {
+                println!("{message}");
+                last.replace(message);
+            }
+        };
+        match configure(&scan, &candidate, purpose, &token, report).await {
+            Ok(done) => println!("{}\n{:?}", done.summary, done.config.profile(None).unwrap()),
+            Err(error) => failed.push(format!("{purpose:?}: {error:#}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
