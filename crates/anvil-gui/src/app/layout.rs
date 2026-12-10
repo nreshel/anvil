@@ -11,7 +11,6 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, Ui, Vec2, Widget, vec2,
 };
 
-use super::workspace::Panel;
 use super::{App, Mode, complete, folder_name, mention, suggest};
 use crate::changes::{self, Request};
 use crate::palette::{Command, Palette};
@@ -35,9 +34,9 @@ const IDEAS: [&str; 4] = [
     "Add a test for ",
 ];
 
-/// The least the thread and the Changes panel can do with.
+/// The least the thread and the side panel can do with.
 const THREAD_MIN: f32 = 420.0;
-const CHANGES_MIN: f32 = 320.0;
+const PANEL_MIN: f32 = 320.0;
 
 impl App {
     /// The whole window, outside in: what's drawn first takes its space
@@ -73,24 +72,25 @@ impl App {
 
         let on_task = self.current.is_some_and(|index| index < self.tasks.len());
         let room = ui.available_width();
-        self.narrow = room < THREAD_MIN + CHANGES_MIN;
-        if (on_task || self.workspace.panel != Panel::Changes) && !self.narrow {
-            let mut show = self.prefs.show_changes;
-            egui::Panel::right("changes")
+        self.narrow = room < THREAD_MIN + PANEL_MIN;
+        if !self.narrow {
+            let mut show = *self.panel_shown();
+            egui::Panel::right("side-panel")
                 .resizable(true)
-                .default_size((room * 0.43).clamp(CHANGES_MIN, 640.0))
-                .size_range(CHANGES_MIN..=(room - THREAD_MIN))
+                .default_size((room * 0.58).min(room - THREAD_MIN).max(PANEL_MIN))
+                .size_range(PANEL_MIN..=(room - THREAD_MIN))
                 .frame(Frame::new().fill(t.bg))
                 .show_collapsible(ui, &mut show, |ui| {
                     fill(ui);
                     self.workspace_panel(ui);
                 });
-            self.prefs.show_changes &= show;
+            // Dragging it shut hides it too.
+            *self.panel_shown() &= show;
         }
         egui::CentralPanel::default()
             .frame(Frame::new().fill(t.bg))
             .show(ui, |ui| {
-                if self.narrow && self.changes_over {
+                if self.narrow && self.panel_over {
                     self.workspace_panel(ui);
                 } else if on_task {
                     self.task(ui, ctx);
@@ -172,37 +172,15 @@ impl App {
     }
 
     fn header(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        let t = theme::of(ui);
-        let shown = *self.changes_shown() && self.workspace.panel == Panel::Changes;
         let Some(task) = self.current.and_then(|index| self.tasks.get(index)) else {
             return;
         };
         let (title, status) = (task.title.clone(), task.status());
-        let (added, removed) = task.review.totals();
         let mut command = None;
-        let mut palette = false;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Right to left: the buttons take their width first, and the
             // title gets what's left.
-            let mut words = Atoms::new((widgets::atom(Icon::Panel, 15.0), "Changes"));
-            if added + removed > 0 {
-                let count = |text: String, color| RichText::new(text).size(12.0).color(color);
-                words.push_right(count(format!("+{added}"), t.good));
-                words.push_right(count(format!("−{removed}"), t.bad));
-            }
-            let toggle = ui
-                .scope(|ui| {
-                    if shown {
-                        ui.visuals_mut().widgets.inactive.weak_bg_fill = t.raised;
-                    }
-                    ui.add(Button::new(words))
-                })
-                .inner
-                .on_hover_text("Show or hide the changes");
-            if toggle.clicked() {
-                command = Some(Command::ToggleChanges);
-            }
-            palette = widgets::icon_button(ui, Icon::Search, "Every command (Ctrl+K)").clicked();
+            command = self.corner(ui);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let text = theme::semibold(&title).size(14.5);
@@ -218,12 +196,41 @@ impl App {
                 widgets::pill(ui, color, theme::status_name(status));
             });
         });
-        if palette {
-            self.palette = Some(Palette::default());
-        }
         if let Some(command) = command {
             self.run(command, ctx);
         }
+    }
+
+    /// The top right corner of every screen: the palette, and the button that
+    /// opens the side panel. While that's closed, the button says how much
+    /// waits in there. For a right-to-left layout.
+    fn corner(&mut self, ui: &mut Ui) -> Option<Command> {
+        let t = theme::of(ui);
+        let shown = *self.panel_shown();
+        let (added, removed) = match self.current.and_then(|index| self.tasks.get(index)) {
+            Some(task) => task.review.totals(),
+            None => (0, 0),
+        };
+        let mut words = Atoms::new(widgets::atom(Icon::Panel, 15.0));
+        if !shown && added + removed > 0 {
+            let count = |text: String, color| RichText::new(text).size(12.0).color(color);
+            words.push_right(count(format!("+{added}"), t.good));
+            words.push_right(count(format!("−{removed}"), t.bad));
+        }
+        let toggle = ui
+            .scope(|ui| {
+                if shown {
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = t.raised;
+                }
+                ui.add(Button::new(words))
+            })
+            .inner
+            .on_hover_text("Show or hide the side panel (Ctrl+B)");
+        widgets::name_widget(&toggle, egui::Role::Button, "Side panel");
+        if widgets::icon_button(ui, Icon::Search, "Every command (Ctrl+K)").clicked() {
+            self.palette = Some(Palette::default());
+        }
+        toggle.clicked().then_some(Command::TogglePanel)
     }
 
     fn sidebar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -267,9 +274,7 @@ impl App {
         }
         ui.add_space(16.0);
         self.project_picker(ui);
-        ui.add_space(8.0);
-        self.workspace_buttons(ui);
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         self.task_list(ui);
         if let Some(command) = command {
             self.run(command, ctx);
@@ -404,7 +409,7 @@ impl App {
                 }
                 self.clear_draft();
                 self.current = Some(index);
-                self.changes_over = false;
+                self.panel_over = false;
                 self.workspace.follow_chat();
             }
         }
@@ -413,10 +418,28 @@ impl App {
     /// The first screen: the composer in the middle, and ideas to start from.
     fn welcome(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let t = theme::of(ui);
+        let mut command = None;
+        egui::Panel::top("welcome-bar")
+            .exact_size(54.0)
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                left: 24,
+                right: 14,
+                top: 0,
+                bottom: 0,
+            }))
+            .show(ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    command = self.corner(ui);
+                });
+            });
+        if let Some(command) = command {
+            self.run(command, ctx);
+        }
         let height_id = Id::unique("welcome height");
         let height: f32 = ui.data(|data| data.get_temp(height_id)).unwrap_or(330.0);
         // A little above the middle, where the eye lands.
-        let above = ((ui.available_height() - height) * 0.42).max(24.0);
+        let above = ((ui.available_height() - height) * 0.38).max(8.0);
         ui.add_space(above);
         let top = ui.cursor().top();
         view::column(ui, 680.0, |ui| {
@@ -860,7 +883,6 @@ impl App {
             Some(Request::Discard) => self.run(Command::Discard, ui.ctx()),
             Some(Request::Undo) => self.run(Command::UndoApply, ui.ctx()),
             Some(Request::Reload) => self.review(Request::Reload),
-            Some(Request::Hide) => *self.changes_shown() = false,
             None => {}
         }
     }

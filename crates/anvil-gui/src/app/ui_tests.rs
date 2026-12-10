@@ -15,6 +15,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
+use super::workspace::Panel;
 use super::{App, Options};
 use crate::changes::Decision;
 use crate::task::Task;
@@ -198,11 +199,11 @@ fn every_screen_fits_every_size() {
     assert!(harness.query_by_label("Apply to my project").is_none());
     harness
         .state_mut()
-        .run(super::Command::ToggleChanges, &egui::Context::default());
+        .run(super::Command::TogglePanel, &egui::Context::default());
     frames(&mut harness, 3);
     picture(&mut harness, "small-6-changes");
     assert!(harness.query_by_label("Apply to my project").is_some());
-    harness.get_by_label("Hide the changes").click();
+    harness.get_by_label("Hide the side panel").click();
     frames(&mut harness, 3);
     assert!(harness.query_by_label("Apply to my project").is_none());
     assert!(
@@ -393,6 +394,8 @@ fn every_symbol_is_in_the_windows_fonts() {
         include_str!("../app.rs"),
         include_str!("dialogs.rs"),
         include_str!("layout.rs"),
+        include_str!("workspace.rs"),
+        include_str!("../terminal.rs"),
         include_str!("../changes.rs"),
         include_str!("../models.rs"),
         include_str!("../palette.rs"),
@@ -589,20 +592,80 @@ fn stopped_chat_continues_and_can_be_edited() {
     picture(&mut h, "multi-chat");
 }
 
+/// The side panel's tools are its tabs, not buttons in the sidebar, and it
+/// opens the same way on every screen.
+#[test]
+fn the_side_panel_holds_every_tool() {
+    let tabs = ["Changes", "Files", "Terminal", "Setup"];
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    frames(&mut h, 4);
+    for tab in tabs {
+        assert!(h.query_by_label(tab).is_none(), "{tab} shows while closed");
+    }
+
+    // A new chat has no changes, so the panel opens on the files.
+    h.get_by_label("Side panel").click();
+    frames(&mut h, 12);
+    assert_eq!(h.state().workspace.panel, Panel::Files);
+    picture(&mut h, "panel-new-chat");
+    for (tab, panel) in tabs.into_iter().zip(Panel::ALL) {
+        h.get_by_label(tab).click();
+        frames(&mut h, 3);
+        assert_eq!(h.state().workspace.panel, panel);
+        picture(&mut h, &format!("panel-{}", tab.to_lowercase()));
+    }
+    h.get_by_label("Hide the side panel").click();
+    frames(&mut h, 12);
+    assert!(h.query_by_label("Setup").is_none());
+
+    // In a chat it's open, on the tab you left it on. The badge and the
+    // button's counts say what waits for you.
+    h.state_mut().workspace.panel = Panel::Changes;
+    h.get_by_label("Send").click();
+    wait_for(&mut h, "approval", |h| {
+        h.query_by_label("Allow once").is_some()
+    });
+    h.get_by_label("Allow once").click();
+    wait_for(&mut h, "end", |h| {
+        h.state().tasks[0].status() == Status::ReadyToReview
+    });
+    assert!(h.query_by_label("Apply to my project").is_some());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    frames(&mut h, 12);
+    assert!(h.query_by_label("Apply to my project").is_none());
+    picture(&mut h, "panel-closed");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+    frames(&mut h, 12);
+    assert!(h.query_by_label("Apply to my project").is_some());
+
+    // Ctrl+N: the changes go with the chat; files would have stayed.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(&mut h, 12);
+    assert!(h.query_by_label("Changes").is_none());
+    h.state_mut().current = Some(0);
+    h.state_mut()
+        .run(super::Command::ShowFiles, &egui::Context::default());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(&mut h, 12);
+    assert!(h.query_by_label("Files").is_some());
+}
+
 #[test]
 fn project_setup_and_file_attachments() {
     let project = tempfile::tempdir().unwrap();
     let mut h = demo(project.path());
     frames(&mut h, 4);
-    h.get_by_label("Instructions, skills, rules and hooks")
-        .click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
     frames(&mut h, 12);
+    h.get_by_label("Setup").click();
+    frames(&mut h, 4);
     h.get_by_label("AGENTS.md").click();
     frames(&mut h, 3);
     h.get_by_label("Save").click();
     frames(&mut h, 4);
     assert!(project.path().join("AGENTS.md").is_file());
-    h.get_by_label("Project files").click();
+    h.get_by_label("Files").click();
     frames(&mut h, 5);
     h.get_by_label("AGENTS.md").click();
     frames(&mut h, 3);

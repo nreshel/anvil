@@ -371,6 +371,59 @@ pub fn ghost_button<'a>(ui: &mut Ui, atoms: impl IntoAtoms<'a>) -> Response {
     })
 }
 
+/// A tab of the side panel: an icon, its name if `words`, and a badge if
+/// something waits there. Its name for screen readers is always there.
+pub fn tab(
+    ui: &mut Ui,
+    icon: Icon,
+    name: &str,
+    words: bool,
+    count: usize,
+    selected: bool,
+) -> Response {
+    let t = theme::of(ui);
+    let label = measure(ui, name, 13.5, Color32::PLACEHOLDER);
+    let badge = measure(ui, &count.to_string(), 11.0, Color32::WHITE);
+    let badge_width = (badge.size().x + 11.0).max(18.0);
+    let mut wide = 11.0 + 15.0 + 11.0;
+    if words {
+        wide += 7.0 + label.size().x;
+    }
+    if count > 0 {
+        wide += 7.0 + badge_width;
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(wide, 32.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, name));
+    let painter = ui.painter();
+    let (fill, ink) = match (selected, response.hovered()) {
+        (true, _) => (t.raised, t.text),
+        (false, true) => (t.hover, t.text),
+        (false, false) => (Color32::TRANSPARENT, t.text_2),
+    };
+    painter.rect_filled(rect, 8.0, fill);
+    if response.has_focus() {
+        let ring = Stroke::new(1.5, t.accent);
+        painter.rect_stroke(rect, 8.0, ring, egui::StrokeKind::Inside);
+    }
+    let middle = rect.center().y;
+    let mut x = rect.left() + 11.0;
+    let place = Rect::from_center_size(pos2(x + 7.5, middle), Vec2::splat(15.0));
+    paint_icon(painter, place, icon, ink);
+    x += 15.0;
+    if words {
+        x += 7.0;
+        let at = pos2(x, middle - label.size().y / 2.0);
+        x += label.size().x;
+        painter.galley(at, label, ink);
+    }
+    if count > 0 {
+        let place = Rect::from_min_size(pos2(x + 7.0, middle - 8.5), vec2(badge_width, 17.0));
+        painter.rect_filled(place, 8.5, t.accent_fill);
+        painter.galley(place.center() - badge.size() / 2.0, badge, Color32::WHITE);
+    }
+    response
+}
+
 /// The main action: filled with the accent color.
 pub fn primary_button<'a>(ui: &mut Ui, atoms: impl IntoAtoms<'a>) -> Response {
     let t = theme::of(ui);

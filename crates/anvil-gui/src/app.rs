@@ -1,12 +1,13 @@
 //! The window: tasks on the left, the thread in the middle with the composer
-//! under it, the Changes panel on the right, the status bar at the bottom.
+//! under it, the side panel on the right, the status bar at the bottom.
 //!
 //! `App::ui` runs every frame. It takes in what the runs sent, then draws
 //! everything from the app's data. Clicks change the data; the next frame
 //! shows the change.
 //!
 //! Here: the app's data, starting runs, the commands. The drawing is in
-//! `layout` (the window's parts) and `dialogs` (Ctrl+K, Settings).
+//! `layout` (the window's parts), `workspace` (the side panel) and `dialogs`
+//! (Ctrl+K, Settings).
 
 mod dialogs;
 mod layout;
@@ -88,8 +89,10 @@ pub struct Prefs {
     /// The two Auto picks from, if not anvil.toml's.
     pub everyday: Option<String>,
     pub coding: Option<String>,
+    /// The side panel is open next to a chat. (It held only the changes once;
+    /// the name stays, so saved settings still load.)
     pub show_changes: bool,
-    /// The Changes panel shows old and new side by side, not one above the
+    /// The Changes tab shows old and new side by side, not one above the
     /// other.
     pub split_diff: bool,
     /// Work in a sandbox when the project is a git repository.
@@ -133,10 +136,10 @@ pub struct App {
     prefs: Prefs,
     tasks: Vec<Task>,
     current: Option<usize>,
-    /// The window has no room for the run and its changes side by side: it
-    /// shows one of them, the changes if `changes_over`.
+    /// The window has no room for the chat and the side panel next to each
+    /// other: it shows one of them, the panel if `panel_over`.
     narrow: bool,
-    changes_over: bool,
+    panel_over: bool,
     composer: String,
     focus_composer: bool,
     attachments: Vec<PathBuf>,
@@ -208,7 +211,7 @@ impl App {
             },
             current: None,
             narrow: false,
-            changes_over: false,
+            panel_over: false,
             composer: String::new(),
             focus_composer: true,
             attachments: Vec::new(),
@@ -263,7 +266,7 @@ impl App {
             return;
         }
         if self.prefs.project.as_ref() != Some(&path) {
-            self.current = None;
+            self.leave_chat();
             self.clear_draft();
             self.workspace.reset();
         }
@@ -296,14 +299,27 @@ impl App {
         self.files_job = Some(job);
     }
 
-    /// Whether the changes show, to read or to change. A wide window
-    /// remembers it; a narrow one starts every task with the run.
-    fn changes_shown(&mut self) -> &mut bool {
+    /// Whether the side panel shows, to read or to change. A wide window
+    /// remembers it for your chats; a narrow one starts every chat without it.
+    fn panel_shown(&mut self) -> &mut bool {
         if self.narrow {
-            &mut self.changes_over
-        } else {
+            &mut self.panel_over
+        } else if self.current.is_some() {
             &mut self.prefs.show_changes
+        } else {
+            &mut self.workspace.on_new_chat
         }
+    }
+
+    /// Back to the New chat screen. The side panel stays if you were using it,
+    /// but not for the changes: a new chat has none.
+    fn leave_chat(&mut self) {
+        if self.current.is_some() {
+            let shown = *self.panel_shown() && self.workspace.panel != workspace::Panel::Changes;
+            self.workspace.on_new_chat = shown;
+        }
+        self.current = None;
+        self.panel_over = false;
     }
 
     fn current_task(&mut self) -> Option<&mut Task> {
@@ -398,7 +414,7 @@ impl App {
                     self.tasks.push(task);
                     self.current = Some(self.tasks.len() - 1);
                 }
-                self.changes_over = false;
+                self.panel_over = false;
                 self.clear_draft();
             }
             Err(error) => self.error = Some(format!("{error:#}")),
@@ -504,13 +520,12 @@ impl App {
         Ok(task)
     }
 
-    /// A palette command, or a request from the Changes panel.
+    /// A palette command, or a request from the side panel.
     fn run(&mut self, command: Command, ctx: &egui::Context) {
         match command {
             Command::NewTask => {
-                self.current = None;
+                self.leave_chat();
                 self.clear_draft();
-                self.changes_over = false;
                 self.workspace.follow_chat();
             }
             Command::Stop => {
@@ -518,9 +533,11 @@ impl App {
                     task.stop();
                 }
             }
-            Command::ToggleChanges => {
-                self.toggle_panel(workspace::Panel::Changes);
-            }
+            Command::TogglePanel => self.toggle_panel(),
+            Command::ShowChanges => self.show_panel(workspace::Panel::Changes),
+            Command::ShowFiles => self.show_panel(workspace::Panel::Files),
+            Command::ShowTerminal => self.show_panel(workspace::Panel::Terminal),
+            Command::ShowSetup => self.show_panel(workspace::Panel::Setup),
             Command::Apply => self.review(Request::Apply),
             Command::Discard => self.review(Request::Discard),
             Command::UndoApply => self.review(Request::Undo),
@@ -595,18 +612,22 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (palette, new_task, send, escape) = ctx.input_mut(|input| {
+        let (palette, new_task, panel, send, escape) = ctx.input_mut(|input| {
             let mut pressed =
                 |key| input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key));
             (
                 pressed(Key::K),
                 pressed(Key::N),
+                pressed(Key::B),
                 pressed(Key::Enter),
                 input.key_pressed(Key::Escape),
             )
         });
         if new_task {
             self.run(Command::NewTask, ctx);
+        }
+        if panel {
+            self.run(Command::TogglePanel, ctx);
         }
         if palette {
             self.palette = match self.palette {

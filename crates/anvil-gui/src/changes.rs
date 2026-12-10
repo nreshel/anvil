@@ -1,4 +1,4 @@
-//! The Changes panel: what a task changed, file by file and side by side.
+//! The Changes tab: what a task changed, file by file and side by side.
 //! You accept or reject each hunk (or a whole file), then apply the rest to
 //! your project.
 //!
@@ -307,8 +307,6 @@ pub enum Request {
     Apply,
     Discard,
     Undo,
-    /// Close the panel.
-    Hide,
 }
 
 /// Where the task stands: what the panel offers.
@@ -324,49 +322,20 @@ pub struct State {
     pub no_sandbox: bool,
 }
 
-/// Draws the panel: a header, the files, the chosen file's diff, and Apply
-/// at the bottom. `split`: the diff side by side.
+/// Draws the tab: the files, the chosen file's diff, and Apply at the bottom.
+/// `split`: the diff side by side.
 pub fn panel(ui: &mut Ui, review: &mut Review, state: State, split: &mut bool) -> Option<Request> {
     let t = theme::of(ui);
     let mut request = None;
-    let bar = |left: i8, right: i8| {
-        Frame::new().fill(t.bg).inner_margin(Margin {
-            left,
-            right,
-            top: 0,
-            bottom: 0,
-        })
-    };
-    egui::Panel::top("changes-header")
-        .exact_size(54.0)
-        .frame(bar(18, 10))
-        .show(ui, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if widgets::icon_button(ui, Icon::ChevronsRight, "Hide the changes").clicked() {
-                    request = Some(Request::Hide);
-                }
-                if review.busy() {
-                    ui.add_space(7.0);
-                    ui.add(egui::Spinner::new().size(15.0).color(t.accent));
-                    ui.add_space(8.0);
-                } else if widgets::icon_button(ui, Icon::Reload, "Reload the changes").clicked() {
-                    request = Some(Request::Reload);
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(theme::semibold("Changes").size(14.5));
-                    if !review.files.is_empty() {
-                        let count = files(review.files.len());
-                        ui.label(RichText::new(count).size(12.5).color(t.text_3));
-                    }
-                });
-            });
-        });
     if state.can_apply || state.can_undo || !review.files.is_empty() {
         egui::Panel::bottom("changes-footer")
             .exact_size(60.0)
-            .frame(bar(18, 14))
+            .frame(Frame::new().fill(t.bg).inner_margin(Margin {
+                left: 18,
+                right: 14,
+                top: 0,
+                bottom: 0,
+            }))
             .show(ui, |ui| {
                 if let Some(clicked) = footer(ui, review, state) {
                     request = Some(clicked);

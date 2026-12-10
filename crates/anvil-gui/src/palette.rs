@@ -7,7 +7,11 @@ use crate::widgets::Icon;
 pub enum Command {
     NewTask,
     Stop,
-    ToggleChanges,
+    TogglePanel,
+    ShowChanges,
+    ShowFiles,
+    ShowTerminal,
+    ShowSetup,
     Apply,
     Discard,
     UndoApply,
@@ -23,7 +27,14 @@ pub enum Command {
 pub const COMMANDS: &[(Command, &str)] = &[
     (Command::NewTask, "New chat"),
     (Command::Stop, "Stop the agent"),
-    (Command::ToggleChanges, "Show or hide the Changes panel"),
+    (Command::TogglePanel, "Show or hide the side panel"),
+    (Command::ShowChanges, "Show the changes"),
+    (Command::ShowFiles, "Show the files"),
+    (Command::ShowTerminal, "Show the terminal"),
+    (
+        Command::ShowSetup,
+        "Show the setup (instructions, skills, rules, hooks)",
+    ),
     (Command::Apply, "Apply the changes to my project"),
     (Command::Discard, "Discard the sandbox"),
     (Command::UndoApply, "Undo the last apply"),
@@ -45,7 +56,8 @@ impl Command {
         use Command::*;
         match self {
             NewTask | Stop => "Task",
-            ToggleChanges | Apply | Discard | UndoApply => "Changes",
+            TogglePanel | ShowChanges | ShowFiles | ShowTerminal | ShowSetup => "Side panel",
+            Apply | Discard | UndoApply => "Changes",
             LoadModel | CloseModel => "Model",
             ModeAsk | ModeAgent | ModeAuto => "Mode",
             Settings | ToggleTheme => "Window",
@@ -57,8 +69,11 @@ impl Command {
         match self {
             NewTask => Icon::Plus,
             Stop | CloseModel => Icon::Stop,
-            ToggleChanges => Icon::Panel,
-            Apply => Icon::Check,
+            TogglePanel => Icon::Panel,
+            ShowChanges | Apply => Icon::Check,
+            ShowFiles => Icon::FolderOpen,
+            ShowTerminal => Icon::Terminal,
+            ShowSetup => Icon::Sliders,
             Discard => Icon::Trash,
             UndoApply => Icon::Undo,
             LoadModel => Icon::Server,
@@ -74,6 +89,7 @@ impl Command {
     pub fn shortcut(self) -> Option<&'static str> {
         match self {
             Command::NewTask => Some("Ctrl N"),
+            Command::TogglePanel => Some("Ctrl B"),
             Command::Stop => Some("Esc"),
             _ => None,
         }

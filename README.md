@@ -251,6 +251,12 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   send a follow-up. Use **New chat** to start over. After a run, use the pencil or
   restore button below a message to rewind the chat and pending sandbox to just before
   that message. Applied and direct project edits stay in place.
+- **The side panel** on the right has a tab for each tool: Changes, Files, Terminal and
+  Setup. The button at the top right (or Ctrl+B) opens and closes it, also in a new chat.
+  While it's closed, that button shows what waits for you, such as `+7 −1`. Drag its edge
+  to resize it. In a small window it takes the chat's place.
+- **Changes** holds the edited files and their diff, unified or split. Keep or reject each
+  hunk or a whole file, then **Apply to my project** (and Undo apply), or Discard.
 - **Files** opens the project or active sandbox. Use **Attach**, the plus button, or
   drag files into Anvil. Text and code attachments share a 24 KB limit. PNG, JPEG and
   WebP images need a vision model. The combined upload limit is 16 MiB per message.
@@ -265,9 +271,6 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   is a tool call that opens to show its output (a failed one opens by itself). A card
   stands out when it needs you: allow a command once or always, answer a question, keep
   going past the step limit.
-- **Right: Changes.** The edited files and their diff, unified or split. Keep or reject each
-  hunk or a whole file, then **Apply to my project** (and Undo apply), or Discard. The
-  Changes button above the run shows and hides it; a narrow window shows one or the other.
 - **Bottom:** the open model, load and close controls, tokens per second, the
   prompt-cache hit rate, the context budget and the GPU's memory.
 
@@ -276,6 +279,7 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 | Enter or Ctrl+Enter | Send |
 | Shift+Enter | Insert a new line |
 | Ctrl+N | New chat |
+| Ctrl+B | Show or hide the side panel |
 | Ctrl+K | Every command, by name |
 | Esc | Close what's open, else stop the agent |
 

@@ -1,15 +1,19 @@
-//! The side panel follows the selected chat. File browsing uses its worktree.
+//! The side panel: Changes, Files, Terminal and Setup, one tab each. It
+//! follows the selected chat. File browsing uses its worktree.
 //! Project instructions are edited in the real project and read on the next turn.
 use super::App;
+use crate::changes::Request;
 use crate::terminal::Terminal;
+use crate::theme;
 use crate::thread::Item;
 use crate::widgets::{self, Icon};
 use anyhow::{Context, Result, ensure};
-use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Align, Frame, Label, Layout, Margin, RichText, ScrollArea, Ui};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+/// The side panel's tabs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Panel {
     #[default]
     Changes,
@@ -18,9 +22,45 @@ pub(super) enum Panel {
     Setup,
 }
 
+impl Panel {
+    pub const ALL: [Panel; 4] = [Panel::Changes, Panel::Files, Panel::Terminal, Panel::Setup];
+
+    fn name(self) -> &'static str {
+        match self {
+            Panel::Changes => "Changes",
+            Panel::Files => "Files",
+            Panel::Terminal => "Terminal",
+            Panel::Setup => "Setup",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Panel::Changes => Icon::Check,
+            Panel::Files => Icon::FolderOpen,
+            Panel::Terminal => Icon::Terminal,
+            Panel::Setup => Icon::Sliders,
+        }
+    }
+
+    fn help(self) -> &'static str {
+        match self {
+            Panel::Changes => "What this chat changed, to review and apply",
+            Panel::Files => "The project's files",
+            Panel::Terminal => "A shell, and the commands Anvil ran",
+            Panel::Setup => "Instructions, skills, rules and hooks",
+        }
+    }
+}
+
+/// A panel narrower than this shows only icons for the tabs you're not on.
+const TIGHT: f32 = 470.0;
+
 #[derive(Default)]
 pub(super) struct Workspace {
     pub panel: Panel,
+    /// The panel is open on the New chat screen.
+    pub on_new_chat: bool,
     dir: PathBuf,
     entries: Vec<(String, bool)>,
     loaded: Option<PathBuf>,
@@ -283,56 +323,88 @@ impl App {
         }
     }
 
-    pub(super) fn toggle_panel(&mut self, panel: Panel) {
-        let show = self.workspace.panel != panel || !*self.changes_shown();
-        self.workspace.panel = panel;
-        *self.changes_shown() = show;
-        self.workspace.message = None;
-        self.workspace.preview = None;
+    /// Opens or closes the side panel, on the tab it was on.
+    pub(super) fn toggle_panel(&mut self) {
+        let show = !*self.panel_shown();
+        *self.panel_shown() = show;
+        // A new chat has no changes: its files say more.
+        if show && self.current.is_none() && self.workspace.panel == Panel::Changes {
+            self.workspace.panel = Panel::Files;
+        }
     }
 
-    pub(super) fn workspace_buttons(&mut self, ui: &mut Ui) {
-        let shown = *self.changes_shown();
-        let width = (ui.available_width() - 4.0) / 2.0;
-        egui::Grid::new("project-tools")
-            .spacing([4.0, 3.0])
-            .show(ui, |ui| {
-                for (panel, icon, label, name) in [
-                    (Panel::Files, Icon::FolderOpen, "Files", "Project files"),
-                    (Panel::Changes, Icon::Panel, "Changes", "Review changes"),
-                    (Panel::Terminal, Icon::Terminal, "Terminal", "Terminal"),
-                    (
-                        Panel::Setup,
-                        Icon::Sliders,
-                        "Setup",
-                        "Instructions, skills, rules and hooks",
-                    ),
-                ] {
-                    let active = shown
-                        && self.workspace.panel == panel
-                        && (panel != Panel::Changes || self.current.is_some());
-                    let button = egui::Button::selectable(
-                        active,
-                        (widgets::atom(icon, 14.0), RichText::new(label).size(12.5)),
-                    )
-                    .frame_when_inactive(active)
-                    .truncate();
-                    let response = ui.add_sized([width, 30.0], button).on_hover_text(name);
-                    widgets::name_widget(&response, egui::Role::Button, name);
-                    if response.clicked() {
-                        self.toggle_panel(panel);
-                    }
-                    if matches!(panel, Panel::Changes | Panel::Setup) {
-                        ui.end_row();
+    /// Opens the side panel on `panel`.
+    pub(super) fn show_panel(&mut self, panel: Panel) {
+        *self.panel_shown() = true;
+        if self.workspace.panel != panel {
+            self.workspace.panel = panel;
+            self.workspace.message = None;
+            self.workspace.preview = None;
+        }
+    }
+
+    /// The strip at the top of the side panel: its tabs, and the button that
+    /// closes it.
+    fn panel_tabs(&mut self, ui: &mut Ui) {
+        let t = theme::of(ui);
+        let tight = ui.available_width() < TIGHT;
+        let on = self.workspace.panel;
+        let task = self.current.and_then(|index| self.tasks.get(index));
+        let waiting = task
+            .filter(|task| task.to_review())
+            .map_or(0, |task| task.review.files.len());
+        let busy = task.is_some_and(|task| task.review.busy());
+        let reviewing = on == Panel::Changes
+            && task.is_some_and(|task| !task.settled && (task.sandbox.is_some() || task.demo));
+        let mut chosen = None;
+        let (mut hide, mut reload) = (false, false);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            hide = widgets::icon_button(ui, Icon::ChevronsRight, "Hide the side panel").clicked();
+            if reviewing && busy {
+                ui.add_space(7.0);
+                ui.add(egui::Spinner::new().size(15.0).color(t.accent));
+                ui.add_space(8.0);
+            } else if reviewing {
+                reload = widgets::icon_button(ui, Icon::Reload, "Reload the changes").clicked();
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                for panel in Panel::ALL {
+                    let count = if panel == Panel::Changes { waiting } else { 0 };
+                    let words = !tight || panel == on;
+                    if widgets::tab(ui, panel.icon(), panel.name(), words, count, panel == on)
+                        .on_hover_text(panel.help())
+                        .clicked()
+                    {
+                        chosen = Some(panel);
                     }
                 }
             });
+        });
+        if let Some(panel) = chosen {
+            self.show_panel(panel);
+        }
+        if hide {
+            *self.panel_shown() = false;
+        }
+        if reload {
+            self.review(Request::Reload);
+        }
     }
 
     pub(super) fn workspace_panel(&mut self, ui: &mut Ui) {
+        egui::Panel::top("panel-tabs")
+            .exact_size(54.0)
+            .frame(Frame::new().inner_margin(Margin::symmetric(10, 0)))
+            .show(ui, |ui| self.panel_tabs(ui));
         let panel = self.workspace.panel;
         let Some(project) = self.prefs.project.clone() else {
-            ui.label("Open a project first.");
+            hint(
+                ui,
+                Icon::FolderOpen,
+                "No project",
+                "Open a folder on the left first.",
+            );
             return;
         };
         let task = self.current.and_then(|i| self.tasks.get(i));
@@ -349,33 +421,11 @@ impl App {
         let root = task
             .and_then(|t| t.sandbox.as_ref())
             .map_or_else(|| project.clone(), |s| s.project());
-        let name = match panel {
-            Panel::Files if root != project => "Sandbox files",
-            Panel::Files => "Project files",
-            Panel::Setup => "Project instructions",
-            Panel::Terminal => "Terminal",
-            Panel::Changes => "Changes",
-        };
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.strong(name);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::icon_button(ui, Icon::Cross, "Hide panel").clicked() {
-                    if self.narrow {
-                        self.changes_over = false;
-                    } else {
-                        self.prefs.show_changes = false;
-                    }
-                }
-            });
-        });
-        ui.separator();
-        egui::Frame::new().inner_margin(10).show(ui, |ui| {
+        Frame::new().inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let w = &mut self.workspace;
             if let Some(error) = &w.message {
-                ui.colored_label(crate::theme::of(ui).bad, error);
+                ui.colored_label(theme::of(ui).bad, error);
             }
             if let Some(file) = &mut w.preview {
                 let mut back = false;
@@ -433,9 +483,38 @@ impl App {
                 }
                 Panel::Terminal => {
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut w.commands, false, "Shell");
-                        ui.selectable_value(&mut w.commands, true, "Agent commands");
+                        let views = [
+                            (false, "Shell", ""),
+                            (true, "Agent commands", "What Anvil ran in this chat"),
+                        ];
+                        widgets::segmented(ui, &mut w.commands, &views);
+                        if w.commands {
+                            return;
+                        }
+                        let Some(term) = &w.terminal else {
+                            return;
+                        };
+                        let (mut add, mut end) = (false, false);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            end = ui.button("End").on_hover_text("Close this shell").clicked();
+                            let words = (widgets::atom(Icon::Plus, 13.0), "Add output to chat");
+                            add = ui.button(words).clicked();
+                        });
+                        if add {
+                            self.composer.push_str(&format!(
+                                "
+Terminal output:
+{}
+",
+                                term.contents()
+                            ));
+                            self.focus_composer = true;
+                        }
+                        if end {
+                            w.terminal = None;
+                        }
                     });
+                    ui.add_space(4.0);
                     if w.commands {
                         ScrollArea::vertical()
                             .id_salt("agent-commands")
@@ -464,8 +543,20 @@ impl App {
                             });
                         return;
                     }
-                    ui.horizontal(|ui| {
-                        if w.terminal.is_none() && ui.button("Start terminal").clicked() {
+                    if let Some(term) = &mut w.terminal {
+                        if term.root != root {
+                            ui.label(
+                                "This shell started in another folder. End it to start one here.",
+                            );
+                        }
+                        term.show(ui);
+                    } else {
+                        let folder = root.display().to_string();
+                        hint(ui, Icon::Terminal, "No shell open", &folder);
+                        ui.add_space(12.0);
+                        let start =
+                            ui.vertical_centered(|ui| ui.button("Start terminal").clicked());
+                        if start.inner {
                             match Terminal::open(&root, ui.ctx().clone()) {
                                 Ok(term) => {
                                     w.terminal = Some(term);
@@ -474,22 +565,6 @@ impl App {
                                 Err(e) => w.message = Some(e.to_string()),
                             }
                         }
-                        if w.terminal.is_some() && ui.button("End terminal").clicked() {
-                            w.terminal = None;
-                        }
-                    });
-                    if let Some(term) = &mut w.terminal {
-                        if term.root != root {
-                            ui.label(
-                                "This shell started in another folder. End it to start one here.",
-                            );
-                        }
-                        if ui.small_button("Add visible output to chat").clicked() {
-                            self.composer
-                                .push_str(&format!("\nTerminal output:\n{}\n", term.contents()));
-                            self.focus_composer = true;
-                        }
-                        term.show(ui);
                     }
                 }
                 Panel::Changes => {
@@ -510,7 +585,12 @@ impl App {
                             }
                         });
                     } else {
-                        ui.label("Select a chat to review its edits.");
+                        hint(
+                            ui,
+                            Panel::Changes.icon(),
+                            "No chat open",
+                            "What a chat changes shows up here, to review and apply.",
+                        );
                     }
                 }
             }
@@ -566,4 +646,18 @@ impl App {
             }
         }
     }
+}
+
+/// What an empty tab says: an icon, what's missing, what to do.
+pub(super) fn hint(ui: &mut Ui, icon: Icon, title: &str, text: &str) {
+    let t = theme::of(ui);
+    ui.add_space(ui.available_height() * 0.28);
+    ui.vertical_centered(|ui| {
+        widgets::icon(ui, icon, 28.0, t.border_strong);
+        ui.add_space(10.0);
+        ui.label(theme::semibold(title).size(14.0).color(t.text_2));
+        ui.add_space(2.0);
+        ui.set_max_width(270.0);
+        ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_3)).wrap());
+    });
 }
