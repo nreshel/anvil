@@ -251,6 +251,10 @@ fn draw(ui: &mut Ui, row: &Row, selected: bool, flat: bool) -> bool {
                 let color = if selected { t.text } else { t.text_2 };
                 if row.name.contains('/') {
                     let mut name = widgets::path_text(ui, &row.name, 13.0);
+                    // As bright as a name without folders in front.
+                    if let Some(last) = name.sections.last_mut() {
+                        last.format.color = color;
+                    }
                     for part in &mut name.sections {
                         part.format.color = fade(part.format.color);
                     }
