@@ -16,6 +16,33 @@ app, with llama.cpp's `llama-server` or Ollama running the model.
 but model setup hasn't been tried on a Mac yet. [LEARNING.md](LEARNING.md) has what we learned
 and decided.
 
+## See it work
+
+A real task on a small sample project, done by gpt-oss-20b on a PC with a 16 GB graphics card.
+It took a little over a minute, loading the model included.
+
+**1. Say what you want.** This program splits a bill between friends, but for $10.00 and three
+people everyone pays $3.33, and a cent is lost.
+
+![Anvil's start screen with the task typed in, and the modes Ask, Agent and Auto under it](docs/demo/1-ask.png)
+
+**2. Anvil works, and asks before it runs a command.** On the left are its steps: it fixed the
+code, added a test and ran the tests after each edit. One edit failed, and it tried again by
+itself. On the right are its changes so far, in a sandbox.
+
+![Anvil asks "Run this command?" with the buttons Allow once, Always allow and Deny](docs/demo/2-approve.png)
+
+**3. You decide what to keep.** The shares are now $3.34, $3.33 and $3.33. Keep or reject each
+change, then choose **Apply to my project**. Your own files stay as they were until then, and
+**Undo apply** takes it back.
+
+![The finished task: a summary on the left, the changed lines on the right, and Apply to my project](docs/demo/3-review.png)
+
+**4. Read and edit the code yourself.** The **Files** tab has the project's files, with what
+Anvil changed marked in green.
+
+![The Files tab with the file tree, an outline and the changed file](docs/demo/4-files.png)
+
 ## Open the desktop app
 
 On Windows, build with stable Rust, Visual Studio C++ Build Tools and the Windows SDK.
@@ -47,6 +74,11 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
    the model, those are tried first. Without a GPU that works, it uses the CPU.
 5. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
    temporary file with Anvil's own tools.
+
+This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
+yet (the lines about the computer are cut off):
+
+<img src="docs/demo/setup.png" width="420" alt="Setup recommends Qwen4 35B A3B, with its score, speed, context and download size">
 
 Only a model that passes is saved, to `~/.anvil/model-setup/anvil.toml`. Run setup again
 for the other purpose, and Anvil uses each for its own tasks. General chat adds a
