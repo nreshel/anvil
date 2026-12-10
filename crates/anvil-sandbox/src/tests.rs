@@ -315,3 +315,91 @@ fn rewind_turn_preserves_prior_edits_and_refuses_dirty_worktrees() {
     assert_eq!(read(&sandbox.project(), "a.txt"), "first\n");
     assert_eq!(read(project.path(), "a.txt"), "hello\n");
 }
+
+#[test]
+fn your_own_edits_are_told_from_the_agents() {
+    let (project, sandboxes) = (repo(), tempfile::tempdir().unwrap());
+    let sandbox = Sandbox::create(project.path(), sandboxes.path()).unwrap();
+    let root = sandbox.project();
+    write(
+        &root,
+        "src/lib.rs",
+        "agent
+",
+    );
+    sandbox.snapshot("step 1: edit src/lib.rs").unwrap();
+    assert!(sandbox.by_hand(None).unwrap().is_empty());
+
+    // You edit two files; only the one you save is in your snapshot.
+    write(
+        &root, "a.txt", "mine
+",
+    );
+    write(
+        &root,
+        "pages/[id].txt",
+        "not a pattern
+",
+    );
+    write(
+        &root,
+        "pages/d.txt",
+        "matches [id]
+",
+    );
+    write(
+        &root,
+        "left-over.txt",
+        "a stopped step
+",
+    );
+    write(
+        &root,
+        "target/out.txt",
+        "ignored
+",
+    );
+    let files = ["a.txt", "pages/[id].txt", "target/out.txt"].map(String::from);
+    assert_eq!(sandbox.save_by_hand(&files).unwrap(), ["target/out.txt"]);
+    assert_eq!(sandbox.by_hand(None).unwrap(), ["a.txt", "pages/[id].txt"]);
+    // Saving the same text again is fine, and changes nothing.
+    let steps = sandbox.steps().unwrap();
+    sandbox.save_by_hand(&files).unwrap();
+    assert_eq!(sandbox.steps().unwrap(), steps);
+
+    // Since a checkpoint: only what came after it.
+    sandbox.snapshot("step 2").unwrap();
+    let checkpoint = sandbox.checkpoint().unwrap();
+    assert!(sandbox.by_hand(Some(&checkpoint)).unwrap().is_empty());
+    write(
+        &root,
+        "src/lib.rs",
+        "agent, and me
+",
+    );
+    sandbox.save_by_hand(&["src/lib.rs".to_string()]).unwrap();
+    assert_eq!(sandbox.by_hand(Some(&checkpoint)).unwrap(), ["src/lib.rs"]);
+
+    let mine = ["a.txt", "pages/[id].txt", "src/lib.rs"];
+    assert_eq!(sandbox.by_hand(None).unwrap(), mine);
+
+    // Both reach your project together, and undo takes both back.
+    sandbox.apply().unwrap();
+    assert_eq!(
+        read(project.path(), "a.txt"),
+        "mine
+"
+    );
+    assert_eq!(
+        read(project.path(), "src/lib.rs"),
+        "agent, and me
+"
+    );
+    assert!(!project.path().join("target/out.txt").exists());
+    undo_apply(project.path()).unwrap();
+    assert_eq!(
+        read(project.path(), "a.txt"),
+        "hello
+"
+    );
+}

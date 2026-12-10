@@ -257,12 +257,24 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   to resize it. In a small window it takes the chat's place.
 - **Changes** holds the edited files and their diff, unified or split. Keep or reject each
   hunk or a whole file, then **Apply to my project** (and Undo apply), or Discard.
-- **Files** opens the project or active sandbox. Use **Attach**, the plus button, or
-  drag files into Anvil. Text and code attachments share a 24 KB limit. PNG, JPEG and
-  WebP images need a vision model. The combined upload limit is 16 MiB per message.
+- **Files** shows the project as a tree: folders open in place, `M` and `A` mark what the
+  chat changed, and what git ignores is dimmed. Open files get tabs, colored code, line
+  numbers and an outline (functions and types, or a document's headings). The chip above
+  the tree says whose files these are: your project's, or this chat's sandbox.
+- **Your own edits:** type in an open file and save it with Ctrl+S. In a sandbox your edit
+  is saved as its own snapshot, so Changes can mark the files you edited (a pencil), and
+  it reaches your project when you apply. In the project itself it's saved there directly.
+  Files are read-only while Anvil works in them. If a file changes on disk under your
+  unsaved edits, you choose which one to keep. Sending, applying, closing a tab and
+  closing the window ask about unsaved edits first, and Anvil is told which files you
+  edited since its last turn.
+- **Attachments:** use **Attach** in Files, the plus button, or drag files into Anvil. Text
+  and code attachments share a 24 KB limit. PNG, JPEG and WebP images need a vision
+  model. The combined upload limit is 16 MiB per message.
 - **Terminal** opens a local shell and lets you add its visible output to a draft.
   **Agent commands** shows commands run through the configured agent shell.
-- **Setup** edits project instructions, skills, command rules and hooks. Anvil reads
+- **Setup** lists what Anvil reads in the project, opens it in the same editor, and adds
+  skills. A dimmed file isn't there yet: open it, edit, and save. Anvil reads
   `AGENTS.md` or `AGENTS.override.md`, `.agents/skills/<name>/SKILL.md` (use `$name`),
   literal `prefix_rule` entries in `.codex/rules/*.rules`, and command hooks in
   `.codex/hooks.json` or `.codex/config.toml`. In writable modes it asks before running
@@ -280,8 +292,11 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 | Shift+Enter | Insert a new line |
 | Ctrl+N | New chat |
 | Ctrl+B | Show or hide the side panel |
+| Ctrl+P | Go to a file by name |
+| Ctrl+S | Save the open file |
 | Ctrl+K | Every command, by name |
-| Esc | Close what's open, else stop the agent |
+| Tab, Shift+Tab | In a file: indent the line or the selected lines, or take that back |
+| Esc | Close what's open or leave the file, else stop the agent |
 
 Settings (at the bottom left) has the theme (dark, light or the system's), the reasoning
 effort, the steps before it asks, the verify command, the sandbox, and the commands that
@@ -347,7 +362,7 @@ crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, 
 crates/anvil-setup     anvil.toml to settings, and which model a task gets (opens and closes models); for both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model
-crates/anvil-gui       the `anvil-gui` window (egui): tasks, threads, review and apply
+crates/anvil-gui       the `anvil-gui` window (egui): chats, review and apply, files and editor
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test
 evals/                 the eval tasks, and the results of each `anvil eval`

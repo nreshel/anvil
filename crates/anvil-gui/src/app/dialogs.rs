@@ -1,4 +1,5 @@
-//! The dialogs over the window: the command palette (Ctrl+K) and Settings.
+//! The dialogs over the window: the command palette (Ctrl+K), Settings, and
+//! the questions before something you can't take back.
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,8 @@ use eframe::egui::{
     RichText, ScrollArea, Stroke, TextEdit, Ui, vec2,
 };
 
-use super::App;
+use super::{After, App, Ask, folder_name};
+use crate::changes::Request;
 use crate::palette;
 use crate::theme::{self, Choice};
 use crate::widgets::{self, Icon};
@@ -36,7 +38,180 @@ fn modal(ctx: &egui::Context, name: &str, top: Option<f32>) -> Modal {
         )
 }
 
+/// What you chose in a [`confirm`] dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answer {
+    Yes,
+    /// The other way to go on: "Don't save".
+    No,
+    Cancel,
+}
+
+/// A question with up to three answers; `None` until you give one. Enter says
+/// yes, but not to something that can't be taken back (`danger`).
+pub(super) fn confirm(
+    ctx: &egui::Context,
+    title: &str,
+    text: &str,
+    yes: &str,
+    no: Option<&str>,
+    danger: bool,
+) -> Option<Answer> {
+    let mut answer = None;
+    let modal = modal(ctx, "confirm", None).show(ctx, |ui| {
+        let t = theme::of(ui);
+        ui.set_width(430.0);
+        Frame::new().inner_margin(24).show(ui, |ui| {
+            ui.label(theme::semibold(title).size(16.0));
+            ui.add_space(8.0);
+            let text = RichText::new(text).size(13.5).color(t.text_2);
+            ui.add(Label::new(text).wrap());
+            ui.add_space(18.0);
+            let size = vec2(ui.available_width(), 32.0);
+            let layout = Layout::right_to_left(Align::Center);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                let mut buttons = vec![(widgets::primary_button(ui, yes), Answer::Yes)];
+                if let Some(no) = no {
+                    buttons.push((ui.button(no), Answer::No));
+                }
+                buttons.push((ui.button("Cancel"), Answer::Cancel));
+                // The keyboard is in here, not in what's behind the dialog.
+                if !buttons.iter().any(|(button, _)| button.has_focus()) {
+                    let first = if danger { buttons.len() - 1 } else { 0 };
+                    buttons[first].0.request_focus();
+                }
+                let clicked = buttons.iter().find(|(button, _)| button.clicked());
+                answer = clicked.map(|(_, answer)| *answer);
+            });
+        });
+    });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(Answer::Cancel);
+    }
+    answer
+}
+
+/// "a.rs", "a.rs and b.rs", "a.rs, b.rs and 3 more".
+pub(super) fn list(files: &[String]) -> String {
+    match files {
+        [] => "no files".to_string(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, rest @ ..] => format!("{one}, {two} and {} more", rest.len()),
+    }
+}
+
 impl App {
+    /// The question in `ask`, and what your answer does.
+    pub(super) fn ask_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.ask.clone() else {
+            return;
+        };
+        let save_first = "Save your edits first?";
+        let (title, text, yes, no) = match &ask {
+            Ask::Close(root, _, path) => (
+                save_first,
+                format!(
+                    "{} has edits you haven't saved. Closing it throws them away.",
+                    super::files::relative(root, path)
+                ),
+                "Save",
+                Some("Don't save"),
+            ),
+            Ask::Apply => (
+                save_first,
+                format!(
+                    "You have unsaved edits in {}. Only what's saved is applied.",
+                    list(&self.unsaved_here(false))
+                ),
+                "Save and apply",
+                None,
+            ),
+            Ask::Discard => (
+                "Discard this chat's changes?",
+                self.discard_text(),
+                "Discard",
+                None,
+            ),
+            Ask::Send => {
+                let files = list(&self.unsaved_here(true));
+                let mut text =
+                    format!("You have unsaved edits in {files}. Anvil only sees what's saved.");
+                if self.current.is_none() {
+                    text.push_str(
+                        " Without them, they stay open in your project's files: New chat takes you back there.",
+                    );
+                }
+                (save_first, text, "Save and send", Some("Send without them"))
+            }
+            Ask::Quit => (
+                "Save your edits before you close Anvil?",
+                format!(
+                    "You have unsaved edits in {}.",
+                    list(&self.unsaved(|_| true))
+                ),
+                "Save all and close",
+                Some("Close without saving"),
+            ),
+        };
+        let danger = ask == Ask::Discard;
+        let Some(answer) = confirm(ctx, title, &text, yes, no, danger) else {
+            return;
+        };
+        self.ask = None;
+        match (ask, answer) {
+            (_, Answer::Cancel) => {}
+            (Ask::Close(root, setup, path), answer) => {
+                let close = answer == Answer::No || self.save_file(&root, setup, &path);
+                if close && let Some(desk) = self.workspace.at(&root, setup) {
+                    desk.close(&path);
+                }
+            }
+            (Ask::Apply, _) => {
+                // Your edits get their snapshot first: `go_on` applies then.
+                if self.save_here(false) {
+                    self.after = self.current.map(|index| (index, After::Apply));
+                }
+            }
+            (Ask::Discard, _) => self.review(Request::Discard),
+            (Ask::Send, Answer::No) => self.send(ctx, true),
+            (Ask::Send, _) => {
+                if self.save_here(true) {
+                    self.send(ctx, false);
+                }
+            }
+            (Ask::Quit, answer) => {
+                if answer == Answer::No || self.save_all(|_| true) {
+                    self.quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// What goes away with the current chat's sandbox.
+    fn discard_text(&self) -> String {
+        let task = self.current.and_then(|index| self.tasks.get(index));
+        let Some(task) = task else {
+            return String::new();
+        };
+        let mut text = format!(
+            "The sandbox and everything in it goes away, and that can't be undone. {} stays as it is.",
+            folder_name(&task.project)
+        );
+        let root = task.root();
+        let files = task.review.files.iter().filter(|file| file.by_hand);
+        let mut yours: Vec<String> = files.map(|file| file.path.clone()).collect();
+        yours.extend(self.unsaved(|desk| !desk.setup && desk.root == root));
+        yours.sort();
+        yours.dedup();
+        if !yours.is_empty() {
+            let yours = list(&yours);
+            text.push_str(&format!("\n\nThat includes your own edits in {yours}."));
+        }
+        text
+    }
+
     pub(super) fn palette(&mut self, ctx: &egui::Context) {
         let Some(palette) = &mut self.palette else {
             return;

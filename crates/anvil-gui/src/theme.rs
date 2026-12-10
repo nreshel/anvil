@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::code::Paint;
 use crate::thread::Status;
 
 /// The one accent color, for painting (the status meter, spinners).
@@ -79,6 +80,26 @@ pub struct Tokens {
     pub removed_strong: Color32,
     pub added: Color32,
     pub added_strong: Color32,
+    /// The editor's code colors. Comments use `text_3`.
+    pub keyword: Color32,
+    pub type_name: Color32,
+    pub function: Color32,
+    pub string: Color32,
+    pub number: Color32,
+}
+
+impl Tokens {
+    /// The color of a piece of code.
+    pub fn paint(&self, paint: Paint) -> Color32 {
+        match paint {
+            Paint::Comment => self.text_3,
+            Paint::Keyword => self.keyword,
+            Paint::Type => self.type_name,
+            Paint::Function => self.function,
+            Paint::Text => self.string,
+            Paint::Number => self.number,
+        }
+    }
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -115,6 +136,11 @@ pub fn tokens(dark: bool) -> Tokens {
             removed_strong: tint(bad, 84),
             added: tint(good, 34),
             added_strong: tint(good, 84),
+            keyword: rgb(0xD19AD6),
+            type_name: rgb(0x74B5EA),
+            function: rgb(0xE3C278),
+            string: rgb(0x9CCB8A),
+            number: rgb(0xE79A7B),
         }
     } else {
         let (good, bad) = (rgb(0x1E8A43), rgb(0xC62F2F));
@@ -142,6 +168,11 @@ pub fn tokens(dark: bool) -> Tokens {
             removed_strong: tint(rgb(0xE04040), 74),
             added: tint(rgb(0x30A050), 32),
             added_strong: tint(rgb(0x30A050), 80),
+            keyword: rgb(0x8A3A99),
+            type_name: rgb(0x1D67B5),
+            function: rgb(0x7A5A00),
+            string: rgb(0x1F7A3D),
+            number: rgb(0xB3431A),
         }
     }
 }
@@ -376,6 +407,11 @@ mod tests {
                 assert!(contrast(t.text_2, background) > 5.0, "dark: {dark}");
                 // Hints, at 12 points: at least 3.5 to 1.
                 assert!(contrast(t.text_3, background) > 3.5, "dark: {dark}");
+            }
+            use Paint::{Function, Keyword, Number, Text, Type};
+            for paint in [Keyword, Type, Function, Text, Number] {
+                let color = t.paint(paint);
+                assert!(contrast(color, t.code) > 4.5, "{paint:?}, dark: {dark}");
             }
             assert!(
                 contrast(Color32::WHITE, t.accent_fill) > 3.4,

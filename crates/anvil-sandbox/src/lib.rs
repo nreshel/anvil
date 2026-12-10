@@ -117,6 +117,9 @@ pub struct Info {
     pub files: usize,
 }
 
+/// The message of a snapshot that holds your own edits, not the agent's.
+const BY_HAND: &str = "Anvil: edited by hand";
+
 /// The branch each sandbox works on.
 pub fn branch(id: &str) -> String {
     format!("anvil/{id}")
@@ -383,6 +386,60 @@ impl Sandbox {
             std::fs::create_dir_all(folder).map_err(io(folder))?;
         }
         std::fs::write(&file, contents).map_err(io(&file))
+    }
+
+    // --- Your own edits in the sandbox (the window's Files tab) ---
+
+    /// Saves files you edited yourself as a snapshot of their own, so they can
+    /// be told from the agent's work. `files` are paths from the repository's
+    /// top folder. Returns the ones git ignores: those stay in the sandbox and
+    /// are never applied.
+    pub fn save_by_hand(&self, files: &[String]) -> Result<Vec<String>, SandboxError> {
+        // Literal: `pages/[id].tsx` is a name here, not a pattern.
+        let command = ["--literal-pathspecs", "add", "--"];
+        let (mut ignored, mut add) = (Vec::new(), command.to_vec());
+        for file in files {
+            // `check-ignore` says nothing about a file git tracks already.
+            if git(&self.worktree, &["check-ignore", "--quiet", "--", file]).is_ok() {
+                ignored.push(file.clone());
+            } else {
+                add.push(file);
+            }
+        }
+        if add.len() == command.len() {
+            return Ok(ignored);
+        }
+        git(&self.worktree, &add)?;
+        let staged = git_bytes(
+            &self.worktree,
+            &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+        )?;
+        if !staged.is_empty() {
+            git::commit(&self.worktree, BY_HAND)?;
+        }
+        Ok(ignored)
+    }
+
+    /// The files you edited yourself since `since` (a [`Sandbox::checkpoint`]),
+    /// or since the starting point.
+    pub fn by_hand(&self, since: Option<&str>) -> Result<Vec<String>, SandboxError> {
+        let range = format!("{}..HEAD", since.unwrap_or(&self.base));
+        let mut files = paths(&git_bytes(
+            &self.worktree,
+            &[
+                "log",
+                "--format=",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "--fixed-strings",
+                &format!("--grep={BY_HAND}"),
+                &range,
+            ],
+        )?);
+        files.sort();
+        files.dedup();
+        Ok(files)
     }
 
     /// Removes the sandbox: its folder, its branch and its starting point.

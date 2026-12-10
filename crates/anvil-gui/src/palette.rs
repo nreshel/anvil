@@ -12,6 +12,8 @@ pub enum Command {
     ShowFiles,
     ShowTerminal,
     ShowSetup,
+    GoToFile,
+    SaveFile,
     Apply,
     Discard,
     UndoApply,
@@ -35,6 +37,8 @@ pub const COMMANDS: &[(Command, &str)] = &[
         Command::ShowSetup,
         "Show the setup (instructions, skills, rules, hooks)",
     ),
+    (Command::GoToFile, "Go to a file"),
+    (Command::SaveFile, "Save the open file"),
     (Command::Apply, "Apply the changes to my project"),
     (Command::Discard, "Discard the sandbox"),
     (Command::UndoApply, "Undo the last apply"),
@@ -57,6 +61,7 @@ impl Command {
         match self {
             NewTask | Stop => "Task",
             TogglePanel | ShowChanges | ShowFiles | ShowTerminal | ShowSetup => "Side panel",
+            GoToFile | SaveFile => "Files",
             Apply | Discard | UndoApply => "Changes",
             LoadModel | CloseModel => "Model",
             ModeAsk | ModeAgent | ModeAuto => "Mode",
@@ -72,6 +77,8 @@ impl Command {
             TogglePanel => Icon::Panel,
             ShowChanges | Apply => Icon::Check,
             ShowFiles => Icon::FolderOpen,
+            GoToFile => Icon::Search,
+            SaveFile => Icon::File,
             ShowTerminal => Icon::Terminal,
             ShowSetup => Icon::Sliders,
             Discard => Icon::Trash,
@@ -90,6 +97,8 @@ impl Command {
         match self {
             Command::NewTask => Some("Ctrl N"),
             Command::TogglePanel => Some("Ctrl B"),
+            Command::GoToFile => Some("Ctrl P"),
+            Command::SaveFile => Some("Ctrl S"),
             Command::Stop => Some("Esc"),
             _ => None,
         }

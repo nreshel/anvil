@@ -6,10 +6,11 @@
 //! shows the change.
 //!
 //! Here: the app's data, starting runs, the commands. The drawing is in
-//! `layout` (the window's parts), `workspace` (the side panel) and `dialogs`
-//! (Ctrl+K, Settings).
+//! `layout` (the window's parts), `workspace` (the side panel), `files` (its
+//! Files and Setup tabs) and `dialogs` (Ctrl+K, Settings, questions).
 
 mod dialogs;
+mod files;
 mod layout;
 mod workspace;
 
@@ -126,6 +127,40 @@ impl Default for Prefs {
     }
 }
 
+/// Going back to an earlier message: what the dialog asks about.
+struct Restore {
+    chat: usize,
+    /// The message, in the chat's items.
+    index: usize,
+    /// Put it back in the composer.
+    edit: bool,
+    /// Files you edited yourself since then: that goes too.
+    edits_lost: Vec<String>,
+}
+
+/// A question about what you were just doing, in a dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ask {
+    /// Close a file with unsaved edits: the folder of its desk, whether
+    /// that's Setup's, and the file.
+    Close(PathBuf, bool, PathBuf),
+    /// Apply, with unsaved edits that would stay out.
+    Apply,
+    Discard,
+    /// Send, with unsaved edits the agent wouldn't see.
+    Send,
+    /// Close the window, with unsaved edits.
+    Quit,
+}
+
+/// What to do once the current chat's background work is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    /// `true`: unsaved edits may stay behind.
+    Send(bool),
+    Apply,
+}
+
 pub struct App {
     /// Owned here so it lives as long as the window; taken on exit.
     runtime: Option<Runtime>,
@@ -144,8 +179,12 @@ pub struct App {
     focus_composer: bool,
     attachments: Vec<PathBuf>,
     workspace: workspace::Workspace,
-    restore: Option<(usize, usize, bool)>,
-    send_after_stop: Option<usize>,
+    restore: Option<Restore>,
+    ask: Option<Ask>,
+    /// For which chat, and what.
+    after: Option<(usize, After)>,
+    /// You said to close the window, unsaved edits or not.
+    quit: bool,
     /// The project's files, for @ suggestions.
     files: Vec<String>,
     files_job: Option<oneshot::Receiver<Vec<String>>>,
@@ -217,7 +256,9 @@ impl App {
             attachments: Vec::new(),
             workspace: Default::default(),
             restore: None,
-            send_after_stop: None,
+            ask: None,
+            after: None,
+            quit: false,
             files: Vec::new(),
             files_job: None,
             palette: None,
@@ -268,7 +309,7 @@ impl App {
         if self.prefs.project.as_ref() != Some(&path) {
             self.leave_chat();
             self.clear_draft();
-            self.workspace.reset();
+            self.workspace.close_terminal();
         }
         self.prefs.projects.retain(|known| known != &path);
         self.prefs.projects.insert(0, path.clone());
@@ -291,8 +332,15 @@ impl App {
             }
         }
 
+        self.list_files();
+    }
+
+    /// Lists the project's files for the @ suggestions, in the background.
+    fn list_files(&mut self) {
+        let Some(root) = self.prefs.project.clone() else {
+            return;
+        };
         let (done, job) = oneshot::channel();
-        let root = path.clone();
         self.handle.spawn_blocking(move || {
             let _ = done.send(project_files(&root, 20_000));
         });
@@ -350,13 +398,14 @@ impl App {
         self.composer.clear();
         self.attachments.clear();
         self.restore = None;
-        self.send_after_stop = None;
+        self.after = None;
         self.error = None;
         self.focus_composer = true;
     }
 
-    /// Starts a task from the composer's text.
-    fn send(&mut self, ctx: &egui::Context) {
+    /// Starts a turn from the composer's text. `leave`: without the edits you
+    /// haven't saved; else it asks about those first.
+    fn send(&mut self, ctx: &egui::Context, leave: bool) {
         let text = self.composer.trim().to_string();
         if text.is_empty() {
             return;
@@ -364,7 +413,7 @@ impl App {
         if let Some(index) = self.current
             && self.tasks[index].stopping()
         {
-            self.send_after_stop = Some(index);
+            self.after = Some((index, After::Send(leave)));
             return;
         }
         if self.tasks.iter().any(Task::running) {
@@ -381,15 +430,22 @@ impl App {
             self.error = Some("Open a project folder first, on the left.".into());
             return;
         };
-        if self
-            .current_task()
-            .is_some_and(|task| task.review.working())
-        {
-            self.error = Some("Wait for the review operation to finish.".into());
+        if !leave && !self.unsaved_here(true).is_empty() {
+            self.ask = Some(Ask::Send);
             return;
         }
+        // Your edits become a snapshot first (or the changes are still on
+        // their way to your project): a moment.
+        if let Some(index) = self.current
+            && self.tasks[index].review.unsettled()
+        {
+            self.after = Some((index, After::Send(leave)));
+            return;
+        }
+        let by_hand = self.current_task().map(|task| task.by_hand.clone());
         let mut turn = Turn {
             files: self.attachments.clone(),
+            by_hand: by_hand.unwrap_or_default(),
             ..Turn::default()
         };
         let started = if self.demo {
@@ -406,6 +462,11 @@ impl App {
                         "Attached {}",
                         path.file_name().unwrap_or_default().to_string_lossy()
                     )));
+                }
+                if !turn.by_hand.is_empty() {
+                    let files = dialogs::list(&turn.by_hand);
+                    let note = format!("Anvil knows you edited {files} yourself");
+                    task.thread.items.push(Item::Note(note));
                 }
                 task.append_turn(self.current_task(), turn);
                 if let Some(index) = self.current {
@@ -517,6 +578,7 @@ impl App {
         };
         let mut task = Task::start(text, project, sandbox, run, &self.handle, ctx);
         task.thread.items.extend(notes.into_iter().map(Item::Note));
+        task.reads_only = self.prefs.mode == Mode::Ask;
         Ok(task)
     }
 
@@ -526,7 +588,6 @@ impl App {
             Command::NewTask => {
                 self.leave_chat();
                 self.clear_draft();
-                self.workspace.follow_chat();
             }
             Command::Stop => {
                 if let Some(task) = self.current_task() {
@@ -538,8 +599,10 @@ impl App {
             Command::ShowFiles => self.show_panel(workspace::Panel::Files),
             Command::ShowTerminal => self.show_panel(workspace::Panel::Terminal),
             Command::ShowSetup => self.show_panel(workspace::Panel::Setup),
-            Command::Apply => self.review(Request::Apply),
-            Command::Discard => self.review(Request::Discard),
+            Command::GoToFile => self.go_to_file(ctx),
+            Command::SaveFile => self.save_current(),
+            Command::Apply => self.apply(),
+            Command::Discard => self.discard(),
             Command::UndoApply => self.review(Request::Undo),
             Command::LoadModel | Command::CloseModel if self.tasks.iter().any(Task::running) => {
                 self.error = Some("A task is using the model: wait for it, or stop it.".into());
@@ -581,6 +644,92 @@ impl App {
         }
     }
 
+    /// Applies the current chat's changes, yours included. Unsaved edits
+    /// would stay out, so it asks about those first.
+    fn apply(&mut self) {
+        let Some(index) = self.current else {
+            return;
+        };
+        let task = &self.tasks[index];
+        if task.demo || task.sandbox.is_none() {
+            self.review(Request::Apply);
+            return;
+        }
+        if task.running() {
+            self.error = Some("A task is still running: apply when it's done.".into());
+            return;
+        }
+        if self.unsaved_here(false).is_empty() {
+            // `go_on` applies once everything is read: at once, if it is.
+            self.after = Some((index, After::Apply));
+        } else {
+            self.ask = Some(Ask::Apply);
+        }
+    }
+
+    /// Asks before it throws the current chat's changes away.
+    fn discard(&mut self) {
+        let Some(task) = self.current.and_then(|index| self.tasks.get(index)) else {
+            return;
+        };
+        if task.demo {
+            self.review(Request::Discard);
+        } else if task.sandbox.is_some() && !task.running() {
+            self.ask = Some(Ask::Discard);
+        }
+    }
+
+    /// Goes on with what waited for background work, once that's done.
+    fn go_on(&mut self, ctx: &egui::Context) {
+        let Some((index, after)) = self.after else {
+            return;
+        };
+        let task = self.tasks.get(index);
+        let Some(task) = task.filter(|_| self.current == Some(index)) else {
+            self.after = None;
+            return;
+        };
+        if task.running() || task.review.unsettled() {
+            return;
+        }
+        match after {
+            After::Send(leave) => {
+                self.after = None;
+                self.send(ctx, leave);
+            }
+            // What you reviewed may not be what's there: that's read again
+            // first.
+            After::Apply if task.thread.changes_stale => {}
+            After::Apply => {
+                self.after = None;
+                self.review(Request::Apply);
+            }
+        }
+    }
+
+    /// Opens the dialog that goes back to the message at `index`.
+    fn ask_restore(&mut self, index: usize, edit: bool) {
+        let Some(chat) = self.current else {
+            return;
+        };
+        self.restore = Some(Restore {
+            chat,
+            index,
+            edit,
+            edits_lost: self.tasks[chat].edits_lost(index),
+        });
+    }
+
+    /// The window is about to close: not with unsaved edits, unless you say
+    /// so.
+    fn closing(&mut self, ctx: &egui::Context) {
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        if closing && !self.quit && !self.unsaved(|_| true).is_empty() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask = Some(Ask::Quit);
+        }
+    }
+
     /// Acts on the current task's changes.
     fn review(&mut self, request: Request) {
         let handle = self.handle.clone();
@@ -612,22 +761,36 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let (palette, new_task, panel, send, escape) = ctx.input_mut(|input| {
+        let (palette, new_task, panel, file, save, send, escape) = ctx.input_mut(|input| {
             let mut pressed =
                 |key| input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key));
             (
                 pressed(Key::K),
                 pressed(Key::N),
                 pressed(Key::B),
+                pressed(Key::P),
+                pressed(Key::S),
                 pressed(Key::Enter),
                 input.key_pressed(Key::Escape),
             )
         });
-        if new_task {
-            self.run(Command::NewTask, ctx);
+        // A question comes first: nothing else until it's answered.
+        if self.ask.is_some() || self.restore.is_some() {
+            if escape {
+                self.ask = None;
+                self.restore = None;
+            }
+            return;
         }
-        if panel {
-            self.run(Command::TogglePanel, ctx);
+        for (pressed, command) in [
+            (new_task, Command::NewTask),
+            (panel, Command::TogglePanel),
+            (file, Command::GoToFile),
+            (save, Command::SaveFile),
+        ] {
+            if pressed {
+                self.run(command, ctx);
+            }
         }
         if palette {
             self.palette = match self.palette {
@@ -635,8 +798,8 @@ impl App {
                 None => Some(Palette::default()),
             };
         }
-        if send && self.restore.is_none() && self.palette.is_none() && !self.settings_open {
-            self.send(ctx);
+        if send && self.palette.is_none() && !self.settings_open {
+            self.send(ctx, false);
         }
         if escape {
             // Esc closes what's open first; only then it stops the agent.
@@ -644,12 +807,26 @@ impl App {
                 self.palette = None;
             } else if self.settings_open {
                 self.settings_open = false;
-            } else if self.restore.is_some() {
-                self.restore = None;
-            } else {
+            } else if !self.leaves_field(ctx) {
                 self.run(Command::Stop, ctx);
             }
         }
+    }
+
+    /// Whether Esc is for a field of the Files tab: it leaves the code, or
+    /// empties "Go to file". The agent goes on.
+    fn leaves_field(&mut self, ctx: &egui::Context) -> bool {
+        let Some(focus) = ctx.memory(|memory| memory.focused()) else {
+            return false;
+        };
+        let find = focus == files::find_id();
+        if find {
+            for desk in &mut self.workspace.desks {
+                desk.find.clear();
+            }
+        }
+        let mut open = self.workspace.desks.iter().flat_map(|desk| &desk.open);
+        find || open.any(|open| open.id() == focus)
     }
 
     /// Takes in what finished in the background.
@@ -658,21 +835,69 @@ impl App {
             term.poll();
         }
         let always = self.prefs.always.clone();
-        for task in &mut self.tasks {
+        let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, task) in self.tasks.iter_mut().enumerate() {
             task.poll(&always, &self.handle);
-            match task.review.poll() {
-                Some(Finished::Applied(_)) => {
-                    task.settled = true;
-                    task.applied = true;
-                    task.sandbox = None;
+            let finished = task.review.poll();
+            match finished {
+                Some(Finished::Loaded) => {
+                    // Edited back to how it was: nothing to review anymore.
+                    if task.sandbox.is_some() && !task.running() {
+                        let files = task.review.files.iter();
+                        task.thread.changed = files.map(|file| file.path.clone()).collect();
+                    }
+                    read.push(task.root());
                 }
-                Some(Finished::Discarded) => {
+                Some(Finished::Stored(files)) => {
+                    task.thread.changes_stale = true;
+                    if !files.is_empty() {
+                        ignored.push((task.root(), files));
+                    }
+                }
+                Some(Finished::Applied(_) | Finished::Discarded) => {
                     task.settled = true;
-                    task.sandbox = None;
+                    task.applied = matches!(finished, Some(Finished::Applied(_)));
+                    if let Some(sandbox) = task.sandbox.take() {
+                        left.push((sandbox.project(), task.project.clone()));
+                    }
+                }
+                // Read it again: what's there isn't what the panel shows.
+                Some(Finished::Changed | Finished::Failed) => {
+                    task.thread.changes_stale = task.sandbox.is_some();
                 }
                 Some(Finished::Undone(_)) => task.applied = false,
                 None => {}
             }
+            if let Some(sandbox) = &task.sandbox
+                && !task.running()
+            {
+                task.review.store(sandbox, &self.handle);
+            }
+            // The panel, its badge and the counts in the corner follow the
+            // chat you're in.
+            if self.current == Some(index) && task.thread.changes_stale && !task.review.busy() {
+                task.thread.changes_stale = false;
+                if task.demo {
+                    task.review.load_demo();
+                } else if let Some(sandbox) = &task.sandbox {
+                    task.review.reload(sandbox, &self.handle);
+                }
+            }
+        }
+        for (sandbox, project) in left {
+            self.leave_sandbox(&sandbox, &project);
+        }
+        for (root, files) in ignored {
+            if let Some(desk) = self.workspace.at(&root, false) {
+                let files = dialogs::list(&files);
+                desk.notice = Some(format!(
+                    "git ignores {files}, so this edit stays in the sandbox: applying won't bring it to your project."
+                ));
+            }
+        }
+        for desk in &mut self.workspace.desks {
+            desk.stale |= read.contains(&desk.root);
+            desk.poll();
         }
         if let Some(job) = &mut self.files_job
             && let Ok(files) = job.try_recv()
@@ -688,15 +913,10 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
         self.poll();
-        if let Some(i) = self.send_after_stop
-            && !self.tasks[i].running()
-        {
-            self.send_after_stop = None;
-            if self.current == Some(i) {
-                self.send(&ctx);
-            }
-        }
-        if self.tasks.iter().any(Task::stopping) {
+        self.go_on(&ctx);
+        self.closing(&ctx);
+        let soon = |task: &Task| task.stopping() || task.review.unsettled();
+        if self.after.is_some() || self.tasks.iter().any(soon) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
         self.accept_drops(&ctx);
@@ -704,6 +924,7 @@ impl eframe::App for App {
         self.palette(&ctx);
         self.settings(&ctx);
         self.restore_dialog(&ctx);
+        self.ask_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -731,6 +952,11 @@ impl eframe::App for App {
         }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+        }
+        for task in &mut self.tasks {
+            if let Some(sandbox) = &task.sandbox {
+                task.review.store_now(sandbox);
+            }
         }
     }
 }
@@ -839,6 +1065,8 @@ fn open_file(path: &Path) {
     }
 }
 
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod ui_tests;
 

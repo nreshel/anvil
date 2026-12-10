@@ -334,6 +334,7 @@ version = "0.1.0"
 dependencies = [
  "anvil-agent",
  "anvil-config",
+ "anvil-context",
  "anvil-llm",
  "anvil-sandbox",
  "anvil-setup",
@@ -353,6 +354,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tree-sitter",
  "vt100",
 ]
 

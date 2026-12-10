@@ -2101,3 +2101,42 @@ servers running. Approving it stopped only the configured instance and sent one
 load request to the simulated endpoint. Windows checks passed (253 tests, two
 WSL-dependent tests skipped), along with formatting, Clippy and the PowerShell
 launcher dry run.
+
+## The side panel and the editor (2026-12-09)
+
+The tools moved from the left sidebar into tabs on the right: Changes, Files, Terminal and
+Setup. Files became a small editor: a tree, tabs, colored code, an outline, and hand edits
+that can't get mixed up with the agent's.
+
+| File | What it does |
+|---|---|
+| `code.rs` | which color each word gets, and the outline |
+| `editor.rs` | one open file: your text, the text on disk, the code view |
+| `tree.rs` | folders as rows, and what git ignores |
+| `app/files.rs` | puts these together, and saves |
+
+### Concepts: Rust
+
+- **State you can't get wrong.** A `Document` holds your text and the file as last read. "Not
+  saved" isn't a flag that someone must remember to set: it's `self.text != self.base`.
+- **An enum for what's next.** `Ask` is the question on screen and `After` is what waits for
+  background work. With `Option<Ask>` there can only be one question, and `match` makes the
+  compiler list every answer you forgot.
+- **Closures as filters.** `save_all(|desk| ...)` takes `impl Fn(&Desk) -> bool`: the caller
+  says which places, the function knows how to save. "This chat" and "everything, we're
+  closing" share one function.
+- **Work on another thread, result through a channel.** A folder is read with
+  `spawn_blocking` and comes back through a `oneshot`. The window asks `try_recv()` each
+  frame, so a slow drive makes the tree late and never freezes the window.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 109 | Color code with tree-sitter, which the repo map already uses, and a small scanner for other files. | No new dependency. tree-sitter tells a function's name from a variable's, also in half-typed code. |
+| 110 | Files are read-only while a run works in them. | Two writers in one file lose edits. An Ask run only reads, so it doesn't lock them. |
+| 111 | What you save in a sandbox is its own snapshot, "Anvil: edited by hand". | Git then knows whose edit it is. Changes can mark it, and a rewind can say which of your edits it takes back. |
+| 112 | Compare with the disk before every save, and write through a temporary file. | Another program's edit is never overwritten silently, and a crash can't leave half a file. |
+| 113 | Apply checks that the sandbox is still the snapshot you reviewed. | Taking out a rejected part writes the file as it was when you looked. An edit made since would be lost. |
+| 114 | Keep the old colors while you type, and do the full pass after a 250 ms pause. | In a 900-line file a key took 37 ms, now 4 ms. |
+| 115 | Tell the model which files you edited since its last turn. | Otherwise it edits from the version it remembers and undoes your work. |

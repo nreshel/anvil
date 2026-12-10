@@ -1,15 +1,19 @@
 //! The side panel: Changes, Files, Terminal and Setup, one tab each. It
-//! follows the selected chat. File browsing uses its worktree.
-//! Project instructions are edited in the real project and read on the next turn.
+//! follows the selected chat: its changes, its sandbox's files.
+//!
+//! Here: the panel's frame, the Terminal tab, and the dialog that goes back
+//! to an earlier message. Files and Setup are in `files`, Changes in
+//! `crate::changes`.
+
 use super::App;
+use super::dialogs::{Answer, confirm, list};
+use super::files::Desk;
 use crate::changes::Request;
 use crate::terminal::Terminal;
 use crate::theme;
 use crate::thread::Item;
 use crate::widgets::{self, Icon};
-use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, Align, Frame, Label, Layout, Margin, RichText, ScrollArea, Ui};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The side panel's tabs.
@@ -61,242 +65,27 @@ pub(super) struct Workspace {
     pub panel: Panel,
     /// The panel is open on the New chat screen.
     pub on_new_chat: bool,
-    dir: PathBuf,
-    entries: Vec<(String, bool)>,
-    loaded: Option<PathBuf>,
-    preview: Option<Preview>,
+    /// What the Files and Setup tabs show, one for each place.
+    pub desks: Vec<Desk>,
     pub terminal: Option<Terminal>,
     commands: bool,
-    skill: String,
-    message: Option<String>,
-}
-
-struct Preview {
-    path: PathBuf,
-    text: String,
-    original: Option<String>,
-    editable: bool,
-}
-
-impl Preview {
-    fn read(path: PathBuf, template: Option<&str>) -> Result<Self> {
-        let original = match fs::metadata(&path) {
-            Ok(meta) => {
-                ensure!(
-                    meta.is_file() && meta.len() <= 2_000_000,
-                    "Preview supports files up to 2 MB."
-                );
-                let content =
-                    fs::read_to_string(&path).context("Choose a UTF-8 text file to preview.")?;
-                ensure!(
-                    !content.contains('\0'),
-                    "Binary file. Choose a text file to preview."
-                );
-                Some(content)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && template.is_some() => None,
-            Err(e) => return Err(e.into()),
-        };
-        let text = original
-            .clone()
-            .unwrap_or_else(|| template.unwrap_or_default().to_string());
-        Ok(Self {
-            path,
-            text,
-            original,
-            editable: template.is_some(),
-        })
-    }
-
-    fn save(&mut self, project: &Path) -> Result<()> {
-        let parent = self.path.parent().context("Missing folder")?;
-        let root = project.canonicalize()?;
-        let ancestor = parent
-            .ancestors()
-            .find(|p| p.exists())
-            .context("Missing project")?;
-        ensure!(
-            ancestor.canonicalize()?.starts_with(&root),
-            "Choose a path inside this project."
-        );
-        ensure!(!self.path.is_symlink(), "Choose a regular file.");
-        if let Some(original) = &self.original {
-            ensure!(
-                fs::read_to_string(&self.path)? == *original,
-                "File changed externally. Reopen before saving."
-            );
-        } else {
-            ensure!(
-                !self.path.exists(),
-                "File already exists. Reopen before saving."
-            );
-        }
-        fs::create_dir_all(parent)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        std::io::Write::write_all(&mut file, self.text.as_bytes())?;
-        if self.original.is_none() {
-            file.persist_noclobber(&self.path)?;
-        } else {
-            file.persist(&self.path)?;
-        }
-        self.original = Some(self.text.clone());
-        Ok(())
-    }
+    /// Why the shell didn't start.
+    problem: Option<String>,
 }
 
 impl Workspace {
-    pub fn reset(&mut self) {
-        *self = Self::default();
+    /// The desk for `root`, if it was ever shown.
+    pub fn at(&mut self, root: &Path, setup: bool) -> Option<&mut Desk> {
+        let desks = &mut self.desks;
+        desks
+            .iter_mut()
+            .find(|desk| desk.root == root && desk.setup == setup)
     }
 
-    pub fn follow_chat(&mut self) {
-        self.dir.clear();
-        self.loaded = None;
-        self.preview = None;
-        self.message = None;
-    }
-
-    fn preview(&mut self, path: PathBuf, template: Option<&str>) {
-        match Preview::read(path, template) {
-            Ok(preview) => {
-                self.preview = Some(preview);
-                self.message = None;
-            }
-            Err(error) => self.message = Some(format!("{error:#}")),
-        }
-    }
-
-    fn files(&mut self, ui: &mut Ui, root: &Path) -> Option<PathBuf> {
-        let folder = root.join(&self.dir);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.dir.as_os_str().is_empty(), egui::Button::new("Up"))
-                .clicked()
-            {
-                self.dir.pop();
-            }
-            if widgets::icon_button(ui, Icon::Reload, "Refresh files").clicked() {
-                self.loaded = None;
-            }
-            ui.add(egui::Label::new(folder.display().to_string()).truncate())
-                .on_hover_text(folder.display().to_string());
-        });
-        if self.loaded.as_ref() != Some(&folder) {
-            self.entries.clear();
-            self.loaded = Some(folder.clone());
-            match fs::read_dir(&folder) {
-                Ok(entries) => {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if name == ".git" {
-                            continue;
-                        }
-                        if let Ok(kind) = entry.file_type()
-                            && (kind.is_dir() || kind.is_file())
-                        {
-                            self.entries.push((name, kind.is_dir()));
-                        }
-                    }
-                    self.entries
-                        .sort_by_key(|(name, dir)| (!*dir, name.to_lowercase()));
-                }
-                Err(error) => self.message = Some(error.to_string()),
-            }
-        }
-        let mut open = None;
-        ScrollArea::vertical().id_salt("folder").show_rows(
-            ui,
-            26.0,
-            self.entries.len(),
-            |ui, range| {
-                for (name, dir) in &self.entries[range] {
-                    let icon = if *dir { Icon::Folder } else { Icon::File };
-                    let item = egui::Button::new((widgets::atom(icon, 15.0), name.as_str()))
-                        .frame(false)
-                        .truncate();
-                    if ui
-                        .add_sized([ui.available_width(), 26.0], item)
-                        .on_hover_text(name)
-                        .clicked()
-                    {
-                        if *dir {
-                            self.dir.push(name);
-                        } else {
-                            open = Some(folder.join(name));
-                        }
-                    }
-                }
-            },
-        );
-        open
-    }
-
-    fn setup(&mut self, ui: &mut Ui, project: &Path) {
-        ui.label("Open or create project instructions. Changes take effect on the next message.");
-        ui.add_space(8.0);
-        for (path, template) in [
-            ("AGENTS.md", "# Project instructions\n\n"),
-            (
-                ".codex/rules/default.rules",
-                "# Example: ask before pushing\nprefix_rule(pattern = [\"git\", \"push\"], decision = \"prompt\")\n",
-            ),
-            (
-                ".codex/hooks.json",
-                "{\n  \"hooks\": {\n    \"PreToolUse\": [],\n    \"PostToolUse\": []\n  }\n}\n",
-            ),
-            (
-                ".codex/config.toml",
-                "# Anvil reads [hooks] and project instructions.\n",
-            ),
-        ] {
-            if ui.button(path).clicked() {
-                self.preview(project.join(path), Some(template));
-            }
-        }
-        ui.add_space(12.0);
-        widgets::section(ui, "Skills");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.skill)
-                    .desired_width((ui.available_width() - 90.0).max(50.0))
-                    .hint_text("skill-name"),
-            );
-            if ui.button("Add skill").clicked() {
-                let name = self.skill.trim();
-                if !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-                {
-                    let template = format!(
-                        "---\nname: {name}\ndescription: Describe when to use this skill.\n---\n\n"
-                    );
-                    self.preview(
-                        project.join(".agents/skills").join(name).join("SKILL.md"),
-                        Some(&template),
-                    );
-                } else {
-                    self.message = Some("Use letters, numbers, hyphens or underscores.".into());
-                }
-            }
-        });
-        ui.label("Use $skill-name in a message to load its instructions.");
-        ScrollArea::vertical().show(ui, |ui| {
-            for path in anvil_agent::project_files(project) {
-                let label = path
-                    .strip_prefix(project)
-                    .unwrap_or(&path)
-                    .display()
-                    .to_string();
-                if ui
-                    .add(egui::Button::new(&label).truncate())
-                    .on_hover_text(&label)
-                    .clicked()
-                {
-                    self.preview(path, Some(""));
-                }
-            }
-        });
+    /// Another project: the shell worked in the old one.
+    pub fn close_terminal(&mut self) {
+        self.terminal = None;
+        self.problem = None;
     }
 }
 
@@ -336,11 +125,7 @@ impl App {
     /// Opens the side panel on `panel`.
     pub(super) fn show_panel(&mut self, panel: Panel) {
         *self.panel_shown() = true;
-        if self.workspace.panel != panel {
-            self.workspace.panel = panel;
-            self.workspace.message = None;
-            self.workspace.preview = None;
-        }
+        self.workspace.panel = panel;
     }
 
     /// The strip at the top of the side panel: its tabs, and the button that
@@ -418,69 +203,22 @@ impl App {
             self.changes(ui);
             return;
         }
+        if matches!(panel, Panel::Files | Panel::Setup) {
+            self.files_tab(ui, panel == Panel::Setup);
+            return;
+        }
         let root = task
             .and_then(|t| t.sandbox.as_ref())
             .map_or_else(|| project.clone(), |s| s.project());
         Frame::new().inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let w = &mut self.workspace;
-            if let Some(error) = &w.message {
-                ui.colored_label(theme::of(ui).bad, error);
-            }
-            if let Some(file) = &mut w.preview {
-                let mut back = false;
-                ui.horizontal(|ui| {
-                    back = ui.button("Back").clicked();
-                    if file.editable && ui.button("Save").clicked() {
-                        w.message = file.save(&project).err().map(|e| e.to_string());
-                        if w.message.is_none() {
-                            back = true;
-                            w.loaded = None;
-                        }
-                    }
-                    if !file.editable
-                        && ui.button("Attach").clicked()
-                        && !self.attachments.contains(&file.path)
-                    {
-                        self.attachments.push(file.path.clone());
-                    }
-                    ui.add(
-                        egui::Label::new(
-                            file.path.file_name().unwrap_or_default().to_string_lossy(),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(file.path.display().to_string());
-                });
-                ScrollArea::both().id_salt(&file.path).show(ui, |ui| {
-                    if file.editable {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut file.text)
-                                .code_editor()
-                                .desired_rows(22)
-                                .desired_width(ui.available_width()),
-                        );
-                    } else {
-                        ui.add(
-                            egui::Label::new(RichText::new(&file.text).monospace().size(12.0))
-                                .extend()
-                                .selectable(true),
-                        );
-                    }
-                });
-                if back {
-                    w.preview = None;
-                    w.message = None;
-                }
-                return;
+            if let Some(problem) = &w.problem {
+                ui.colored_label(theme::of(ui).bad, problem);
             }
             match panel {
-                Panel::Setup => w.setup(ui, &project),
-                Panel::Files => {
-                    if let Some(path) = w.files(ui, &root) {
-                        w.preview(path, None);
-                    }
-                }
+                // Drawn above.
+                Panel::Files | Panel::Setup => {}
                 Panel::Terminal => {
                     ui.horizontal(|ui| {
                         let views = [
@@ -560,9 +298,9 @@ Terminal output:
                             match Terminal::open(&root, ui.ctx().clone()) {
                                 Ok(term) => {
                                     w.terminal = Some(term);
-                                    w.message = None;
+                                    w.problem = None;
                                 }
-                                Err(e) => w.message = Some(e.to_string()),
+                                Err(e) => w.problem = Some(e.to_string()),
                             }
                         }
                     }
@@ -597,53 +335,61 @@ Terminal output:
         });
     }
 
+    /// Asks before going back to an earlier message.
     pub(super) fn restore_dialog(&mut self, ctx: &egui::Context) {
-        let Some((chat, index, edit)) = self.restore else {
+        let Some(restore) = &self.restore else {
             return;
         };
-        let task = &mut self.tasks[chat];
-        let Some(Item::User(text)) = task.thread.items.get(index) else {
+        let (chat, index, edit) = (restore.chat, restore.index, restore.edit);
+        let task = self.tasks.get(chat);
+        let item = task.and_then(|task| task.thread.items.get(index));
+        let Some((task, Item::User(text))) = task.zip(item) else {
             self.restore = None;
             return;
         };
         let message = text.clone();
-        let mut confirm = false;
-        let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("rewind")).show(ctx, |ui| {
-            ui.set_max_width(400.0);
-            ui.heading(if edit { "Edit this message?" } else { "Restore this point?" });
-            ui.label("This removes the selected message and all later turns from this chat.");
-            if task.sandbox.is_some() {
-                ui.label("Pending sandbox edits will return to the state before this message.");
-            } else {
-                ui.label("Only the conversation will rewind. Direct or applied project edits stay in place.");
-            }
-            ui.horizontal(|ui| {
-                cancel = ui.button("Cancel").clicked();
-                confirm = ui.button(if edit { "Restore and edit" } else { "Restore chat" }).clicked();
-            });
+        let mut about =
+            "This removes the selected message and all later turns from this chat. ".to_string();
+        about.push_str(if task.sandbox.is_some() {
+            "Pending sandbox edits will return to the state before this message."
+        } else {
+            "Only the conversation will rewind. Direct or applied project edits stay in place."
         });
-        if cancel || modal.should_close() {
-            self.restore = None;
+        if !restore.edits_lost.is_empty() {
+            about.push_str(&format!(
+                "\n\nIt also takes back what you edited yourself since then, in {}.",
+                list(&restore.edits_lost)
+            ));
         }
-        if confirm {
-            let files = task
-                .turns
-                .iter()
-                .find(|t| t.index == index)
-                .map(|t| t.files.clone())
-                .unwrap_or_default();
-            self.restore = None;
-            match task.rewind(index) {
-                Ok(()) => {
-                    self.composer = if edit { message } else { String::new() };
-                    self.attachments = if edit { files } else { Vec::new() };
-                    self.focus_composer = true;
-                    self.workspace.follow_chat();
-                    self.error = None;
+        let (title, yes) = if edit {
+            ("Edit this message?", "Restore and edit")
+        } else {
+            ("Restore this point?", "Restore chat")
+        };
+        let Some(answer) = confirm(ctx, title, &about, yes, None, false) else {
+            return;
+        };
+        self.restore = None;
+        let Some(task) = self.tasks.get_mut(chat) else {
+            return;
+        };
+        if answer != Answer::Yes {
+            return;
+        }
+        let turn = task.turns.iter().find(|turn| turn.index == index);
+        let files = turn.map(|turn| turn.files.clone()).unwrap_or_default();
+        let root = task.root();
+        match task.rewind(index) {
+            Ok(()) => {
+                self.composer = if edit { message } else { String::new() };
+                self.attachments = if edit { files } else { Vec::new() };
+                self.focus_composer = true;
+                self.error = None;
+                if let Some(desk) = self.workspace.at(&root, false) {
+                    desk.stale = true;
                 }
-                Err(error) => self.error = Some(error.to_string()),
             }
+            Err(error) => self.error = Some(error.to_string()),
         }
     }
 }

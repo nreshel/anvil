@@ -40,6 +40,8 @@ pub struct FileChange {
     pub binary: bool,
     pub added: usize,
     pub removed: usize,
+    /// You edited it yourself too, in the Files tab.
+    pub by_hand: bool,
 }
 
 /// What reviewing does to a file in the sandbox before applying.
@@ -74,6 +76,7 @@ impl FileChange {
             binary,
             added,
             removed,
+            by_hand: false,
         }
     }
 
@@ -106,6 +109,15 @@ impl FileChange {
 /// What finished in the background.
 #[derive(Debug)]
 pub enum Finished {
+    /// The changes are read: `files` is up to date.
+    Loaded,
+    /// Your own edits are a snapshot now. These files are ignored by git, so
+    /// they'll never be applied.
+    Stored(Vec<String>),
+    /// Not applied: the sandbox isn't what you reviewed anymore.
+    Changed,
+    /// It didn't work; `message` says why.
+    Failed,
     Applied(Applied),
     Discarded,
     Undone(Applied),
@@ -121,17 +133,59 @@ pub struct Review {
     pub selected: Option<String>,
     /// The last thing that happened, and whether it went well.
     pub message: Option<(String, bool)>,
-    loading: Option<Job<Vec<FileChange>>>,
+    /// The sandbox's snapshot that `files` shows.
+    revision: Option<String>,
+    loading: Option<Job<(String, Vec<FileChange>)>>,
     working: Option<Job<Finished>>,
+    /// `working` writes to your project or removes the sandbox.
+    settling: bool,
+    /// Files you saved in the sandbox, from its top folder: not a snapshot
+    /// yet.
+    due: Vec<String>,
 }
 
 impl Review {
-    pub fn working(&self) -> bool {
-        self.working.is_some()
-    }
-
     pub fn busy(&self) -> bool {
         self.loading.is_some() || self.working.is_some()
+    }
+
+    /// Something is still being read or written, or will be in a moment.
+    pub fn unsettled(&self) -> bool {
+        self.busy() || !self.due.is_empty()
+    }
+
+    /// The changes are being applied, discarded or taken back.
+    pub fn settling(&self) -> bool {
+        self.settling && self.working.is_some()
+    }
+
+    /// Notes a file you saved yourself; [`Review::store`] does the rest.
+    pub fn saved_by_hand(&mut self, path: &str) {
+        if !self.due.iter().any(|due| due == path) {
+            self.due.push(path.to_string());
+        }
+    }
+
+    /// Saves your own edits as a snapshot, apart from the agent's.
+    pub fn store(&mut self, sandbox: &Sandbox, runtime: &Handle) {
+        if self.due.is_empty() || self.working.is_some() {
+            return;
+        }
+        let (sandbox, files) = (sandbox.clone(), std::mem::take(&mut self.due));
+        self.settling = false;
+        self.working = Some(background(runtime, move || {
+            Ok(Finished::Stored(sandbox.save_by_hand(&files)?))
+        }));
+    }
+
+    /// The same, at once: the window is closing.
+    pub fn store_now(&mut self, sandbox: &Sandbox) {
+        let files = std::mem::take(&mut self.due);
+        if !files.is_empty()
+            && let Err(error) = sandbox.save_by_hand(&files)
+        {
+            tracing::warn!(%error, "your edits have no snapshot of their own");
+        }
     }
 
     /// Lines added and removed, in all the files.
@@ -160,11 +214,20 @@ impl Review {
         self.selected = Some(crate::demo::PATH.to_string());
     }
 
-    /// Applies what you accepted.
+    /// Applies what you accepted, if the sandbox is still as you reviewed it:
+    /// taking out a rejected part writes the file as it was then, which must
+    /// not undo an edit made since.
     pub fn apply(&mut self, sandbox: &Sandbox, runtime: &Handle) {
         let decisions: Vec<Decision> = self.files.iter().filter_map(FileChange::decision).collect();
-        let sandbox = sandbox.clone();
+        let (sandbox, seen) = (sandbox.clone(), self.revision.clone());
+        self.settling = true;
         self.working = Some(background(runtime, move || {
+            // Edits from outside the window (a shell, another editor) become
+            // a snapshot too, so comparing revisions is enough.
+            sandbox.snapshot("Last changes")?;
+            if seen != Some(sandbox.checkpoint()?) {
+                return Ok(Finished::Changed);
+            }
             settle(&sandbox, &decisions)?;
             Ok(Finished::Applied(sandbox.apply()?))
         }));
@@ -172,6 +235,7 @@ impl Review {
 
     pub fn discard(&mut self, sandbox: &Sandbox, runtime: &Handle) {
         let sandbox = sandbox.clone();
+        self.settling = true;
         self.working = Some(background(runtime, move || {
             sandbox.discard()?;
             Ok(Finished::Discarded)
@@ -180,6 +244,7 @@ impl Review {
 
     /// Takes back the last apply in `project` (`anvil undo`).
     pub fn undo(&mut self, project: PathBuf, runtime: &Handle) {
+        self.settling = true;
         self.working = Some(background(runtime, move || {
             Ok(Finished::Undone(undo_apply(&project)?))
         }));
@@ -189,28 +254,46 @@ impl Review {
     pub fn poll(&mut self) -> Option<Finished> {
         if let Some(files) = take(&mut self.loading) {
             match files {
-                Ok(files) => {
+                Ok((revision, mut files)) => {
+                    self.revision = Some(revision);
+                    for path in carry(&self.files, &mut files) {
+                        let text = format!(
+                            "{path} changed where you had rejected a part. Check it again."
+                        );
+                        self.message = Some((text, false));
+                    }
                     let keep = self.selected.take();
                     self.selected = keep
                         .filter(|path| files.iter().any(|file| &file.path == path))
                         .or_else(|| files.first().map(|file| file.path.clone()));
                     self.files = files;
+                    return Some(Finished::Loaded);
                 }
                 Err(error) => self.message = Some((error, false)),
             }
         }
         match take(&mut self.working)? {
             Ok(finished) => {
-                self.message = Some((describe(&finished), true));
-                if !matches!(finished, Finished::Undone(_)) {
-                    self.files.clear();
-                    self.selected = None;
+                match &finished {
+                    Finished::Loaded | Finished::Stored(_) | Finished::Failed => {
+                        return Some(finished);
+                    }
+                    Finished::Changed => {
+                        self.message = Some((describe(&finished), false));
+                        return Some(finished);
+                    }
+                    Finished::Undone(_) => {}
+                    Finished::Applied(_) | Finished::Discarded => {
+                        self.files.clear();
+                        self.selected = None;
+                    }
                 }
+                self.message = Some((describe(&finished), true));
                 Some(finished)
             }
             Err(error) => {
                 self.message = Some((error, false));
-                None
+                Some(Finished::Failed)
             }
         }
     }
@@ -239,9 +322,47 @@ fn take<T>(job: &mut Option<Job<T>>) -> Option<Result<T, String>> {
     Some(result)
 }
 
+/// Moves your Keep and Reject choices over to the files as they are now: a
+/// part that still changes the same lines keeps its choice. Returns the files
+/// where a part you had rejected isn't there anymore.
+fn carry(before: &[FileChange], now: &mut [FileChange]) -> Vec<String> {
+    // What a part does, wherever it is in the file by now.
+    let lines = |hunk: &Hunk| -> Vec<(Kind, String)> {
+        let changed = hunk.lines.iter().filter(|line| line.kind != Kind::Same);
+        changed.map(|line| (line.kind, line.text.clone())).collect()
+    };
+    let mut lost = Vec::new();
+    for file in now {
+        let before = before.iter().find(|before| before.path == file.path);
+        let Some(before) = before.filter(|before| !before.accepted_all()) else {
+            continue;
+        };
+        if file.hunks.is_empty() && before.hunks.is_empty() {
+            file.accepted.clone_from(&before.accepted);
+            continue;
+        }
+        let parts = before.hunks.iter().map(lines);
+        let mut parts: Vec<_> = parts.zip(before.accepted.iter().copied()).collect();
+        for (hunk, accepted) in file.hunks.iter().zip(&mut file.accepted) {
+            let hunk = lines(hunk);
+            if let Some(at) = parts.iter().position(|(part, _)| *part == hunk) {
+                *accepted = parts.remove(at).1;
+            }
+        }
+        // Gone because it was taken out, as you asked, isn't lost.
+        let settled = diff::merge(&before.old, &before.new, CONTEXT, &before.accepted);
+        if parts.iter().any(|(_, accepted)| !accepted) && file.new != settled {
+            lost.push(file.path.clone());
+        }
+    }
+    lost
+}
+
 /// Each changed file, before and after.
-fn load(sandbox: &Sandbox) -> Result<Vec<FileChange>, SandboxError> {
-    sandbox
+fn load(sandbox: &Sandbox) -> Result<(String, Vec<FileChange>), SandboxError> {
+    let revision = sandbox.checkpoint()?;
+    let by_hand = sandbox.by_hand(None)?;
+    let files: Result<_, SandboxError> = sandbox
         .changes()?
         .into_iter()
         .map(|change| {
@@ -253,9 +374,12 @@ fn load(sandbox: &Sandbox) -> Result<Vec<FileChange>, SandboxError> {
                 ChangeKind::Deleted => None,
                 _ => Some(sandbox.saved(&change.path)?),
             };
-            Ok(FileChange::new(change.path, change.kind, old, new))
+            let mut file = FileChange::new(change.path, change.kind, old, new);
+            file.by_hand = by_hand.contains(&file.path);
+            Ok(file)
         })
-        .collect()
+        .collect();
+    Ok((revision, files?))
 }
 
 /// Edits the sandbox back where you rejected something, and saves that.
@@ -275,6 +399,11 @@ fn settle(sandbox: &Sandbox, decisions: &[Decision]) -> Result<(), SandboxError>
 
 fn describe(finished: &Finished) -> String {
     match finished {
+        Finished::Loaded | Finished::Stored(_) | Finished::Failed => String::new(),
+        Finished::Changed => {
+            "The sandbox changed since you last looked. Check the changes, then apply again."
+                .to_string()
+        }
         Finished::Applied(applied) if applied.changes.is_empty() => {
             "Nothing was left to apply; the sandbox is gone.".to_string()
         }
@@ -307,6 +436,8 @@ pub enum Request {
     Apply,
     Discard,
     Undo,
+    /// Shows the chosen file in the Files tab.
+    Open,
 }
 
 /// Where the task stands: what the panel offers.
@@ -392,6 +523,13 @@ pub fn panel(ui: &mut Ui, review: &mut Review, state: State, split: &mut bool) -
             ui.allocate_ui_with_layout(size, layout, |ui| {
                 let views = [(false, "Unified", ""), (true, "Split", "Side by side")];
                 widgets::segmented(ui, split, &views);
+                if file.kind != ChangeKind::Deleted {
+                    ui.add_space(2.0);
+                    let open = widgets::icon_button(ui, Icon::FolderOpen, "Open in Files");
+                    if open.on_hover_text("To read or edit it").clicked() {
+                        request = Some(Request::Open);
+                    }
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let path = RichText::new(&file.path)
                         .monospace()
@@ -515,21 +653,23 @@ fn footer(ui: &mut Ui, review: &Review, state: State) -> Option<Request> {
 fn file_row(ui: &mut Ui, file: &mut FileChange, selected: bool) -> bool {
     let t = theme::of(ui);
     let (path, kind, added, removed) = (file.path.clone(), file.kind, file.added, file.removed);
+    let by_hand = file.by_hand;
     let (row, toggled) = widgets::row(ui, selected, 34.0, &path, |ui| {
         ui.spacing_mut().item_spacing.x = 9.0;
         let kept = file.accepted.iter().filter(|accepted| **accepted).count();
         let toggled = checkbox(ui, kept, file.accepted.len());
-        let (letter, color, word) = match kind {
-            ChangeKind::Added => ("A", t.good, "Added"),
-            ChangeKind::Modified => ("M", t.warn, "Modified"),
-            ChangeKind::Deleted => ("D", t.bad, "Deleted"),
-        };
+        let (letter, color, word) = widgets::change(&t, kind);
         ui.label(theme::semibold(letter).size(11.0).color(color))
             .on_hover_text(word);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new(format!("−{removed}")).size(12.0).color(t.bad));
             ui.label(RichText::new(format!("+{added}")).size(12.0).color(t.good));
+            if by_hand {
+                ui.add_space(2.0);
+                widgets::icon(ui, Icon::Pencil, 13.0, t.info)
+                    .on_hover_text("Has edits you made yourself");
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(widgets::path_text(ui, &path, 13.0)).truncate());
             });
@@ -840,6 +980,27 @@ mod tests {
         file.set_all(false);
         assert_eq!(file.decision(), Some(Decision::Revert("f.txt".into())));
         assert!(file.rejected_all());
+    }
+
+    #[test]
+    fn choices_stay_when_the_files_are_read_again() {
+        let new = OLD
+            .replacen("\n2\n", "\ntwo\n", 1)
+            .replacen("\n11\n", "\neleven\n", 1);
+        let mut before = change(OLD, &new);
+        before.accepted = vec![false, true];
+        // You added a line at the top: both parts moved down.
+        let mut now = [change(&format!("0\n{OLD}"), &format!("0\n{new}"))];
+        assert!(carry(std::slice::from_ref(&before), &mut now).is_empty());
+        assert_eq!(now[0].accepted, [false, true]);
+        // You changed the rejected part itself: it's kept again, and you hear
+        // about it.
+        let mut now = [change(OLD, &new.replacen("two", "TWO", 1))];
+        assert_eq!(carry(std::slice::from_ref(&before), &mut now), ["f.txt"]);
+        assert_eq!(now[0].accepted, [true, true]);
+        // It was taken out, and the rest couldn't be applied: nothing to say.
+        let mut now = [change(OLD, &OLD.replacen("\n11\n", "\neleven\n", 1))];
+        assert!(carry(std::slice::from_ref(&before), &mut now).is_empty());
     }
 
     #[test]

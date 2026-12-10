@@ -9,8 +9,10 @@
 mod app;
 mod attachments;
 mod changes;
+mod code;
 mod demo;
 mod diff;
+mod editor;
 mod models;
 mod palette;
 mod status;
@@ -18,6 +20,7 @@ mod task;
 mod terminal;
 mod theme;
 mod thread;
+mod tree;
 mod view;
 mod widgets;
 

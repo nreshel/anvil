@@ -165,8 +165,8 @@ impl App {
                 task.decide(true);
             }
             Some(Click::Answer) => task.answer(),
-            Some(Click::Edit(index)) => self.restore = self.current.map(|i| (i, index, true)),
-            Some(Click::Restore(index)) => self.restore = self.current.map(|i| (i, index, false)),
+            Some(Click::Edit(index)) => self.ask_restore(index, true),
+            Some(Click::Restore(index)) => self.ask_restore(index, false),
             None => {}
         }
     }
@@ -410,7 +410,6 @@ impl App {
                 self.clear_draft();
                 self.current = Some(index);
                 self.panel_over = false;
-                self.workspace.follow_chat();
             }
         }
     }
@@ -529,6 +528,7 @@ impl App {
             && !self.settings_open
             && self.palette.is_none()
             && self.restore.is_none()
+            && self.ask.is_none()
             && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
         let found: Vec<String> = mention(&self.composer)
             .map(|partial| suggest(&self.files, partial, 6))
@@ -622,7 +622,7 @@ impl App {
                             let send = widgets::round_button(ui, Icon::ArrowUp, "Send", fill, ink)
                                 .on_hover_text("Enter to send, Shift+Enter for a new line");
                             if send.clicked() && ready {
-                                self.send(ctx);
+                                self.send(ctx, false);
                             }
                         }
                         ui.add_space(2.0);
@@ -642,7 +642,7 @@ impl App {
                 });
             });
         if enter {
-            self.send(ctx);
+            self.send(ctx, false);
         }
     }
 
@@ -856,18 +856,9 @@ impl App {
     }
 
     pub(super) fn changes(&mut self, ui: &mut Ui) {
-        let handle = self.handle.clone();
         let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
             return;
         };
-        if task.thread.changes_stale && !task.review.busy() {
-            task.thread.changes_stale = false;
-            if task.demo {
-                task.review.load_demo();
-            } else if let Some(sandbox) = &task.sandbox {
-                task.review.reload(sandbox, &handle);
-            }
-        }
         let has_sandbox = task.sandbox.is_some() || task.demo;
         let state = changes::State {
             running: task.running(),
@@ -883,6 +874,7 @@ impl App {
             Some(Request::Discard) => self.run(Command::Discard, ui.ctx()),
             Some(Request::Undo) => self.run(Command::UndoApply, ui.ctx()),
             Some(Request::Reload) => self.review(Request::Reload),
+            Some(Request::Open) => self.open_change(),
             None => {}
         }
     }

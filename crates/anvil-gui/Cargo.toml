@@ -7,6 +7,8 @@ edition.workspace = true
 [dependencies]
 anvil-agent.workspace = true
 anvil-config.workspace = true
+# The grammars and the definitions behind the editor's outline.
+anvil-context.workspace = true
 anvil-llm.workspace = true
 anvil-sandbox.workspace = true
 anvil-setup.workspace = true
@@ -19,6 +21,8 @@ egui.workspace = true
 similar.workspace = true
 # The project's files for the composer's @ suggestions, skipping what git ignores.
 ignore.workspace = true
+# The editor's code colors, with the same parser and grammars as the repo map.
+tree-sitter.workspace = true
 # The settings kept between runs.
 serde.workspace = true
 # rt-multi-thread: the runtime the agent runs on. sync: the event channels.

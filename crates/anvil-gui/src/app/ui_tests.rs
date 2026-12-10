@@ -23,7 +23,7 @@ use crate::theme::{self, Choice};
 use crate::thread::Status;
 
 /// The demo's window, with an empty project folder and no config.
-fn demo<'a>(project: &Path) -> Harness<'a, App> {
+pub(super) fn demo<'a>(project: &Path) -> Harness<'a, App> {
     let options = Options {
         demo: true,
         // A config that isn't there: the demo needs no model.
@@ -39,7 +39,11 @@ fn demo<'a>(project: &Path) -> Harness<'a, App> {
 
 /// Draws frames until `done` holds. In real time: the demo's events come
 /// from the runtime's threads, and the spinner never lets the window settle.
-fn wait_for(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'_, App>) -> bool) {
+pub(super) fn wait_for(
+    harness: &mut Harness<'_, App>,
+    what: &str,
+    done: impl Fn(&Harness<'_, App>) -> bool,
+) {
     let start = Instant::now();
     while !done(harness) {
         assert!(
@@ -53,14 +57,14 @@ fn wait_for(harness: &mut Harness<'_, App>, what: &str, done: impl Fn(&Harness<'
     frames(harness, 3);
 }
 
-fn frames(harness: &mut Harness<'_, App>, count: usize) {
+pub(super) fn frames(harness: &mut Harness<'_, App>, count: usize) {
     for _ in 0..count {
         harness.step();
     }
 }
 
 /// Saves the current frame as `<name>.png`, if `ANVIL_SCREENSHOTS` is set.
-fn picture(harness: &mut Harness<'_, App>, name: &str) {
+pub(super) fn picture(harness: &mut Harness<'_, App>, name: &str) {
     let Some(folder) = std::env::var_os("ANVIL_SCREENSHOTS") else {
         return;
     };
@@ -393,10 +397,14 @@ fn every_symbol_is_in_the_windows_fonts() {
     let sources = [
         include_str!("../app.rs"),
         include_str!("dialogs.rs"),
+        include_str!("files.rs"),
         include_str!("layout.rs"),
         include_str!("workspace.rs"),
         include_str!("../terminal.rs"),
         include_str!("../changes.rs"),
+        include_str!("../code.rs"),
+        include_str!("../editor.rs"),
+        include_str!("../tree.rs"),
         include_str!("../models.rs"),
         include_str!("../palette.rs"),
         include_str!("../status.rs"),
@@ -659,16 +667,23 @@ fn project_setup_and_file_attachments() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
     frames(&mut h, 12);
     h.get_by_label("Setup").click();
-    frames(&mut h, 4);
-    h.get_by_label("AGENTS.md").click();
-    frames(&mut h, 3);
+    let item = |h: &Harness<'_, App>| {
+        let role = egui::accesskit::Role::TreeItem;
+        h.query_by_role_and_label(role, "AGENTS.md").is_some()
+    };
+    let click = |h: &mut Harness<'_, App>| {
+        wait_for(h, "AGENTS.md", item);
+        let role = egui::accesskit::Role::TreeItem;
+        h.get_by_role_and_label(role, "AGENTS.md").click();
+        frames(h, 3);
+    };
+    click(&mut h);
     h.get_by_label("Save").click();
     frames(&mut h, 4);
     assert!(project.path().join("AGENTS.md").is_file());
     h.get_by_label("Files").click();
-    frames(&mut h, 5);
-    h.get_by_label("AGENTS.md").click();
-    frames(&mut h, 3);
+    frames(&mut h, 4);
+    click(&mut h);
     h.get_by_label("Attach").click();
     frames(&mut h, 3);
     assert_eq!(h.state().attachments, [project.path().join("AGENTS.md")]);

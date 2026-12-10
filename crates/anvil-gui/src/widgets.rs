@@ -4,6 +4,7 @@
 //! any size and look the same everywhere. egui's buttons take "atoms" (text,
 //! images, or a paint function), so an icon goes into a button like a word.
 
+use anvil_sandbox::ChangeKind;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align, Atom, Button, Color32, CornerRadius, Frame, IntoAtoms, Label, Layout, Margin,
@@ -42,6 +43,7 @@ pub enum Icon {
     Trash,
     Server,
     Sliders,
+    Box,
 }
 
 /// Draws `icon` inside `rect` (a square), in `color`.
@@ -222,6 +224,19 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 line(&[(0.12, y), (0.88, y)]);
                 painter.circle(at((x, y)), 0.1 * size, color, Stroke::NONE);
             }
+        }
+        // A parcel: the copy your sandboxed chat works in.
+        Icon::Box => {
+            closed(&[
+                (0.5, 0.1),
+                (0.86, 0.29),
+                (0.86, 0.71),
+                (0.5, 0.9),
+                (0.14, 0.71),
+                (0.14, 0.29),
+            ]);
+            line(&[(0.14, 0.29), (0.5, 0.48), (0.86, 0.29)]);
+            line(&[(0.5, 0.48), (0.5, 0.9)]);
         }
     }
 }
@@ -424,6 +439,99 @@ pub fn tab(
     response
 }
 
+/// An open file's tab: its name, the folder it's in if `folder` isn't empty,
+/// and a cross that closes it. Unsaved, the cross is a dot until the pointer
+/// is there. Returns the tab's response, and true if the cross was clicked.
+pub fn file_tab(
+    ui: &mut Ui,
+    name: &str,
+    folder: &str,
+    selected: bool,
+    unsaved: bool,
+) -> (Response, bool) {
+    let t = theme::of(ui);
+    let label = measure(ui, name, 13.0, Color32::PLACEHOLDER);
+    let place = measure(ui, folder, 11.5, t.text_3);
+    let mut wide = 13.0 + label.size().x + 6.0 + 18.0 + 7.0;
+    if !folder.is_empty() {
+        wide += 6.0 + place.size().x;
+    }
+    let (rect, tab) = ui.allocate_exact_size(vec2(wide, ui.available_height()), Sense::click());
+    let state = if unsaved { ", not saved" } else { "" };
+    let title = format!("{name}{state}");
+    tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, &title));
+
+    let cross = Rect::from_center_size(
+        pos2(rect.right() - 16.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    let close = ui.interact(cross, tab.id.with("close"), Sense::click());
+    name_widget(&close, egui::Role::Button, &format!("Close {name}"));
+    let over = tab.hovered() || close.hovered();
+
+    let painter = ui.painter();
+    let (fill, ink) = match (selected, over) {
+        (true, _) => (t.code, t.text),
+        (false, true) => (t.hover, t.text),
+        (false, false) => (Color32::TRANSPARENT, t.text_2),
+    };
+    painter.rect_filled(rect, 0.0, fill);
+    painter.vline(rect.right(), rect.y_range(), Stroke::new(1.0, t.border));
+    if selected {
+        let top = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
+        painter.rect_filled(top, 0.0, t.accent_fill);
+    }
+    if tab.has_focus() {
+        let ring = Stroke::new(1.5, t.accent);
+        painter.rect_stroke(rect.shrink(1.0), 4.0, ring, egui::StrokeKind::Inside);
+    }
+    let middle = rect.center().y;
+    let mut at = pos2(rect.left() + 13.0, middle - label.size().y / 2.0);
+    let end = at.x + label.size().x;
+    painter.galley(at, label, ink);
+    if !folder.is_empty() {
+        at = pos2(end + 6.0, middle - place.size().y / 2.0);
+        painter.galley(at, place, t.text_3);
+    }
+    if close.hovered() || close.has_focus() {
+        painter.rect_filled(cross, 5.0, t.raised);
+        paint_icon(painter, cross.shrink(4.0), Icon::Cross, t.text);
+    } else if unsaved {
+        painter.circle_filled(cross.center(), 4.0, t.accent);
+    } else if selected || over {
+        paint_icon(painter, cross.shrink(4.5), Icon::Cross, t.text_3);
+    }
+    (tab, close.on_hover_text("Close").clicked())
+}
+
+/// A small labelled button on a tint of `color`.
+pub fn chip(ui: &mut Ui, icon: Icon, color: Color32, name: &str) -> Response {
+    let t = theme::of(ui);
+    let room = (ui.available_width() - 38.0).max(0.0);
+    let label = egui::WidgetText::from(RichText::new(name).size(12.5).color(t.text)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        room,
+        egui::TextStyle::Body,
+    );
+    let size = vec2(label.size().x + 37.0, 27.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    name_widget(&response, egui::Role::Button, name);
+    let strong = if response.hovered() || response.has_focus() {
+        0.24
+    } else {
+        0.14
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 7.0, color.gamma_multiply(strong));
+    let place =
+        Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), Vec2::splat(14.0));
+    paint_icon(painter, place, icon, color);
+    let at = pos2(rect.left() + 28.0, rect.center().y - label.size().y / 2.0);
+    painter.galley(at, label, t.text);
+    response
+}
+
 /// The main action: filled with the accent color.
 pub fn primary_button<'a>(ui: &mut Ui, atoms: impl IntoAtoms<'a>) -> Response {
     let t = theme::of(ui);
@@ -481,6 +589,15 @@ pub fn kbd(ui: &mut Ui, keys: &str) -> Response {
     painter.rect_stroke(rect, 5.0, line, egui::StrokeKind::Inside);
     painter.galley(rect.min + vec2(5.0, 2.5), galley, t.text_3);
     response
+}
+
+/// A change as a letter, its color, and the word for it.
+pub fn change(t: &Tokens, kind: ChangeKind) -> (&'static str, Color32, &'static str) {
+    match kind {
+        ChangeKind::Added => ("A", t.good, "Added"),
+        ChangeKind::Modified => ("M", t.warn, "Modified"),
+        ChangeKind::Deleted => ("D", t.bad, "Deleted"),
+    }
 }
 
 /// The small heading over a group: "TASKS".

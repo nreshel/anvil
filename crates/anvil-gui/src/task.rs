@@ -26,6 +26,9 @@ pub struct Turn {
     pub index: usize,
     pub files: Vec<PathBuf>,
     pub checkpoint: Option<(String, String)>,
+    /// The files you had edited yourself, as the model was told.
+    #[serde(default)]
+    pub by_hand: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,6 +42,8 @@ pub struct SavedChat {
     outcome: Option<Outcome>,
     error: Option<String>,
     applied: bool,
+    #[serde(default)]
+    by_hand: Vec<String>,
 }
 
 pub struct Task {
@@ -67,6 +72,11 @@ pub struct Task {
     /// A sandbox left by an earlier run.
     earlier: bool,
     pub review: Review,
+    /// Files you edited yourself since the last turn, from the project's
+    /// folder: the model hears about them with your next message.
+    pub by_hand: Vec<String>,
+    /// The run only reads: your files stay editable meanwhile.
+    pub reads_only: bool,
     /// The thread's drawing state (the heights of its items).
     pub view: crate::view::ThreadView,
 }
@@ -120,8 +130,16 @@ impl Task {
             demo: false,
             earlier: false,
             review: Review::default(),
+            by_hand: Vec::new(),
+            reads_only: false,
             view: Default::default(),
         }
+    }
+
+    /// Where the chat works: its sandbox, or the project itself.
+    pub fn root(&self) -> PathBuf {
+        let sandbox = self.sandbox.as_ref();
+        sandbox.map_or_else(|| self.project.clone(), Sandbox::project)
     }
 
     /// A sandbox left by an earlier run: there's nothing to watch, only
@@ -139,6 +157,7 @@ impl Task {
             changed: vec![],
             turns: vec![],
             applied: false,
+            by_hand: vec![],
         });
         task.sandbox = Some(sandbox);
         task.earlier = true;
@@ -168,6 +187,7 @@ impl Task {
             outcome: self.thread.outcome.clone(),
             error: self.thread.error.clone(),
             applied: self.applied,
+            by_hand: self.by_hand.clone(),
         }
     }
 
@@ -213,6 +233,8 @@ impl Task {
             demo: false,
             earlier: false,
             review: Review::default(),
+            by_hand: saved.by_hand,
+            reads_only: false,
             view: Default::default(),
         }
     }
@@ -261,38 +283,66 @@ impl Task {
             }
         }
         lines.reverse();
+        if !self.by_hand.is_empty() {
+            lines.push(format!(
+                "Note: since then the user edited these files by hand: {}. Read them again before you change them, and keep the user's edits.",
+                self.by_hand.join(", ")
+            ));
+        }
         lines.join("\n")
     }
 
-    pub fn rewind(&mut self, index: usize) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.running() && !self.review.busy(),
-            "Wait for the current operation to finish."
-        );
+    /// The turn that started with item `index`, and the sandbox's revision at
+    /// that moment (None without a sandbox).
+    fn checkpoint(&self, index: usize) -> anyhow::Result<(&Turn, Option<&str>)> {
         let turn = self
             .turns
             .iter()
             .find(|turn| turn.index == index)
             .ok_or_else(|| anyhow::anyhow!("This message has no checkpoint."))?;
-        if let Some(sandbox) = &self.sandbox {
-            let revision = match &turn.checkpoint {
-                Some((id, revision)) if id == sandbox.id() => revision,
-                None => self
-                    .turns
-                    .iter()
-                    .find_map(|next| {
-                        next.checkpoint
-                            .as_ref()
-                            .filter(|(id, _)| id == sandbox.id())
-                            .map(|(_, revision)| revision)
-                    })
-                    .ok_or_else(|| anyhow::anyhow!("No saved revision for this sandbox."))?,
-                _ => anyhow::bail!(
-                    "These edits were already applied or discarded. Undo the apply separately."
-                ),
-            };
+        let Some(sandbox) = &self.sandbox else {
+            return Ok((turn, None));
+        };
+        let revision = match &turn.checkpoint {
+            Some((id, revision)) if id == sandbox.id() => revision,
+            None => self
+                .turns
+                .iter()
+                .find_map(|next| {
+                    next.checkpoint
+                        .as_ref()
+                        .filter(|(id, _)| id == sandbox.id())
+                        .map(|(_, revision)| revision)
+                })
+                .ok_or_else(|| anyhow::anyhow!("No saved revision for this sandbox."))?,
+            _ => anyhow::bail!(
+                "These edits were already applied or discarded. Undo the apply separately."
+            ),
+        };
+        Ok((turn, Some(revision)))
+    }
+
+    /// Your own edits that going back to message `index` would take back.
+    pub fn edits_lost(&self, index: usize) -> Vec<String> {
+        let Ok((_, Some(revision))) = self.checkpoint(index) else {
+            return Vec::new();
+        };
+        let sandbox = self.sandbox.as_ref();
+        let lost = sandbox.map(|sandbox| sandbox.by_hand(Some(revision)));
+        lost.and_then(Result::ok).unwrap_or_default()
+    }
+
+    pub fn rewind(&mut self, index: usize) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.running() && !self.review.unsettled(),
+            "Wait for the current operation to finish."
+        );
+        let (turn, revision) = self.checkpoint(index)?;
+        let by_hand = turn.by_hand.clone();
+        if let (Some(sandbox), Some(revision)) = (&self.sandbox, revision) {
             sandbox.restore_checkpoint(revision)?;
         }
+        self.by_hand = by_hand;
         self.turns.retain(|turn| turn.index < index);
         self.thread.items.truncate(index);
         self.thread.outcome = Some(Outcome::Cancelled);

@@ -825,12 +825,18 @@ fn approval(ui: &mut Ui, what: &str, is_command: bool) -> Option<Click> {
     widgets::code_line(ui, what);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
+        // Next to a wide side panel, there's only room for the short name.
+        let always = if ui.available_width() > 385.0 {
+            "Always allow this command"
+        } else {
+            "Always allow"
+        };
         if widgets::primary_button(ui, "Allow once").clicked() {
             click = Some(Click::Decide(true));
         }
         if is_command
             && ui
-                .button("Always allow this command")
+                .button(always)
                 .on_hover_text("Runs without asking from now on (Settings lists them)")
                 .clicked()
         {
