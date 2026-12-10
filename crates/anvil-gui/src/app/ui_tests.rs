@@ -694,3 +694,164 @@ fn project_setup_and_file_attachments() {
     assert_eq!(h.state().attachments, [project.path().join("AGENTS.md")]);
     picture(&mut h, "files-panel");
 }
+
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn model_setup_opens_from_settings_and_can_be_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options {
+        demo: false,
+        config: None,
+        profile: None,
+        project: Some(dir.path().to_owned()),
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut harness = Harness::builder()
+        .with_size([1024.0, 720.0])
+        .build_eframe(|cc| App::new(cc, options, runtime));
+    // It opens by itself only on a computer without a model, and this may or
+    // may not be one.
+    if harness.state().model_setup.is_none() {
+        harness.state_mut().settings_open = true;
+        frames(&mut harness, 3);
+        harness.get_by_label("Set up a model…").click();
+    }
+    wait_for(&mut harness, "model assessment", |h| {
+        h.query_by_label("General chat").is_some()
+    });
+    frames(&mut harness, 3);
+    picture(&mut harness, "model-setup-chat");
+    harness.get_by_label("Coding").click();
+    frames(&mut harness, 3);
+    picture(&mut harness, "model-setup");
+    assert!(
+        harness.query_by_label("Download and test").is_some()
+            || harness.query_by_label("Test model").is_some()
+    );
+    harness.get_by_label("Skip for now").click();
+    frames(&mut harness, 3);
+    assert!(harness.state().prefs.setup_seen);
+    assert!(!harness.state().prefs.use_setup_models);
+    harness.state_mut().settings_open = true;
+    frames(&mut harness, 3);
+    harness.get_by_label("Set up a model…").click();
+    frames(&mut harness, 3);
+    assert!(harness.state().model_setup.is_some());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+fn without_a_model_the_window_says_so_and_offers_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = Options {
+        demo: false,
+        config: None,
+        profile: None,
+        project: Some(dir.path().to_owned()),
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut harness = Harness::builder()
+        .with_size([1024.0, 720.0])
+        .build_eframe(|cc| App::new(cc, options, runtime));
+    let app = harness.state_mut();
+    // As on a new computer where you chose "Skip for now".
+    (app.model_setup, app.config, app.models) = (None, None, None);
+    app.config_error = Some("no anvil.toml found".into());
+    app.config_path_missing = true;
+    frames(&mut harness, 3);
+    picture(&mut harness, "no-model");
+    harness.get_by_label_contains("needs a model on this computer");
+    assert!(harness.query_by_label_contains("anvil.toml").is_none());
+    harness.get_by_label("Set up a model…").click();
+    frames(&mut harness, 3);
+    assert!(harness.state().model_setup.is_some());
+}
+
+#[test]
+#[cfg(any(target_os = "macos", windows))]
+#[ignore = "requires an isolated home and downloads a 1.1 GB chat model"]
+fn installs_a_chat_model_through_the_wizard_and_reopens_the_profile() {
+    let home = anvil_setup::first_run::home().unwrap();
+    let isolated = std::env::var_os("ANVIL_TEST_SETUP_DIR").map(std::path::PathBuf::from);
+    assert_eq!(
+        Some(&home),
+        isolated.as_ref(),
+        "Run with an isolated user home and matching ANVIL_TEST_SETUP_DIR"
+    );
+    assert!(
+        home.starts_with(std::env::temp_dir()),
+        "Test home must be in the temporary directory"
+    );
+    let project = tempfile::tempdir().unwrap();
+    let options = || Options {
+        demo: false,
+        config: None,
+        profile: None,
+        project: Some(project.path().to_owned()),
+    };
+    let mut h = Harness::builder()
+        .with_size([1024.0, 720.0])
+        .build_eframe(|cc| App::new(cc, options(), tokio::runtime::Runtime::new().unwrap()));
+    if h.state().model_setup.is_none() {
+        let ctx = h.ctx.clone();
+        h.state_mut().open_model_setup(&ctx);
+    }
+    wait_for(&mut h, "model assessment", |h| {
+        h.query_by_label("General chat").is_some()
+    });
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model to set up")
+        .click();
+    frames(&mut h, 3);
+    h.get_by_label("Qwen2.5-1.5B-Instruct  ·  1.0 GiB  ·  Download")
+        .click();
+    frames(&mut h, 3);
+    let button = h
+        .query_by_label("Download and test")
+        .unwrap_or_else(|| h.get_by_label("Test model"));
+    button.click();
+    let started = Instant::now();
+    while !h.state().prefs.use_setup_models {
+        assert!(
+            started.elapsed() < Duration::from_secs(420),
+            "model setup did not finish"
+        );
+        if let Some(error) = h
+            .state()
+            .model_setup
+            .as_ref()
+            .and_then(|setup| setup.error.as_ref())
+        {
+            panic!("{error}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        h.step();
+    }
+    frames(&mut h, 3);
+    picture(&mut h, "model-setup-passed");
+    h.get_by_label("Done").click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().prefs.mode, super::Mode::Chat);
+    let mut storage = ChatStorage::default();
+    eframe::App::save(h.state_mut(), &mut storage);
+    drop(h);
+    let mut restored = Harness::builder().build_eframe(|cc| {
+        cc.storage = Some(&storage);
+        App::new(cc, options(), tokio::runtime::Runtime::new().unwrap())
+    });
+    assert!(restored.state().model_setup.is_none());
+    assert_eq!(
+        restored.state().config.as_ref().unwrap().1,
+        home.join("anvil.toml")
+    );
+    let route = restored.state().roles().unwrap();
+    assert_eq!(route.everyday, "local-chat");
+    assert_eq!(restored.state().next_profile().unwrap(), route.everyday);
+    restored.state_mut().composer = "What color is fresh grass? Answer in one word.".into();
+    frames(&mut restored, 3);
+    restored.get_by_label("Send").click();
+    wait_for(&mut restored, "verified model to answer in Chat", |h| {
+        h.state().tasks.first().is_some_and(|task| !task.running())
+    });
+    assert!(restored.state().tasks[0].thread.items.iter().any(|item|
+        matches!(item,crate::thread::Item::Reply(reply) if reply.to_lowercase().contains("green"))));
+}

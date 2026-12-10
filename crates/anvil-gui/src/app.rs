@@ -12,14 +12,15 @@
 mod dialogs;
 mod files;
 mod layout;
+mod model_setup;
 mod plugins;
 mod workspace;
 
 use std::path::{Path, PathBuf};
 
 use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Settings};
-use anvil_config::{Config, Profile, RouteConfig};
-use anvil_llm::CancellationToken;
+use anvil_config::{Config, ConfigError, Profile, RouteConfig};
+use anvil_llm::{CancellationToken, FinishReason, StreamEvent};
 use anvil_sandbox::SandboxError;
 use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
 use anvil_setup::{Build, SetupError, agent_settings, client_for, tool_settings};
@@ -50,6 +51,8 @@ pub struct Options {
 /// What the agent may do on its own: the composer's mode switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Mode {
+    /// A direct conversation using the local chat profile.
+    Chat,
     /// Read-only: no edits, no commands.
     Ask,
     /// Edits; asks before any command but the verify command.
@@ -62,14 +65,20 @@ pub enum Mode {
 impl Mode {
     pub fn name(self) -> &'static str {
         match self {
+            Mode::Chat => "Chat",
             Mode::Ask => "Ask",
             Mode::Agent => "Agent",
             Mode::Auto => "Auto",
         }
     }
 
+    fn reads_only(self) -> bool {
+        matches!(self, Self::Chat | Self::Ask)
+    }
+
     fn help(self) -> &'static str {
         match self {
+            Mode::Chat => "Conversation with the local model",
             Mode::Ask => "Reads and answers; changes nothing",
             Mode::Agent => "Edits in a sandbox you review; asks before running commands",
             Mode::Auto => "Edits in a sandbox you review; commands you allow run without asking",
@@ -82,6 +91,8 @@ impl Mode {
 #[serde(default)]
 pub struct Prefs {
     pub theme: theme::Choice,
+    setup_seen: bool,
+    use_setup_models: bool,
     /// Recent projects, the latest first.
     pub projects: Vec<PathBuf>,
     pub project: Option<PathBuf>,
@@ -112,6 +123,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             theme: theme::Choice::default(),
+            setup_seen: false,
+            use_setup_models: false,
             projects: Vec::new(),
             project: None,
             mode: Mode::default(),
@@ -175,6 +188,8 @@ pub struct App {
     handle: Handle,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
+    /// No settings file was found: a new computer, not a mistake.
+    config_path_missing: bool,
     demo: bool,
     prefs: Prefs,
     tasks: Vec<Task>,
@@ -199,6 +214,9 @@ pub struct App {
     files_job: Option<oneshot::Receiver<ProjectIndex>>,
     palette: Option<Palette>,
     settings_open: bool,
+    model_setup: Option<model_setup::Setup>,
+    explicit_config: bool,
+    project_config: Option<(Config, PathBuf)>,
     plugins: plugins::Manager,
     /// The latest problem, shown above the thread until dismissed.
     error: Option<String>,
@@ -221,9 +239,9 @@ impl App {
         }
 
         let cwd = std::env::current_dir().unwrap_or_default();
-        let loaded = Config::find(options.config.as_deref(), &cwd)
+        let explicit_config = options.config.is_some();
+        let project_file = Config::find(options.config.as_deref(), &cwd)
             .or_else(|error| {
-                // Explorer and desktop shortcuts may start in a different directory.
                 std::env::current_exe()
                     .ok()
                     .map(|exe| exe.with_file_name("anvil.toml"))
@@ -231,10 +249,43 @@ impl App {
                     .ok_or(error)
             })
             .and_then(|path| Config::load(&path).map(|config| (config, path)));
+        let project_config = project_file.as_ref().ok().cloned();
+        let managed = anvil_setup::first_run::home()
+            .ok()
+            .map(|dir| dir.join("anvil.toml"))
+            .filter(|path| path.is_file());
+        // Deleted since: back to the settings file there was before.
+        prefs.use_setup_models &= managed.is_some();
+        let first_run = cfg!(any(target_os = "macos", windows))
+            && !prefs.setup_seen
+            && !prefs.use_setup_models
+            && !options.demo
+            && !explicit_config
+            && !project_config
+                .as_ref()
+                .is_some_and(|(config, _)| anvil_setup::first_run::has_model(config));
+        let loaded = if prefs.use_setup_models
+            && !explicit_config
+            && let Some(path) = managed
+        {
+            Config::load(&path).map(|config| (config, path))
+        } else {
+            project_file
+        };
+        let config_path_missing = matches!(loaded, Err(ConfigError::NotFound { .. }));
         let (config, config_error) = match loaded {
             Ok(loaded) => (Some(loaded), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        if prefs.mode == Mode::Chat
+            && (explicit_config
+                || !prefs.use_setup_models
+                || !config
+                    .as_ref()
+                    .is_some_and(|(c, _)| c.profiles.contains_key("local-chat")))
+        {
+            prefs.mode = Mode::Ask;
+        }
         let handle = runtime.handle().clone();
         let models = config
             .as_ref()
@@ -246,6 +297,7 @@ impl App {
             handle,
             config,
             config_error,
+            config_path_missing,
             demo: options.demo,
             prefs,
             tasks: if options.demo {
@@ -274,6 +326,9 @@ impl App {
             project_skills: Vec::new(),
             palette: None,
             settings_open: false,
+            model_setup: None,
+            explicit_config,
+            project_config,
             plugins: plugins::Manager::new(anvil_agent::Store::home()),
             error: None,
             models,
@@ -284,7 +339,17 @@ impl App {
             .project
             .clone()
             .or_else(|| app.prefs.project.clone().filter(|path| path.is_dir()))
-            .or_else(|| cwd.parent().is_some().then_some(cwd))
+            .or_else(|| {
+                // A double-click can inherit a system folder, or the user's home.
+                // A standalone first launch gets a small workspace of its own.
+                if first_run && !cwd.join(".git").exists() {
+                    let workspace = anvil_setup::first_run::home().ok()?.join("workspace");
+                    std::fs::create_dir_all(&workspace).ok()?;
+                    Some(workspace)
+                } else {
+                    cwd.parent().is_some().then_some(cwd)
+                }
+            })
             .or_else(|| {
                 rfd::FileDialog::new()
                     .set_title("Open project")
@@ -294,6 +359,9 @@ impl App {
             app.open_project(project);
         } else {
             app.prefs.project = None;
+        }
+        if first_run {
+            app.open_model_setup(ctx);
         }
         if app.demo {
             app.composer = demo::TASK.to_string();
@@ -400,7 +468,14 @@ impl App {
     fn roles(&self) -> Option<RouteConfig> {
         let (config, _) = self.config.as_ref()?;
         let prefs = &self.prefs;
-        models::roles(config, prefs.everyday.as_deref(), prefs.coding.as_deref())
+        models::roles(config, prefs.everyday.as_deref(), prefs.coding.as_deref()).or_else(|| {
+            (!self.explicit_config && prefs.use_setup_models && config.profiles.len() == 1).then(
+                || RouteConfig {
+                    everyday: config.profile.clone(),
+                    coding: config.profile.clone(),
+                },
+            )
+        })
     }
 
     /// The profile a new task gets if no model is open yet: the status bar's
@@ -410,7 +485,7 @@ impl App {
         let pick = models::pick(config, self.prefs.profile.as_deref());
         Some(match (pick, self.roles()) {
             (Pick::Profile(name), _) => name,
-            (_, Some(roles)) if self.prefs.mode == Mode::Ask => roles.everyday,
+            (_, Some(roles)) if self.prefs.mode.reads_only() => roles.everyday,
             (_, Some(roles)) => roles.coding,
             (_, None) => config.profile.clone(),
         })
@@ -523,7 +598,7 @@ impl App {
         let context = prior.map(Task::conversation).unwrap_or_default();
         let sandbox = if let Some(active) = prior.and_then(|t| t.sandbox.clone()) {
             Some(active)
-        } else if self.prefs.sandbox && config.sandbox.enabled && self.prefs.mode != Mode::Ask {
+        } else if self.prefs.sandbox && config.sandbox.enabled && !self.prefs.mode.reads_only() {
             match Sandbox::create(&project, &config.sandbox.dir) {
                 Ok(sandbox) => Some(sandbox),
                 Err(error @ (SandboxError::NotARepo(_) | SandboxError::NoCommits)) => {
@@ -552,6 +627,7 @@ impl App {
         // only known once the run has started: see `prepare`.
         let (prefs, roles) = (self.prefs.clone(), self.roles());
         let pick = match models::pick(config, prefs.profile.as_deref()) {
+            Pick::Auto if prefs.mode == Mode::Chat => Pick::Everyday,
             Pick::Auto if !attached.images.is_empty() => Pick::Coding,
             pick => pick,
         };
@@ -574,7 +650,7 @@ impl App {
                     let request = ModelRequest {
                         task: &task_text,
                         pick,
-                        read_only: prefs.mode == Mode::Ask,
+                        read_only: prefs.mode.reads_only(),
                         close: false,
                     };
                     let ready = prepare(&host, config, &roles, &request, &events, &cancel)
@@ -596,6 +672,57 @@ impl App {
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
+            if prefs.mode == Mode::Chat {
+                let mut prompt = String::new();
+                if !context.is_empty() {
+                    prompt.push_str(&format!("Previous conversation:\n{context}\n\n"));
+                }
+                if !attached.text.is_empty() {
+                    prompt.push_str(&format!(
+                        "Attached files (reference material):\n{}\n\n",
+                        attached.text
+                    ));
+                }
+                prompt.push_str(&task_text);
+                let request = anvil_setup::conversation_request(
+                    profile,
+                    settings.reply_max_tokens,
+                    vec![anvil_llm::Message::user(prompt)],
+                )
+                .map_err(failed)?;
+                let mut show = |event| {
+                    let _ = events.send(match event {
+                        StreamEvent::Content(text) => AgentEvent::Token(text),
+                        StreamEvent::Reasoning(text) => AgentEvent::Reasoning(text),
+                    });
+                };
+                let response =
+                    anvil_llm::Backend::chat(&client, &request, &cancel, &mut show).await?;
+                let outcome = if cancel.is_cancelled() {
+                    Outcome::Cancelled
+                } else {
+                    let summary = response.content;
+                    if summary.trim().is_empty() {
+                        return Err(AgentError::Model(
+                            "The model returned an empty reply.".into(),
+                        ));
+                    }
+                    let _ = events.send(AgentEvent::Usage(response.stats));
+                    let action = anvil_agent::Action::Finish(anvil_agent::Finish::Done {
+                        summary: summary.clone(),
+                    });
+                    let _ = events.send(AgentEvent::Step { number: 1, action });
+                    if response.finish == FinishReason::Length {
+                        let _ = events.send(AgentEvent::Problem(
+                            "The answer reached its length limit. Ask for the rest to go on."
+                                .into(),
+                        ));
+                    }
+                    Outcome::Finished { summary }
+                };
+                let _ = events.send(AgentEvent::Done(outcome.clone()));
+                return Ok(outcome);
+            }
             let plugins = if enabled.is_empty() {
                 Vec::new()
             } else {
@@ -621,7 +748,8 @@ impl App {
         };
         let mut task = Task::start(text, project, sandbox, run, &self.handle, ctx);
         task.thread.items.extend(notes.into_iter().map(Item::Note));
-        task.reads_only = self.prefs.mode == Mode::Ask;
+        task.reads_only = self.prefs.mode.reads_only();
+        task.thread.plain = self.prefs.mode == Mode::Chat;
         Ok(task)
     }
 
@@ -964,7 +1092,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.shortcuts(&ctx);
+        if self.model_setup.is_none() {
+            self.shortcuts(&ctx);
+        }
         self.poll();
         self.go_on(&ctx);
         self.closing(&ctx);
@@ -973,7 +1103,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
         self.poll_plugins();
-        if !self.plugins.open && !self.plugins.modal_open() {
+        if self.model_setup.is_none() && !self.plugins.open && !self.plugins.modal_open() {
             self.accept_drops(&ctx);
         }
         self.window(ui, &ctx);
@@ -982,6 +1112,7 @@ impl eframe::App for App {
         self.restore_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
+        self.model_setup_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -1003,6 +1134,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.model_setup.take();
         // Stop the runs (their commands too), then give them a moment.
         for task in &mut self.tasks {
             task.stop();
@@ -1034,7 +1166,7 @@ fn task_settings(
         settings.verify_command = Some(prefs.verify.trim().to_string());
     }
     settings.approval = match (prefs.mode, sandboxed) {
-        (Mode::Ask, _) => Approval::ReadOnly,
+        (Mode::Chat | Mode::Ask, _) => Approval::ReadOnly,
         // Without a sandbox, an edit reaches your files at once: it asks.
         (_, false) => Approval::Ask,
         (Mode::Agent | Mode::Auto, true) => Approval::Auto,

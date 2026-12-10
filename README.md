@@ -6,24 +6,53 @@ Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
 **Status:** all ten milestones done, plus per-task model routing. See [LEARNING.md](LEARNING.md)
 for what we learned and decided.
 
-## Requirements (Windows)
+## Open the desktop app
 
-- Rust (stable, MSVC target) and Visual Studio Build Tools with the C++ workload
-- An NVIDIA GPU with a recent driver
-- llama.cpp `llama-server` (CUDA build) and a GGUF model, or Ollama. Paths and models are
-  set in [anvil.toml](anvil.toml).
+On Windows, build with stable Rust, Visual Studio C++ Build Tools and the Windows SDK.
+Run `.\scripts\build-windows.ps1 -DesktopShortcut` in PowerShell and open the Anvil shortcut.
+On macOS, install stable Rust and the Xcode Command Line Tools, run
+`bash scripts/build-macos.sh`, open `dist/Anvil-<processor>.dmg` and drag **Anvil** to
+**Applications**. It's built for the processor of the Mac running the script.
 
-## Open the Windows app
+Under **Project**, choose **Open a folder…** to work on your own files.
+Anvil remembers your recent projects.
 
-Run `.\scripts\build-windows.ps1 -DesktopShortcut` in PowerShell to build
-`Anvil.exe` beside `anvil.toml` and add an Anvil desktop shortcut. Double-click
-the shortcut. Under **Project**, choose **Open a folder…** and select the folder
-in the system dialog. Anvil remembers your recent projects. Start Ollama before
-using an Ollama profile. The models and their servers are installed separately.
+## Set up a model
+
+On a computer without a model, Anvil opens **Set up a local model** when it starts. It's
+always under **Settings → Models**. Choose **General chat** or **Coding**, and setup:
+
+1. **Looks at the computer**: RAM, the GPU's free memory and free disk space. A model
+   that fits on the GPU needs little RAM, so both count.
+2. **Looks for what's there**: models in the active configuration, its own folder, the
+   llama.cpp and Hugging Face caches, Ollama and LM Studio, or a GGUF file you choose;
+   and `llama-server` or `llama serve` in the configuration, on the PATH or from
+   Homebrew. It checks that the server has the options Anvil uses.
+3. **Recommends a model**: the largest that fits, and one you have before a download.
+   Downloads come from a list kept with Anvil,
+   [catalog.json](crates/anvil-setup/src/first_run/catalog.json): the publisher's own
+   4-bit files on Hugging Face and one llama.cpp release on GitHub, each with its size
+   and SHA-256 checksum. An interrupted download resumes, and nothing that fails its
+   checksum is used.
+4. **Tunes it**: the longest context (up to 32K tokens) whose memory fits beside the
+   model, worked out from the model file. If your configuration already has settings for
+   the model, those are tried first. Without a GPU that works, it uses the CPU.
+5. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
+   temporary file with Anvil's own tools.
+
+Only a model that passes is saved, to `~/.anvil/model-setup/anvil.toml`. Run setup again
+for the other purpose, and Anvil uses each for its own tasks. General chat adds a
+**Chat** mode: plain conversation, where **Ask** reads your project. **Settings → Models
+→ Use project configuration** goes back to your `anvil.toml`. With `--config`, Anvil
+uses that file and leaves setup out.
+
+On a Windows PC that has never had it, llama.cpp needs Microsoft's
+[Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe). Setup says so.
 
 ## Configuration
 
-Everything lives in [anvil.toml](anvil.toml). Each model has a **profile**
+The example [anvil.toml](anvil.toml) configures manually installed models.
+Each model has a **profile**
 (`[profiles.<name>]`) with its backend, URL, context size and sampling settings. The
 top-level `profile = "..."` picks the default; `--profile <name>` picks another for one run.
 With a `[route]` section, `anvil run` and the window pick the model for each task: see

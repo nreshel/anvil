@@ -140,11 +140,15 @@ impl Drop for LoadingMark {
 
 impl Host {
     pub fn new(config: Config) -> Self {
+        Self::with_log(config, std::env::temp_dir().join("anvil-llama-server.log"))
+    }
+
+    pub(crate) fn with_log(config: Config, log: PathBuf) -> Self {
         Self {
             config: Arc::new(config),
             started: Arc::default(),
             loading: Arc::default(),
-            log: std::env::temp_dir().join("anvil-llama-server.log"),
+            log,
         }
     }
 

@@ -69,6 +69,7 @@ impl State {
 pub struct Models {
     host: Host,
     seen: Arc<Mutex<Seen>>,
+    watcher: tokio::task::JoinHandle<()>,
     /// Stops the load you started from the status bar.
     cancel: CancellationToken,
     runtime: Handle,
@@ -90,7 +91,7 @@ impl Models {
         let host = Host::new(config);
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (watched, shown, waker) = (host.clone(), Arc::clone(&seen), ctx.clone());
-        runtime.spawn(async move {
+        let watcher = runtime.spawn(async move {
             loop {
                 let open = Some(watched.open().await);
                 let changed = {
@@ -108,6 +109,7 @@ impl Models {
         Self {
             host,
             seen,
+            watcher,
             cancel: CancellationToken::new(),
             runtime: runtime.clone(),
             ctx: ctx.clone(),
@@ -177,6 +179,12 @@ impl Models {
         self.cancel.cancel();
     }
 
+    /// Closes the llama-server this window started, if it did. The next task
+    /// opens its model again.
+    pub fn stop_ours(&self) {
+        self.host.stop_started();
+    }
+
     /// Closes every open model.
     pub fn close(&mut self) {
         let State::Open(open) = self.state() else {
@@ -228,6 +236,7 @@ impl Drop for Models {
     /// Closing the window stops a llama-server it started: an idle server
     /// holds most of the GPU's memory.
     fn drop(&mut self) {
+        self.watcher.abort();
         self.host.stop_started();
     }
 }

@@ -21,8 +21,16 @@ try {
         Pop-Location
     }
 
-    cargo rustc --release --locked -p anvil-gui --bin anvil-gui -- -C "link-arg=$resource"
-    if ($LASTEXITCODE -ne 0) { throw 'The Anvil release build failed.' }
+    # Microsoft's C runtime goes inside Anvil.exe: a new PC may not have it,
+    # and then Anvil couldn't even start to set itself up.
+    $flags = $env:RUSTFLAGS
+    $env:RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
+    try {
+        cargo rustc --release --locked -p anvil-gui --bin anvil-gui -- -C "link-arg=$resource"
+        if ($LASTEXITCODE -ne 0) { throw 'The Anvil release build failed.' }
+    } finally {
+        $env:RUSTFLAGS = $flags
+    }
     $app = Join-Path $root 'Anvil.exe'
     # Windows can rename a running program but cannot write over its image.
     $running = Get-Process -Name Anvil -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app }

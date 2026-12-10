@@ -2140,3 +2140,39 @@ that can't get mixed up with the agent's.
 | 113 | Apply checks that the sandbox is still the snapshot you reviewed. | Taking out a rejected part writes the file as it was when you looked. An edit made since would be lost. |
 | 114 | Keep the old colors while you type, and do the full pass after a 250 ms pause. | In a 900-line file a key took 37 ms, now 4 ms. |
 | 115 | Tell the model which files you edited since its last turn. | Otherwise it edits from the version it remembers and undoes your work. |
+
+## First-run model setup (2026-12-10)
+
+Anvil can look at the computer, recommend a model, download it, tune it and test it. The
+README ("Set up a model") says what you see; this is how it decides.
+
+| File (`anvil-setup/src/first_run`) | What it does |
+|---|---|
+| `mod.rs` | measures the computer, finds models and llama.cpp, ranks the choices |
+| `catalog.json` | what Anvil offers to download: file, size, address, checksum |
+| `install.rs` | downloads, checks, unpacks |
+| `gguf.rs` | reads a model file's header |
+| `probe.rs` | chooses the settings, tests them, saves what passes |
+
+### Concepts: memory
+
+- **Weights and cache.** A model needs room for its weights (the file's size) and for its
+  attention cache, which grows with the context. The header says how much per token:
+  layers × key/value heads × head size × 2 (a key and a value) × 2 bytes. Qwen2.5 7B: 56 KB a
+  token, so 32K tokens take 1.75 GB.
+- **Whose memory.** Windows tells a program how much GPU memory *it* uses, not how much is
+  used. `nvidia-smi` knows that, so NVIDIA cards are read with it.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 116 | Weights that fit on the GPU don't count against RAM. | Counting RAM alone, this computer was offered a 4.4 GB download with gpt-oss-20b already installed. |
+| 117 | Work the context out from the model file, up to 32K. | A fixed rule gave a 7B model on an 8 GB card 4096 tokens: too few for a coding task. |
+| 118 | Settings you wrote for a model are tried before computed ones. | gpt-oss-20b keeps its 128K context and 8-bit cache. |
+| 119 | Stop after one load that takes too long. | Other settings read the same file again. On a stalling drive that made it three times. |
+| 120 | The server's port comes from 18080 to 18179. | A port the system picks is from the range it lends to every program, so it can be taken the next time. |
+| 121 | Setup opens by itself only without a usable model. | Saving its profile switches Anvil away from your `anvil.toml`, so it shouldn't offer that unasked. |
+| 122 | General chat is its own mode, without tools. | In Ask mode a 1.5B model looked for answers in the project's files. |
+| 123 | `Anvil.exe` contains the C runtime. | A new PC may not have it, and then Anvil can't start to say so. llama.cpp needs it too: setup checks and links to it. |
+| 124 | Unit tests use addresses that can't exist. | A mistake in one made it download a model for real. |

@@ -392,6 +392,56 @@ impl App {
         defaults: Option<&(u32, String)>,
     ) {
         let t = theme::of(ui);
+        if cfg!(any(target_os = "macos", windows)) && !self.demo {
+            widgets::section(ui, "Models");
+            ui.add_space(6.0);
+            setting(
+                ui,
+                "Local model setup",
+                "Find, tune and test a model on this computer",
+                |ui| {
+                    let enabled = !self.explicit_config
+                        && !self.tasks.iter().any(super::Task::running)
+                        && !self.models.as_ref().is_some_and(super::Models::busy);
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Set up a model…"))
+                        .on_disabled_hover_text(if self.explicit_config {
+                            "Restart without --config to use local model setup."
+                        } else {
+                            "Wait for the current task or model load to finish."
+                        })
+                        .clicked()
+                    {
+                        self.settings_open = false;
+                        self.open_model_setup(ctx);
+                    }
+                },
+            );
+            if !self.explicit_config
+                && self.prefs.use_setup_models
+                && let Some((config, path)) = &self.project_config
+            {
+                let idle = !self.tasks.iter().any(super::Task::running)
+                    && !self.models.as_ref().is_some_and(super::Models::busy);
+                if ui
+                    .add_enabled(idle, egui::Button::new("Use project configuration"))
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                {
+                    self.models = Some(super::Models::watch(config.clone(), &self.handle, ctx));
+                    self.config = Some((config.clone(), path.clone()));
+                    self.config_error = None;
+                    self.prefs.use_setup_models = false;
+                    if self.prefs.mode == super::Mode::Chat {
+                        self.prefs.mode = super::Mode::Ask;
+                    }
+                    self.prefs.profile = None;
+                    self.prefs.everyday = None;
+                    self.prefs.coding = None;
+                }
+            }
+            ui.add_space(16.0);
+        }
         let prefs = &mut self.prefs;
         widgets::section(ui, "Appearance");
         ui.add_space(6.0);

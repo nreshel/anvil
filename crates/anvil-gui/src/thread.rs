@@ -118,6 +118,10 @@ pub struct Thread {
     pub outcome: Option<Outcome>,
     /// An error that ended the run (no server, ...).
     pub error: Option<String>,
+    /// Chat mode: the model answers in plain words, shown as they arrive.
+    pub plain: bool,
+    /// The last item is an answer that's still arriving.
+    pub answering: bool,
 }
 
 impl Thread {
@@ -230,6 +234,14 @@ impl Thread {
                 }) => so_far.push_str(&text),
                 _ => self.items.push(Item::Thinking { text, live: true }),
             },
+            AgentEvent::Token(text) if self.plain => match self.items.last_mut() {
+                Some(Item::Reply(so_far)) if self.answering => so_far.push_str(&text),
+                _ => {
+                    self.end_thinking();
+                    self.items.push(Item::Reply(text));
+                    self.answering = true;
+                }
+            },
             // The reply's JSON: the cards show what it means.
             AgentEvent::Token(_) => {}
             AgentEvent::Plan(steps) => self.items.push(Item::Plan(steps)),
@@ -241,7 +253,13 @@ impl Thread {
                     detail: String::new(),
                     state: CardState::Running,
                 })),
-                Action::Finish(Finish::Done { summary }) => self.items.push(Item::Reply(summary)),
+                Action::Finish(Finish::Done { summary }) => {
+                    // It's on screen already if it arrived word by word.
+                    if std::mem::take(&mut self.answering) {
+                        self.items.pop();
+                    }
+                    self.items.push(Item::Reply(summary));
+                }
                 // The Question event that follows shows it.
                 Action::Finish(Finish::AskUser { .. }) => {}
             },
@@ -330,7 +348,10 @@ impl Thread {
             }
             AgentEvent::Done(outcome) => {
                 let (text, ok) = ending(&outcome);
-                self.items.push(Item::End { text, ok });
+                // In a conversation, an answer is its own ending.
+                if !(self.plain && ok) {
+                    self.items.push(Item::End { text, ok });
+                }
                 self.outcome = Some(outcome);
             }
         }
@@ -410,5 +431,57 @@ pub fn ending(outcome: &Outcome) -> (String, bool) {
         Outcome::StepLimit { steps } => (format!("Stopped after {steps} steps."), false),
         Outcome::Stuck { reason } => (format!("Stuck: {reason}."), false),
         Outcome::Cancelled => ("Stopped.".to_string(), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn done(summary: &str) -> AgentEvent {
+        let summary = summary.to_string();
+        let action = Action::Finish(Finish::Done { summary });
+        AgentEvent::Step { number: 1, action }
+    }
+
+    fn replies(thread: &Thread) -> Vec<&str> {
+        let items = thread.items.iter();
+        items
+            .filter_map(|item| match item {
+                Item::Reply(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chat_answer_is_shown_as_it_arrives_and_once() {
+        let mut thread = Thread::new("What colour is grass?");
+        thread.plain = true;
+        thread.apply(AgentEvent::Reasoning("Easy.".into()));
+        thread.apply(AgentEvent::Token("It is".into()));
+        assert_eq!(replies(&thread), ["It is"]);
+        assert!(matches!(
+            thread.items[1],
+            Item::Thinking { live: false, .. }
+        ));
+        thread.apply(AgentEvent::Token(" green.".into()));
+        assert_eq!(replies(&thread), ["It is green."]);
+        thread.apply(done("It is green."));
+        assert_eq!(replies(&thread), ["It is green."]);
+        // Nothing after it: no "Done. No files were edited."
+        let summary = "It is green.".into();
+        thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
+        assert!(matches!(thread.items.last(), Some(Item::Reply(_))));
+        assert_eq!(thread.status(false, false), Status::Done);
+    }
+
+    #[test]
+    fn an_agents_json_is_not_shown() {
+        let mut thread = Thread::new("Fix it");
+        thread.apply(AgentEvent::Token("{\"tool\":".into()));
+        assert!(replies(&thread).is_empty());
+        thread.apply(done("Fixed."));
+        assert_eq!(replies(&thread), ["Fixed."]);
     }
 }

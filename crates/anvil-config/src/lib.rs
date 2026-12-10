@@ -32,7 +32,7 @@ const CACHE_TYPES: [&str; 10] = [
 const FULL_PRECISION: [&str; 3] = ["f32", "f16", "bf16"];
 
 /// The whole `anvil.toml`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// Name of the profile used when none is chosen on the command line.
@@ -49,7 +49,7 @@ pub struct Config {
 }
 
 /// `[server]`: how to launch llama-server. Shared by every llama-server profile.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub binary: PathBuf,
@@ -63,7 +63,7 @@ pub struct ServerConfig {
 }
 
 /// `[context]`: how Anvil spends its token budget.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextConfig {
     pub budget_tokens: u32,
@@ -77,7 +77,7 @@ pub struct ContextConfig {
 
 /// `[tools]`: limits for the five tools (Milestone 3). The limits keep one tool
 /// result from eating the context budget; the model asks again for more.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolsConfig {
     /// read_file shows at most this many lines per call.
@@ -100,7 +100,7 @@ pub struct ToolsConfig {
 }
 
 /// `[agent]`: how the agent loop runs (Milestone 4).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentConfig {
     /// Most actions in one run before the agent stops and asks you.
@@ -128,7 +128,7 @@ pub struct AgentConfig {
 }
 
 /// `[sandbox]`: a git worktree per task (Milestone 7).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxConfig {
     /// Work in a sandbox when the project is in a git repository.
@@ -141,7 +141,7 @@ pub struct SandboxConfig {
 }
 
 /// `[route]`: which model works on a task, chosen once per task.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteConfig {
     /// The profile for questions and small chores. It also sorts the tasks.
@@ -151,7 +151,7 @@ pub struct RouteConfig {
 }
 
 /// What the agent may do without asking. In the file: "ask", "auto" or "full".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Approval {
     /// Ask before every edit and command.
@@ -163,7 +163,7 @@ pub enum Approval {
 }
 
 /// Which kind of server a profile talks to. In the file: `"llama-server"` or `"ollama"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum BackendKind {
     LlamaServer,
@@ -181,7 +181,7 @@ impl fmt::Display for BackendKind {
 
 /// How a profile's model is made to give structured replies (Milestone 2).
 /// In the file: `"schema"` or `"tools"`. `anvil probe` measures which is better.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StructuredOutput {
     /// A JSON-schema grammar over the whole reply, with the schema in the prompt.
@@ -194,7 +194,7 @@ pub enum StructuredOutput {
 /// `[profiles.<name>]`: one model on one backend, with its settings.
 ///
 /// `Option<T>` fields may be left out of the file; serde then fills in `None`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub backend: BackendKind,

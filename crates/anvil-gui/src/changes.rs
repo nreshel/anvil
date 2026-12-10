@@ -451,6 +451,8 @@ pub struct State {
     /// You applied or discarded the changes.
     pub settled: bool,
     pub no_sandbox: bool,
+    /// The agent edited at least one file.
+    pub edited: bool,
 }
 
 /// Draws the tab: the files, the chosen file's diff, and Apply at the bottom.
@@ -561,7 +563,9 @@ pub fn panel(ui: &mut Ui, review: &mut Review, state: State, split: &mut bool) -
 /// The panel without anything to review.
 fn empty(ui: &mut Ui, review: &Review, state: State) {
     let t = theme::of(ui);
-    let (title, text) = if state.no_sandbox {
+    let (title, text) = if state.no_sandbox && !state.edited {
+        ("No changes", "Anvil hasn't edited any files in this chat.")
+    } else if state.no_sandbox {
         (
             "No sandbox",
             "This task worked on your files directly: there's nothing to review here.",

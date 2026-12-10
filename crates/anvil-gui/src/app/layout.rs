@@ -461,12 +461,21 @@ impl App {
                 widgets::banner(ui, Tone::Info, text, false);
                 ui.add_space(18.0);
             } else if let Some(error) = &self.config_error {
-                widgets::banner(
-                    ui,
-                    Tone::Warning,
-                    &format!("No model to run: {error}. `anvil-gui --demo` runs without one."),
-                    false,
-                );
+                let can_set_up = cfg!(any(target_os = "macos", windows)) && !self.explicit_config;
+                // Without a settings file there's nothing wrong, only no model yet.
+                let (tone, text) = if can_set_up && self.config_path_missing {
+                    let text = "Anvil needs a model on this computer before it can answer.";
+                    (Tone::Info, text.to_string())
+                } else {
+                    (Tone::Warning, format!("No model to run: {error}"))
+                };
+                widgets::banner(ui, tone, &text, false);
+                if can_set_up {
+                    ui.add_space(8.0);
+                    if widgets::primary_button(ui, "Set up a model…").clicked() {
+                        self.open_model_setup(ctx);
+                    }
+                }
                 ui.add_space(18.0);
             }
             ui.vertical_centered(|ui| {
@@ -540,6 +549,7 @@ impl App {
         let focused = ctx.memory(|memory| memory.has_focus(id));
         let enter = focused
             && !self.plugins.modal_open()
+            && self.model_setup.is_none()
             && !self.settings_open
             && self.palette.is_none()
             && self.restore.is_none()
@@ -632,9 +642,16 @@ impl App {
     }
 
     fn composer_modes(&mut self, ui: &mut Ui) {
-        let modes =
-            [Mode::Ask, Mode::Agent, Mode::Auto].map(|mode| (mode, mode.name(), mode.help()));
-        widgets::segmented(ui, &mut self.prefs.mode, &modes);
+        let modes = [Mode::Chat, Mode::Ask, Mode::Agent, Mode::Auto]
+            .map(|mode| (mode, mode.name(), mode.help()));
+        let chat = self.prefs.use_setup_models
+            && !self.explicit_config
+            && self
+                .config
+                .as_ref()
+                .is_some_and(|(c, _)| c.profiles.contains_key("local-chat"));
+        let choices = if chat { &modes[..] } else { &modes[1..] };
+        widgets::segmented(ui, &mut self.prefs.mode, choices);
         self.model_picker(ui);
     }
 
@@ -897,6 +914,7 @@ impl App {
             can_undo: task.applied,
             settled: task.settled,
             no_sandbox: !has_sandbox && !task.settled,
+            edited: !task.thread.changed.is_empty(),
         };
         let split = &mut self.prefs.split_diff;
         let request = changes::panel(ui, &mut task.review, state, split);

@@ -5,6 +5,7 @@
 //! crate's code can't be used by another crate. The same goes for opening the
 //! task's model (`route` and `models`).
 
+pub mod first_run;
 pub mod models;
 pub mod route;
 
@@ -183,6 +184,35 @@ pub fn agent_settings(
     })
 }
 
+/// A direct conversation with no project tools. Used by the desktop Chat mode
+/// and its first-run trial.
+pub fn conversation_request(
+    profile: &Profile,
+    max_tokens: u32,
+    mut messages: Vec<anvil_llm::Message>,
+) -> Result<anvil_llm::ChatRequest, SetupError> {
+    messages.insert(
+        0,
+        anvil_llm::Message::system(
+            "You are Anvil, a local conversational assistant. Answer the user's message directly.",
+        ),
+    );
+    Ok(anvil_llm::ChatRequest {
+        messages,
+        max_tokens: Some(max_tokens),
+        sampling: sampling_for(profile, None, None, None)?,
+        ..Default::default()
+    })
+}
+
+/// The unified llama.cpp executable exposes the HTTP server as a subcommand.
+fn server_subcommand(binary: &std::path::Path) -> Option<&'static str> {
+    binary
+        .file_stem()
+        .is_some_and(|n| n.eq_ignore_ascii_case("llama"))
+        .then_some("serve")
+}
+
 /// How to start llama-server for a profile: the program and its arguments.
 /// The same arguments `scripts/start-llama-server.ps1` builds (the window's
 /// status bar starts the server with them).
@@ -212,6 +242,9 @@ pub fn server_command(
         if server.flash_attn { "on" } else { "off" }.into(),
         "--jinja".into(),
     ];
+    if let Some(subcommand) = server_subcommand(&server.binary) {
+        args.insert(0, subcommand.to_owned());
+    }
     let mut add = |flag: &str, value: Option<String>| {
         if let Some(value) = value {
             args.push(flag.into());
@@ -308,6 +341,15 @@ cache_type_k = "q8_0"
         // Settings the profile leaves out aren't passed at all.
         assert!(!line.contains("--n-gpu-layers"), "{line}");
         assert!(line.ends_with("--metrics --no-webui"), "{line}");
+    }
+
+    #[test]
+    fn unified_llama_uses_the_serve_subcommand() {
+        let mut config = Config::from_toml(CONFIG, std::path::Path::new(".")).unwrap();
+        config.server.binary = "llama.exe".into();
+        let (name, profile) = config.profile(None).unwrap();
+        let (_, args) = server_command(&config, name, profile).unwrap();
+        assert_eq!(args[0..2], ["serve", "--model"]);
     }
 
     #[test]
