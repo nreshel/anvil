@@ -84,6 +84,10 @@ pub trait Machine: Sync {
     /// Closes `model`, and returns once its memory is free.
     fn close(&self, model: &OpenModel) -> impl Future<Output = Result<(), String>> + Send;
 
+    /// What's missing, if a profile's model isn't on this computer (any more).
+    /// `None`: it's there, or there's no telling.
+    fn missing(&self, profile: &str) -> impl Future<Output = Option<String>> + Send;
+
     /// Loads a profile's model, and returns once it's ready. To stop a load,
     /// drop the future and call [`Machine::stop_load`].
     fn load(&self, profile: &str) -> impl Future<Output = Result<(), String>> + Send;
@@ -355,6 +359,22 @@ impl Machine for Host {
             Place::Ollama {
                 base_url, model, ..
             } => self.close_in_ollama(base_url, model).await,
+        }
+    }
+
+    async fn missing(&self, name: &str) -> Option<String> {
+        let (_, profile) = self.config.profile(Some(name)).ok()?;
+        match profile.backend {
+            BackendKind::LlamaServer => {
+                let path = profile.model_path.as_ref()?;
+                (!path.is_file()).then(|| format!("there is no file {}", path.display()))
+            }
+            BackendKind::Ollama => {
+                // Not running: then we can't tell, and the load says so.
+                let models = admin::ollama_models(&profile.base_url).await.ok()?;
+                let there = models.iter().any(|model| same_tag(model, &profile.model));
+                (!there).then(|| format!("Ollama has no model {}", profile.model))
+            }
         }
     }
 

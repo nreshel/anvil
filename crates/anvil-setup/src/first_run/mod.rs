@@ -346,7 +346,10 @@ pub fn has_model(config: &Config) -> bool {
                     && find_runtime(Some(config)).is_some()
             }
             BackendKind::Ollama => {
-                ollama_dir().is_some_and(|dir| ollama_manifest(&dir, &profile.model).is_file())
+                let manifests = |dir: PathBuf| ollama_manifests(&dir, &profile.model);
+                ollama_dir()
+                    .map(manifests)
+                    .is_some_and(|files| files.iter().any(|file| file.is_file()))
             }
         })
 }
@@ -400,17 +403,7 @@ impl Assessment {
             }
         }
         if let Some(dir) = ollama_dir() {
-            for registry in entries(&dir.join("manifests")) {
-                for owner in entries(&registry) {
-                    for model in entries(&owner) {
-                        for tag in entries(&model) {
-                            if let Some(model) = ollama_model(&dir, &tag) {
-                                local.push(model);
-                            }
-                        }
-                    }
-                }
-            }
+            local.extend(ollama_models(&dir));
         }
         if let Some(user) = std::env::home_dir() {
             // LM Studio stores models under <publisher>/<repository>/<file>.
@@ -679,12 +672,34 @@ fn ollama_dir() -> Option<PathBuf> {
         .or_else(|| std::env::home_dir().map(|home| home.join(".ollama/models")))
 }
 
-/// Where Ollama keeps the description of `model` ("gpt-oss:20b", "me/mine").
-fn ollama_manifest(dir: &Path, model: &str) -> PathBuf {
+/// The folders Ollama describes its models in, and the one in them for those
+/// from its own library. Newer versions put a new model only in the first.
+const OLLAMA_MANIFESTS: [(&str, &str); 2] = [
+    ("manifests-v2", "ollama.com"),
+    ("manifests", "registry.ollama.ai"),
+];
+
+/// Where Ollama may keep the description of `model` ("gpt-oss:20b", "me/mine").
+fn ollama_manifests(dir: &Path, model: &str) -> [PathBuf; 2] {
     let (name, tag) = model.rsplit_once(':').unwrap_or((model, "latest"));
     let owner = if name.contains('/') { "" } else { "library" };
-    let registry = dir.join("manifests/registry.ollama.ai");
-    registry.join(owner).join(name).join(tag)
+    OLLAMA_MANIFESTS.map(|(folder, registry)| {
+        let registry = dir.join(folder).join(registry);
+        registry.join(owner).join(name).join(tag)
+    })
+}
+
+/// Every model Ollama has: <registry>/<owner>/<model>/<tag>.
+fn ollama_models(dir: &Path) -> Vec<Local> {
+    let inside = |dirs: Vec<PathBuf>| dirs.iter().flat_map(|dir| entries(dir)).collect();
+    let mut found: Vec<PathBuf> = OLLAMA_MANIFESTS.map(|(folder, _)| dir.join(folder)).into();
+    for _ in 0..4 {
+        found = inside(found);
+    }
+    found
+        .iter()
+        .filter_map(|manifest| ollama_model(dir, manifest))
+        .collect()
 }
 
 fn ollama_model(root: &Path, manifest: &Path) -> Option<Local> {

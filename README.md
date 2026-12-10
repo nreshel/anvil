@@ -1,10 +1,20 @@
 # Anvil
 
-A desktop coding agent built for small local LLMs (7B to 32B) running on your own GPU.
-Rust core, egui desktop app, llama.cpp's `llama-server` for inference.
+A desktop coding agent for AI models that run on your own computer. Rust core, egui desktop
+app, with llama.cpp's `llama-server` or Ollama running the model.
 
-**Status:** all ten milestones done, plus per-task model routing. See [LEARNING.md](LEARNING.md)
-for what we learned and decided.
+- **Your project stays safe:** in a git project, Anvil works in a sandbox, a copy of it.
+  You look at the changes, keep the ones you want and undo them later if you like.
+- **It finds a model for your computer:** setup picks one from a list that's updated daily,
+  sized to your memory and graphics card, then downloads, tunes and tests it.
+- **The right model for each task:** one for everyday questions and one for coding, and Anvil
+  chooses between them.
+- **One window for the work:** chats you can rewind, attachments, a file editor, a terminal,
+  and plugins with skills, commands and hooks.
+
+**Status:** a learning project, built and tested on Windows. The macOS version builds with a script,
+but model setup hasn't been tried on a Mac yet. [LEARNING.md](LEARNING.md) has what we learned
+and decided.
 
 ## Open the desktop app
 
@@ -248,6 +258,8 @@ For an external server Anvil checks the executable, explicit `--host` and `--por
 ID and start time. If it cannot identify one matching instance, close it manually.
 If you decline a switch or the initial RAM check fails, Auto can use an already-ready
 profile. A manual selection reports the problem so you can decide what to do.
+If Auto's choice was deleted from this computer, the other model does the task, and Anvil
+says so.
 
 ```powershell
 cargo run -p anvil-cli -- run --route coding "..."     # you choose: everyday or coding

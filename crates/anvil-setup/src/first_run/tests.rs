@@ -682,6 +682,30 @@ fn setup_opens_by_itself_only_without_a_model() {
 }
 
 #[test]
+fn ollamas_models_are_found_in_its_old_folder_and_its_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    fs::create_dir(dir.join("blobs")).unwrap();
+    let add = |place: &str, digit: &str| {
+        let digest = digit.repeat(64);
+        fs::write(dir.join(format!("blobs/sha256-{digest}")), b"GGUF...").unwrap();
+        let file = dir.join(place);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let kind = "application/vnd.ollama.image.model";
+        let layer = serde_json::json!({"mediaType": kind, "digest": format!("sha256:{digest}")});
+        fs::write(file, serde_json::json!({"layers": [layer]}).to_string()).unwrap();
+    };
+    add("manifests-v2/ollama.com/library/qwen4-tuned/latest", "a");
+    add("manifests/registry.ollama.ai/library/gpt-oss/20b", "b");
+    let found = ollama_models(dir);
+    let names: Vec<_> = found.iter().map(|model| model.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["qwen4-tuned:latest (Ollama)", "gpt-oss:20b (Ollama)"]
+    );
+}
+
+#[test]
 fn outside_programs_are_read_correctly() {
     let two = "1024, 2048, NVIDIA T400\n14551, 16311, NVIDIA GeForce RTX 5060 Ti\n";
     let card = Graphics {
@@ -696,19 +720,17 @@ fn outside_programs_are_read_correctly() {
     assert_eq!(install::build_in("version: 4567 (abcdef0)"), Some(4567));
     assert_eq!(install::build_in("llama-server"), None);
     let dir = Path::new("models");
-    let library = dir.join("manifests/registry.ollama.ai/library");
-    assert_eq!(
-        ollama_manifest(dir, "gpt-oss:20b"),
-        library.join("gpt-oss").join("20b")
-    );
-    assert_eq!(
-        ollama_manifest(dir, "phi"),
-        library.join("phi").join("latest")
-    );
-    assert_eq!(
-        ollama_manifest(dir, "me/mine:1"),
-        dir.join("manifests/registry.ollama.ai/me/mine/1")
-    );
+    for (model, file) in [
+        ("gpt-oss:20b", "library/gpt-oss/20b"),
+        ("phi", "library/phi/latest"),
+        ("me/mine:1", "me/mine/1"),
+    ] {
+        let both = ["manifests-v2/ollama.com", "manifests/registry.ollama.ai"];
+        assert_eq!(
+            ollama_manifests(dir, model),
+            both.map(|place| dir.join(place).join(file))
+        );
+    }
 }
 
 /// Takes one file from the list through all of setup, for both purposes:

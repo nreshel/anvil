@@ -2275,3 +2275,5 @@ the RAM Anvil keeps free covers it.
 | 140 | A download costs fewer points on a computer with more memory. | 25 GiB are a lot for a laptop and little for a workstation. |
 | 141 | Speed beyond what's comfortable earns up to 10 points. | With a 24 GB card, a model at 35 tokens/s came 1 point before one as good and several times faster. |
 | 142 | A model file you choose is tuned like the rest. Only its compression stays as it is. | Its header says how much memory the context takes. The list adds what it knows about that model. |
+| 143 | If Auto's choice was deleted, the other role's model does the task. A model you chose yourself gives an error. | The task used to stop. This is checked before anything is closed, so a missing model costs nothing. Tried with a name Ollama doesn't have: gpt-oss-20b loaded in 17 s and fixed the file. |
+| 144 | Look for Ollama's models in `manifests-v2` as well as `manifests`. | Ollama 0.40 records some models only in the new folder. Here four of six names were missing. Names that share one file still count as one model. |

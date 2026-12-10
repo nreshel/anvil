@@ -43,6 +43,22 @@ pub async fn ollama_open(base_url: &str) -> Result<Vec<OllamaModel>, LlmError> {
     Ok(reply.models)
 }
 
+/// The names of all models Ollama has, open or not (`GET /api/tags`).
+pub async fn ollama_models(base_url: &str) -> Result<Vec<String>, LlmError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        models: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        name: String,
+    }
+    let url = format!("{}/api/tags", root(base_url));
+    let request = http()?.get(&url).timeout(Duration::from_secs(5));
+    let reply: Reply = read(&url, request.send().await).await?;
+    Ok(reply.models.into_iter().map(|model| model.name).collect())
+}
+
 /// Loads a model into Ollama, and returns once it's ready.
 ///
 /// Dropping the future closes the connection, and Ollama then gives the load
@@ -177,6 +193,14 @@ mod tests {
         );
         // /api sits at the root, not under /v1.
         assert!(seen.await.unwrap().starts_with("GET /api/ps "));
+    }
+
+    #[tokio::test]
+    async fn every_model_ollama_has_is_listed() {
+        let body = r#"{"models":[{"name":"a:latest","size":1},{"name":"b:20b"}]}"#;
+        let (url, seen) = server("200 OK", body).await;
+        assert_eq!(ollama_models(&url).await.unwrap(), ["a:latest", "b:20b"]);
+        assert!(seen.await.unwrap().starts_with("GET /api/tags "));
     }
 
     #[tokio::test]

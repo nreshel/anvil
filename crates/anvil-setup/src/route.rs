@@ -8,8 +8,11 @@
 //!   the everyday model is open ─► it sorts the task ─► coding or everyday
 //!   nothing is open ─────────────────────────────────► coding: one load, not two
 //!
-//!   then, if it isn't open: enough RAM? ─► ask ─► close the others ─► load
+//!   then, if it isn't open: is it still on this computer? ─► enough RAM?
+//!                           ─► ask ─► close the others ─► load
 //! ```
+//!
+//! If Anvil chose a model that was deleted, the other one does the task.
 //!
 //! A switch reads 14 to 36 GB from the drive, so everything here avoids one
 //! that isn't needed, and never tries a failed load again.
@@ -54,6 +57,8 @@ pub struct Request<'a> {
 pub enum RouteError {
     #[error("there is no profile named '{0}' in anvil.toml")]
     NoProfile(String),
+    #[error("{profile} isn't on this computer: {what}. Choose another model, or download it again")]
+    Missing { profile: String, what: String },
     #[error("{open} stays open, as you said, and {profile} doesn't fit next to it")]
     Kept { open: String, profile: String },
     #[error(
@@ -87,12 +92,30 @@ pub async fn prepare(
     cancel: &CancellationToken,
 ) -> Result<Option<String>, RouteError> {
     let open = machine.open().await;
-    let (profile, why) = match &request.pick {
+    let (mut profile, mut why) = match &request.pick {
         Pick::Auto => choose(machine, roles, &open, request, cancel).await,
         Pick::Everyday => (roles.everyday.clone(), "you chose everyday".to_string()),
         Pick::Coding => (roles.coding.clone(), "you chose coding".to_string()),
         Pick::Profile(name) => (name.clone(), "you chose it".to_string()),
     };
+    // Checked before anything is closed for it. What's open is there.
+    if !is_open(&open, &profile)
+        && let Some(what) = machine.missing(&profile).await
+    {
+        let other = if profile == roles.coding {
+            &roles.everyday
+        } else {
+            &roles.coding
+        };
+        let instead = request.pick == Pick::Auto
+            && *other != profile
+            && (is_open(&open, other) || machine.missing(other).await.is_none());
+        if !instead {
+            return Err(RouteError::Missing { profile, what });
+        }
+        why = format!("{profile} isn't on this computer: {what}");
+        profile.clone_from(other);
+    }
     if cancel.is_cancelled() {
         return Ok(None);
     }
@@ -138,6 +161,11 @@ pub async fn prepare(
     }
 }
 
+fn is_open(open: &[OpenModel], name: &str) -> bool {
+    open.iter()
+        .any(|model| model.profile.as_deref() == Some(name))
+}
+
 /// Anvil's choice, and why.
 async fn choose(
     machine: &impl Machine,
@@ -146,10 +174,7 @@ async fn choose(
     request: &Request<'_>,
     cancel: &CancellationToken,
 ) -> (String, String) {
-    let is_open = |name: &str| {
-        open.iter()
-            .any(|model| model.profile.as_deref() == Some(name))
-    };
+    let is_open = |name: &str| is_open(open, name);
     let everyday = |why: String| (roles.everyday.clone(), why);
     let coding = |why: String| (roles.coding.clone(), why);
     if request.read_only {
@@ -359,6 +384,8 @@ mod tests {
         reclaimed: f64,
         /// How it sorts every task.
         sorts: Result<TaskKind, String>,
+        /// Profiles whose model was deleted.
+        deleted: Vec<&'static str>,
         /// How long a load takes.
         load: Duration,
         log: Mutex<Vec<String>>,
@@ -371,6 +398,7 @@ mod tests {
                 free: 30.0,
                 reclaimed: 0.0,
                 sorts: Ok(TaskKind::Coding),
+                deleted: Vec::new(),
                 load: Duration::from_secs(29),
                 log: Mutex::default(),
             }
@@ -399,6 +427,10 @@ mod tests {
             self.did(format!("close {}", model.name));
             self.open.lock().unwrap().retain(|open| open != model);
             Ok(())
+        }
+        async fn missing(&self, profile: &str) -> Option<String> {
+            let gone = self.deleted.contains(&profile);
+            gone.then(|| "it was deleted".to_string())
         }
         async fn load(&self, profile: &str) -> Result<(), String> {
             self.did(format!("load {profile}"));
@@ -635,6 +667,54 @@ mod tests {
         };
         let error = prepare_on(&machine, ask).await.0.unwrap_err();
         assert!(error.contains("no profile named 'gone'"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_model_is_replaced_by_the_other_one() {
+        // Nothing open, then with the everyday model open: that one stays.
+        for (open, did_want) in [
+            (&[][..], "load gpt-oss-20b"),
+            (&[EVERYDAY][..], "sort with gpt-oss-20b"),
+        ] {
+            let mut machine = Fake::new(open);
+            machine.deleted = vec![CODING];
+            let (result, did, said) = prepare_on(&machine, Ask::default()).await;
+            assert_eq!(result, Ok(Some(EVERYDAY.into())));
+            assert_eq!(did, [did_want]);
+            assert_eq!(
+                said[0],
+                "Model: gpt-oss-20b (qwen4 isn't on this computer: it was deleted)"
+            );
+        }
+        // The other way round.
+        let mut machine = Fake::new(&[]);
+        machine.deleted = vec![EVERYDAY];
+        let read_only = Ask {
+            read_only: true,
+            ..Ask::default()
+        };
+        let (result, did, _) = prepare_on(&machine, read_only).await;
+        assert_eq!(result, Ok(Some(CODING.into())));
+        assert_eq!(did, ["load qwen4"]);
+
+        // You chose it, or neither is there: say so, and close nothing.
+        for (pick, deleted) in [
+            (Pick::Coding, vec![CODING]),
+            (Pick::Profile(CODING.into()), vec![CODING]),
+            (Pick::Auto, vec![CODING, EVERYDAY]),
+        ] {
+            let mut machine = Fake::new(&["stranger"]);
+            machine.deleted = deleted;
+            let ask = Ask {
+                pick,
+                close: true,
+                ..Ask::default()
+            };
+            let (result, did, _) = prepare_on(&machine, ask).await;
+            let error = result.unwrap_err();
+            assert!(error.contains("qwen4 isn't on this computer"), "{error}");
+            assert!(did.is_empty(), "{did:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
