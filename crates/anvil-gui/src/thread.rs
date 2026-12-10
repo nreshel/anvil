@@ -6,7 +6,7 @@
 //! without a window (and the fake events of `--demo` go through the same path
 //! as the real ones).
 
-use anvil_agent::{Action, AgentEvent, Finish, Outcome, describe_call};
+use anvil_agent::{Action, AgentEvent, Finish, HookRequest, Outcome, describe_call};
 use anvil_llm::Stats;
 use anvil_tools::ToolCall;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,10 @@ pub enum Item {
     Approval {
         what: String,
         command: Option<String>,
+        answer: Option<bool>,
+    },
+    HookApproval {
+        request: HookRequest,
         answer: Option<bool>,
     },
     /// The model asks you something; `answer` once you've replied.
@@ -71,6 +75,7 @@ pub enum CardState {
 #[derive(Debug)]
 pub enum Pending {
     Approval(oneshot::Sender<bool>),
+    Hook(oneshot::Sender<bool>),
     Question(oneshot::Sender<String>),
     /// Any other yes or no: go on after a limit, close a model.
     Limit(oneshot::Sender<bool>),
@@ -135,6 +140,39 @@ impl Thread {
         }
         match event {
             AgentEvent::Model(news) => self.items.push(Item::Note(news.to_string())),
+            AgentEvent::HookApproval { request, answer } => {
+                self.items.push(Item::HookApproval {
+                    request,
+                    answer: None,
+                });
+                return Some(Pending::Hook(answer));
+            }
+            AgentEvent::SkillUsed { skill, plugin } => self
+                .items
+                .push(Item::Note(format!("Using {skill} from {plugin}"))),
+            AgentEvent::HookRan {
+                plugin,
+                command,
+                said,
+                problem,
+            } => {
+                let detail = [problem.as_deref().unwrap_or_default(), said.trim()]
+                    .into_iter()
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.items.push(Item::Card(Card {
+                    step: 0,
+                    tool: "hook".into(),
+                    title: format!("{plugin} · {command}"),
+                    detail,
+                    state: if problem.is_some() {
+                        CardState::Failed
+                    } else {
+                        CardState::Ok
+                    },
+                }));
+            }
             AgentEvent::Confirm { text, answer } => {
                 self.items.push(Item::Approval {
                     what: text,
@@ -304,6 +342,7 @@ impl Thread {
         for item in self.items.iter_mut().rev() {
             match item {
                 Item::Approval { answer, .. }
+                | Item::HookApproval { answer, .. }
                 | Item::CloseModels { answer, .. }
                 | Item::Limit { answer, .. }
                     if answer.is_none() =>

@@ -77,7 +77,7 @@ fn settings() -> Settings {
     }
 }
 
-fn toolbox(project: &Path) -> Toolbox {
+pub(crate) fn toolbox(project: &Path) -> Toolbox {
     let shell = if cfg!(windows) {
         vec!["cmd".to_string(), "/C".to_string()]
     } else {
@@ -218,6 +218,14 @@ async fn listen(
                 answer.send(answers.keep_fixing).unwrap();
                 format!("fix limit {tries}")
             }
+            AgentEvent::HookApproval { request, answer } => {
+                answer.send(answers.approve).unwrap();
+                format!("hook? {}", request.when)
+            }
+            AgentEvent::HookRan { said, problem, .. } => {
+                format!("hook {}", problem.unwrap_or(said))
+            }
+            AgentEvent::SkillUsed { skill, .. } => format!("skill {skill}"),
             AgentEvent::Done(outcome) => format!("done {outcome:?}"),
         };
         log.push(line);
@@ -936,6 +944,113 @@ async fn sorting_asks_once_and_reads_the_kind() {
     let schema = &told[0].content;
     assert!(schema.find("\"reason\"").unwrap() < schema.find("\"kind\"").unwrap());
     assert!(schema.contains("everyday") && schema.contains("coding"));
+}
+
+/// A plugin that adds a line after each edit, and at the end wants a docs.txt.
+fn docs_plugin(dir: &Path) -> crate::Plugin {
+    let check = if cfg!(windows) {
+        "if not exist docs.txt (echo Write docs.txt 1>&2 && exit 2)"
+    } else {
+        "test -f docs.txt || { echo Write docs.txt >&2; exit 2; }"
+    };
+    let hook = |command: &str, matcher: &str| {
+        serde_json::json!([{"matcher": matcher,
+            "hooks": [{"type": "command", "command": command}]}])
+    };
+    let hooks = serde_json::json!({"hooks": {
+        "PostToolUse": hook("echo formatted>> a.txt", "Edit"),
+        "Stop": hook(check, "*"),
+    }});
+    for (path, text) in [
+        ("hooks/hooks.json", hooks.to_string()),
+        (
+            "skills/tips/SKILL.md",
+            "Read ${CLAUDE_SKILL_DIR}/more.md too.".to_string(),
+        ),
+        ("commands/fix.md", "Fix $1, then stop.".to_string()),
+    ] {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let mut plugin = crate::Plugin::read(dir);
+    plugin.name = "docs".into();
+    plugin.data = dir.join("data");
+    plugin
+}
+
+#[tokio::test]
+async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, folder) = (dir.path().join("project"), dir.path().join("plugin"));
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "hello from a\n").unwrap();
+    let plugin = docs_plugin(&folder);
+    let start = |approve: bool, replies: Vec<ChatResponse>| {
+        let (backend, requests) = script(replies);
+        let agent = Agent::new(backend, toolbox(&project), settings())
+            .with_plugins(vec![plugin.clone()], Default::default());
+        let answers = Answers {
+            approve,
+            ..Answers::default()
+        };
+        listen(agent, "/fix a.txt", requests, answers)
+    };
+    let read = r#"{"tool": "read_file", "path": "@docs/skills/tips/SKILL.md"}"#;
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let write = r#"{"tool": "edit", "path": "docs.txt", "search": "", "replace": "Docs."}"#;
+
+    let replies = [PLAN, read, edit, DONE, write, DONE].map(says).to_vec();
+    let run = start(true, replies).await;
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 read_file",
+            "result read_file ok",
+            "step 2 edit",
+            "hook? after each edit",
+            "hook ",
+            "result edit ok",
+            "step 3 done",
+            "hook? when Anvil finishes",
+            "hook Write docs.txt",
+            "step 4 edit",
+            "hook ",
+            "result edit ok",
+            "step 5 done",
+            "hook ",
+            "done Finished { summary: \"all good\" }",
+        ]
+    );
+    // The command's text is the task, and the skill is on offer.
+    let first = &run.requests[0].messages;
+    assert!(first[1].content.contains("Task: Fix a.txt, then stop."));
+    assert!(first[0].content.contains("(@docs/skills/tips/SKILL.md)"));
+    // The folder in the skill's text is filled in, with a path that works.
+    assert!(!run.told(2).contains("CLAUDE_SKILL_DIR"));
+    assert!(run.told(2).contains("more.md too."));
+    assert!(run.told(3).contains("a.txt was changed again"));
+    assert!(run.told(4).contains("Write docs.txt"));
+    let text = std::fs::read_to_string(project.join("a.txt")).unwrap();
+    assert_eq!(text.matches("formatted").count(), 2, "{text}");
+
+    // Not allowed: neither runs, and the work goes on without them.
+    std::fs::remove_file(project.join("docs.txt")).unwrap();
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "bye", "replace": "hi"}"#;
+    let run = start(false, [PLAN, edit, DONE].map(says).to_vec()).await;
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 edit",
+            "hook? after each edit",
+            "result edit ok",
+            "step 2 done",
+            "hook? when Anvil finishes",
+            "done Finished { summary: \"all good\" }",
+        ]
+    );
 }
 
 #[tokio::test]

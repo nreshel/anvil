@@ -7,7 +7,8 @@
 //!   written for the model too, so it can correct itself.
 //!
 //! Every path goes through [`ProjectRoot::resolve`] first, so no tool can touch
-//! a file outside the project or inside `.git`.
+//! a file outside the project or inside `.git`. The one exception: the folders
+//! of plugins that are switched on, which the model can read but not change.
 
 mod call;
 mod command;
@@ -18,6 +19,7 @@ mod list;
 mod paths;
 mod read;
 mod search;
+mod shell;
 mod text;
 
 // Test-only helpers: a fake project in a temporary folder. `#[cfg(test)]` leaves
@@ -36,6 +38,7 @@ pub use error::ToolError;
 pub use keep_alive::KeepAlive;
 pub use list::project_files;
 pub use paths::{ProjectPath, ProjectRoot};
+pub use shell::{is_wsl, shell_name, shell_path};
 
 /// Limits and settings from anvil.toml's `[tools]` section.
 ///
@@ -95,6 +98,14 @@ impl Toolbox {
         })
     }
 
+    /// Also lets the model read in `dir`, as `@name/...` (a plugin's folder).
+    pub fn with_folder(mut self, name: &str, dir: &Path) -> Self {
+        if let Err(error) = self.root.add_folder(name, dir, &self.settings.shell) {
+            tracing::warn!(name, %error, "the plugin's files can't be read");
+        }
+        self
+    }
+
     /// The project folder.
     pub fn project(&self) -> &Path {
         self.root.dir()
@@ -104,19 +115,22 @@ impl Toolbox {
         &self.settings
     }
 
-    /// An approved command hook receives its event as JSON on stdin.
+    /// An approved command hook receives its event as JSON on stdin. `folders`
+    /// are variables it can use, each with a folder in it.
     pub async fn hook(
         &self,
         command: &str,
         input: Vec<u8>,
         timeout: u64,
+        folders: &[(&str, &Path)],
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
         let mut settings = self.settings.clone();
         settings.command_timeout = settings
             .command_timeout
             .min(std::time::Duration::from_secs(timeout));
-        command::execute(&self.root, &settings, command, Some(input), cancel).await
+        let hook = command::Hook { input, folders };
+        command::execute(&self.root, &settings, command, Some(hook), cancel).await
     }
 
     /// Runs one call. `cancel` stops a running command (Ctrl+C).

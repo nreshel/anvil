@@ -427,7 +427,7 @@ impl Task {
     /// Your answer to an approval (`yes`: allow) or a limit (`yes`: go on).
     pub fn decide(&mut self, yes: bool) {
         match self.pending.take() {
-            Some(Pending::Approval(answer) | Pending::Limit(answer)) => {
+            Some(Pending::Approval(answer) | Pending::Limit(answer) | Pending::Hook(answer)) => {
                 let _ = answer.send(yes);
                 self.thread.answered(yes, "");
             }
@@ -459,6 +459,19 @@ impl Task {
 
     pub fn running(&self) -> bool {
         self.worker.is_some()
+    }
+
+    pub fn pending_hook(&self) -> Option<&anvil_agent::HookRequest> {
+        if !matches!(self.pending, Some(Pending::Hook(_))) {
+            return None;
+        }
+        self.thread.items.iter().rev().find_map(|item| match item {
+            Item::HookApproval {
+                request,
+                answer: None,
+            } => Some(request),
+            _ => None,
+        })
     }
 
     pub fn waiting(&self) -> bool {

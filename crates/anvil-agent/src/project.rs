@@ -1,10 +1,12 @@
 //! Per-turn project customization. Commands need approval before a hook runs.
+use crate::plugins::{Active, Choice, Moment, Plugin, Skill};
 use crate::{AgentEvent, Events};
 use anvil_llm::CancellationToken;
 use anvil_tools::{ToolCall, Toolbox};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -15,6 +17,9 @@ pub struct Project {
     pub notices: Vec<String>,
     rules: Vec<Rule>,
     hooks: Vec<Hook>,
+    /// The names of its own skills.
+    skills: BTreeSet<String>,
+    plugins: Active,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -78,12 +83,67 @@ fn read(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+/// Where your own skills are: your folder, and Codex's.
+fn homes() -> (Option<PathBuf>, Option<PathBuf>) {
+    let home = std::env::home_dir();
+    let codex = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".codex")));
+    (home, codex)
+}
+
+/// The repository `root` is in, or `root`.
+fn repository(root: &Path) -> &Path {
+    root.ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(root)
+}
+
+/// The folders from the repository down to `root`.
+fn layers(root: &Path) -> Vec<&Path> {
+    let repo = repository(root);
+    let mut layers: Vec<_> = root
+        .ancestors()
+        .take_while(|p| p.starts_with(repo))
+        .collect();
+    layers.reverse();
+    layers
+}
+
+/// Every skill a run in `root` can use, by name. A folder closer to `root`
+/// goes first.
+fn available(root: &Path, home: Option<&Path>, codex: Option<&Path>) -> BTreeMap<String, PathBuf> {
+    let own = home.into_iter().flat_map(skills);
+    let codex = codex
+        .into_iter()
+        .flat_map(|codex| children(&codex.join("skills")))
+        .map(|path| path.join("SKILL.md"))
+        .filter(|path| path.is_file());
+    let project = layers(root).into_iter().flat_map(skills);
+    own.chain(codex)
+        .chain(project)
+        .map(|path| (skill_name(&path), path))
+        .collect()
+}
+
+/// The skills you can type as `/name` in `root` without any plugin, and
+/// whether each is the project's (or else yours, for every project).
+pub fn project_skills(root: &Path) -> Vec<(Skill, bool)> {
+    let (home, codex) = homes();
+    let repo = repository(root);
+    available(root, home.as_deref(), codex.as_deref())
+        .into_iter()
+        .filter_map(|(name, path)| {
+            let mut skill = Skill::parse(&read(&path)?, &name);
+            skill.name = name;
+            Some((skill, path.starts_with(repo)))
+        })
+        .collect()
+}
+
 impl Project {
     pub fn load(root: &Path, task: &str) -> Self {
-        let home = std::env::home_dir();
-        let codex = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".codex")));
+        let (home, codex) = homes();
         Self::discover(root, task, home.as_deref(), codex.as_deref())
     }
 
@@ -94,37 +154,15 @@ impl Project {
         codex: Option<&Path>,
     ) -> Self {
         let mut project = Self::default();
-        let repo = root
-            .ancestors()
-            .find(|dir| dir.join(".git").exists())
-            .unwrap_or(root);
-        let mut roots: Vec<_> = root
-            .ancestors()
-            .take_while(|p| p.starts_with(repo))
-            .collect();
-        roots.reverse();
-        let mut available = std::collections::BTreeMap::new();
-        if let Some(home) = home {
-            for path in skills(home) {
-                available.insert(skill_name(&path), path);
-            }
-        }
+        let repo = repository(root);
         if let Some(codex) = codex {
             project.layer(codex, codex, true);
-            for path in children(&codex.join("skills"))
-                .into_iter()
-                .map(|p| p.join("SKILL.md"))
-                .filter(|p| p.is_file())
-            {
-                available.insert(skill_name(&path), path);
-            }
         }
-        for dir in roots {
+        for dir in layers(root) {
             project.layer(dir, &dir.join(".codex"), false);
-            for path in skills(dir) {
-                available.insert(skill_name(&path), path);
-            }
         }
+        let available = available(root, home, codex);
+        project.skills = available.keys().cloned().collect();
         let mut catalog = Vec::new();
         let lower_task = task.to_lowercase();
         let words: Vec<_> = lower_task.split_whitespace().collect();
@@ -165,6 +203,49 @@ impl Project {
                 .extend(catalog.join("\n").chars().take(2000));
         }
         project
+    }
+
+    /// Adds the plugins that are switched on to what the prompt says.
+    /// Returns what the task is, if `task` is one of their commands.
+    pub(crate) fn plug_in(
+        &mut self,
+        plugins: Vec<Plugin>,
+        choices: BTreeMap<String, Choice>,
+        task: &str,
+        toolbox: &Toolbox,
+        events: &Events,
+    ) -> Option<String> {
+        self.plugins = Active::new(plugins, choices);
+        let start = self.plugins.start(task, &self.skills, toolbox);
+        self.guidance.push_str(&start.guidance);
+        for notice in start.notices {
+            let _ = events.send(AgentEvent::Problem(notice));
+        }
+        for (skill, plugin) in start.used {
+            let _ = events.send(AgentEvent::SkillUsed { skill, plugin });
+        }
+        start.task
+    }
+
+    /// Runs the hooks of the plugins that are switched on.
+    pub(crate) async fn plugin_hooks(
+        &self,
+        moment: Moment,
+        call: Option<&ToolCall>,
+        detail: &str,
+        toolbox: &Toolbox,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
+        let rule = |command: &str| self.decision(command);
+        self.plugins
+            .hooks(moment, call, detail, rule, toolbox, events, cancel)
+            .await
+    }
+
+    /// Completes what the model read, if it's a plugin's file.
+    pub(crate) fn after_reading(&self, path: &str, shown: &mut String, toolbox: &Toolbox) {
+        self.plugins.after_reading(path, shown, toolbox);
     }
 
     fn include(&mut self, path: &Path, body: &str) {
@@ -341,6 +422,7 @@ impl Project {
                     &hook.command,
                     input.to_string().into_bytes(),
                     hook.timeout,
+                    &[],
                     cancel,
                 )
                 .await

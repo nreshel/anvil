@@ -12,6 +12,7 @@
 mod dialogs;
 mod files;
 mod layout;
+mod plugins;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -104,6 +105,7 @@ pub struct Prefs {
     pub verify: String,
     /// Commands you said to always allow.
     pub always: Vec<String>,
+    plugins: plugins::Preferences,
 }
 
 impl Default for Prefs {
@@ -123,6 +125,7 @@ impl Default for Prefs {
             max_steps: None,
             verify: String::new(),
             always: Vec::new(),
+            plugins: Default::default(),
         }
     }
 }
@@ -161,6 +164,11 @@ enum After {
     Apply,
 }
 
+struct ProjectIndex {
+    files: Vec<String>,
+    skills: Vec<anvil_agent::Skill>,
+}
+
 pub struct App {
     /// Owned here so it lives as long as the window; taken on exit.
     runtime: Option<Runtime>,
@@ -187,9 +195,11 @@ pub struct App {
     quit: bool,
     /// The project's files, for @ suggestions.
     files: Vec<String>,
-    files_job: Option<oneshot::Receiver<Vec<String>>>,
+    project_skills: Vec<anvil_agent::Skill>,
+    files_job: Option<oneshot::Receiver<ProjectIndex>>,
     palette: Option<Palette>,
     settings_open: bool,
+    plugins: plugins::Manager,
     /// The latest problem, shown above the thread until dismissed.
     error: Option<String>,
     /// None in the demo, and without an anvil.toml.
@@ -261,8 +271,10 @@ impl App {
             quit: false,
             files: Vec::new(),
             files_job: None,
+            project_skills: Vec::new(),
             palette: None,
             settings_open: false,
+            plugins: plugins::Manager::new(anvil_agent::Store::home()),
             error: None,
             models,
             gpu: Gpu::watch(ctx),
@@ -302,6 +314,7 @@ impl App {
     /// Makes `path` the current project, and lists the sandboxes earlier
     /// runs left in it.
     fn open_project(&mut self, path: PathBuf) {
+        self.plugins.open = false;
         if !path.is_dir() {
             self.error = Some(format!("{} is not a folder", path.display()));
             return;
@@ -341,8 +354,16 @@ impl App {
             return;
         };
         let (done, job) = oneshot::channel();
+        self.project_skills.clear();
         self.handle.spawn_blocking(move || {
-            let _ = done.send(project_files(&root, 20_000));
+            let skills = anvil_agent::project_skills(&root)
+                .into_iter()
+                .map(|(skill, _)| skill)
+                .collect();
+            let _ = done.send(ProjectIndex {
+                files: project_files(&root, 20_000),
+                skills,
+            });
         });
         self.files_job = Some(job);
     }
@@ -366,6 +387,7 @@ impl App {
             let shown = *self.panel_shown() && self.workspace.panel != workspace::Panel::Changes;
             self.workspace.on_new_chat = shown;
         }
+        self.plugins.open = false;
         self.current = None;
         self.panel_over = false;
     }
@@ -533,6 +555,13 @@ impl App {
             Pick::Auto if !attached.images.is_empty() => Pick::Coding,
             pick => pick,
         };
+        let enabled = prefs
+            .plugins
+            .enabled
+            .get(&project)
+            .cloned()
+            .unwrap_or_default();
+        let store = self.plugins.store.clone();
         let source = project.clone();
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
@@ -567,10 +596,24 @@ impl App {
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
+            let plugins = if enabled.is_empty() {
+                Vec::new()
+            } else {
+                tokio::task::spawn_blocking(move || {
+                    store
+                        .into_iter()
+                        .flat_map(|s| s.list())
+                        .filter(|p| enabled.contains(&p.name))
+                        .collect()
+                })
+                .await
+                .map_err(|error| AgentError::Model(error.to_string()))?
+            };
             let mut agent = Agent::new(client, toolbox, settings)
                 .with_context(context, attached.text)
                 .with_rule_grants(prefs.mode == Mode::Auto)
-                .with_project(&source);
+                .with_project(&source)
+                .with_plugins(plugins, prefs.plugins.choices);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -613,6 +656,7 @@ impl App {
                     models.close();
                 }
             }
+            Command::Plugins => self.show_plugins(),
             Command::Settings => self.settings_open = true,
             Command::ToggleTheme => {
                 self.prefs.theme = if ctx.theme() == egui::Theme::Dark {
@@ -724,7 +768,10 @@ impl App {
     /// so.
     fn closing(&mut self, ctx: &egui::Context) {
         let closing = ctx.input(|input| input.viewport().close_requested());
-        if closing && !self.quit && !self.unsaved(|_| true).is_empty() {
+        if closing
+            && !self.quit
+            && (!self.unsaved(|_| true).is_empty() || self.plugins.dirty_file().is_some())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask = Some(Ask::Quit);
         }
@@ -761,6 +808,9 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.plugins.modal_open() {
+            return;
+        }
         let (palette, new_task, panel, file, save, send, escape) = ctx.input_mut(|input| {
             let mut pressed =
                 |key| input.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key));
@@ -798,7 +848,7 @@ impl App {
                 None => Some(Palette::default()),
             };
         }
-        if send && self.palette.is_none() && !self.settings_open {
+        if send && !self.plugins.open && self.palette.is_none() && !self.settings_open {
             self.send(ctx, false);
         }
         if escape {
@@ -807,6 +857,8 @@ impl App {
                 self.palette = None;
             } else if self.settings_open {
                 self.settings_open = false;
+            } else if self.plugins.open {
+                self.plugins.open = false;
             } else if !self.leaves_field(ctx) {
                 self.run(Command::Stop, ctx);
             }
@@ -900,9 +952,10 @@ impl App {
             desk.poll();
         }
         if let Some(job) = &mut self.files_job
-            && let Ok(files) = job.try_recv()
+            && let Ok(index) = job.try_recv()
         {
-            self.files = files;
+            self.files = index.files;
+            self.project_skills = index.skills;
             self.files_job = None;
         }
     }
@@ -919,11 +972,15 @@ impl eframe::App for App {
         if self.after.is_some() || self.tasks.iter().any(soon) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
-        self.accept_drops(&ctx);
+        self.poll_plugins();
+        if !self.plugins.open && !self.plugins.modal_open() {
+            self.accept_drops(&ctx);
+        }
         self.window(ui, &ctx);
         self.palette(&ctx);
         self.settings(&ctx);
         self.restore_dialog(&ctx);
+        self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
     }
 

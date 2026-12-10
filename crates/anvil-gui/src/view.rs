@@ -11,8 +11,8 @@
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Label, Layout, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Color32, CornerRadius, FontId, Frame, Label, Layout, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use crate::theme;
@@ -40,6 +40,7 @@ pub enum Click {
     Decide(bool),
     /// Allow, and never ask again for this command.
     AlwaysAllow(String),
+    ReadScript(String, String),
     /// Send the reply box's text as the answer.
     Answer,
 }
@@ -204,6 +205,23 @@ fn draw(
                 None if waiting => ask_frame(ui, |ui| approval(ui, what, command.is_some())),
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
+            };
+        }
+        Item::HookApproval { request, answer } => {
+            return match answer {
+                None if waiting => hook_approval(ui, request),
+                Some(true) => answered(
+                    ui,
+                    Icon::Check,
+                    t.good,
+                    &format!("Allowed {} · {}", request.plugin, request.command),
+                ),
+                _ => answered(
+                    ui,
+                    Icon::Stop,
+                    t.text_3,
+                    &format!("Skipped {} · {}", request.plugin, request.command),
+                ),
             };
         }
         Item::Question { text, answer } => match answer {
@@ -749,6 +767,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "search" => Icon::Search,
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
+        "hook" => Icon::Plug,
         _ => Icon::Bullet,
     }
 }
@@ -798,6 +817,48 @@ fn ask_frame(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> Option<Click>) -> Op
             contents(ui)
         })
         .inner
+}
+
+fn hook_approval(ui: &mut Ui, request: &anvil_agent::HookRequest) -> Option<Click> {
+    let t = theme::of(ui);
+    let mut action = None;
+    Frame::new()
+        .fill(t.surface)
+        .stroke(Stroke::new(1.0, t.border_strong))
+        .corner_radius(12)
+        .inner_margin(Margin::symmetric(20, 18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let heading = format!("Allow {} to run {}?", request.plugin, request.when);
+            ui.add(Label::new(theme::semibold(heading).size(17.0)).wrap());
+            ui.add_space(6.0);
+            let note = if request.changed {
+                "This hook changed since your last approval."
+            } else {
+                "Anvil will ask again if this hook changes."
+            };
+            ui.add(Label::new(RichText::new(note).size(13.5).color(t.text_2)).wrap());
+            ui.add_space(14.0);
+            widgets::code_line(ui, &request.command);
+            if let Some(script) = &request.script {
+                ui.add_space(5.0);
+                if ui.link("Read script").on_hover_text(script).clicked() {
+                    action = Some(Click::ReadScript(request.plugin.clone(), script.clone()));
+                }
+            }
+            ui.add_space(16.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(9.0, 8.0);
+                ui.spacing_mut().button_padding = vec2(13.0, 7.0);
+                if widgets::primary_button(ui, "Allow hook").clicked() {
+                    action = Some(Click::Decide(true));
+                }
+                if ui.button("Don’t allow").clicked() {
+                    action = Some(Click::Decide(false));
+                }
+            });
+        });
+    action
 }
 
 fn approval(ui: &mut Ui, what: &str, is_command: bool) -> Option<Click> {

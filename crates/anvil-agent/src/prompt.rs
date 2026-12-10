@@ -88,31 +88,28 @@ pub fn note(step: u32, what: &str, outcome: &str) -> String {
     }
 }
 
+/// A plugin's hook sent the model back to work instead of letting it finish.
+pub fn held_back(why: &str) -> String {
+    format!("Not finished yet. A check that runs at the end says:\n{why}\nFix that, then use done.")
+}
+
+/// A formatter or the like changed a file right after the model's edit.
+pub fn changed_after_edit(path: &str) -> String {
+    format!(
+        "\n{path} was changed again by an automatic command after your edit. Read it before \
+         you edit it again."
+    )
+}
+
 /// After the plan: go.
 pub const START: &str = "Good. Now carry out the plan, one action per reply.";
 
 /// How the shell reads to the model: "bash on Linux (WSL)", "cmd", ...
-///
-/// `[tools] shell` is a list like `["wsl.exe", "-e", ..., "bash", "-lc"]`. We
-/// look for a word that names a known shell; models write different commands
-/// for bash than for cmd, so this one line matters.
+/// Models write different commands for bash than for cmd, so this one line
+/// matters.
 pub fn shell_name(shell: &[String]) -> String {
-    const KNOWN: [&str; 6] = ["bash", "sh", "zsh", "cmd", "powershell", "pwsh"];
-    // 'C:\Program Files\Git\bin\bash.exe' -> "bash". By hand, not with
-    // `Path::file_stem`: on Linux, `Path` doesn't split at `\`, so the tests
-    // failed there (found in Milestone 5, when the agent ran them in WSL).
-    let stem = |word: &String| {
-        let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        stem.to_lowercase()
-    };
-    let first = shell.first().map(stem).unwrap_or_default();
-    let name = shell
-        .iter()
-        .map(stem)
-        .find(|word| KNOWN.contains(&word.as_str()))
-        .unwrap_or_else(|| first.clone());
-    if first == "wsl" {
+    let name = anvil_tools::shell_name(shell);
+    if anvil_tools::is_wsl(shell) {
         format!("{name} on Linux (WSL)")
     } else {
         name

@@ -18,9 +18,9 @@ mod action;
 mod agent;
 mod check;
 mod event;
+mod plugins;
 mod project;
 mod prompt;
-pub use project::project_files;
 mod sort;
 
 #[cfg(test)]
@@ -34,5 +34,10 @@ pub use anvil_context::MapSettings;
 pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
 pub use event::{AgentEvent, ModelNews, Outcome};
+pub use plugins::{
+    Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
+    Store, Unused, look_in_folder, look_in_git,
+};
+pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
 pub use sort::{Sorted, TaskKind, sort, sort_request};

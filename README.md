@@ -251,6 +251,11 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   send a follow-up. Use **New chat** to start over. After a run, use the pencil or
   restore button below a message to rewind the chat and pending sandbox to just before
   that message. Applied and direct project edits stay in place.
+- **Plugins** sits above Settings. Use **Add plugin** to review a folder or Git repository,
+  or create a starter skill. The plug button in the composer switches plugins on for
+  the current project. Type `/` to see available commands and skills. A hook asks in
+  chat before its first run and again if its approved code changes. Use **Read script**
+  to inspect it before deciding.
 - **The side panel** on the right has a tab for each tool: Changes, Files, Terminal and
   Setup. The button at the top right (or Ctrl+B) opens and closes it, also in a new chat.
   While it's closed, that button shows what waits for you, such as `+7 −1`. Drag its edge

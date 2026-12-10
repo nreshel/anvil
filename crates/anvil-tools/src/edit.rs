@@ -33,6 +33,7 @@ pub(crate) fn edit(
     replace: &str,
 ) -> Result<ToolOutput, ToolError> {
     let path = root.resolve(path)?;
+    root.may_write(&path)?;
     if search.is_empty() {
         return create(&path, replace);
     }

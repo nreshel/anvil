@@ -16,7 +16,7 @@ use crate::widgets::{self, Icon};
 
 /// A dialog's window: a rounded box with a shadow over a dimmed window.
 /// `top`: that far from the top, else in the middle.
-fn modal(ctx: &egui::Context, name: &str, top: Option<f32>) -> Modal {
+pub(super) fn modal(ctx: &egui::Context, name: &str, top: Option<f32>) -> Modal {
     let dark = ctx.theme() == egui::Theme::Dark;
     let t = theme::tokens(dark);
     let id = Id::unique(name);
@@ -148,7 +148,11 @@ impl App {
                 "Save your edits before you close Anvil?",
                 format!(
                     "You have unsaved edits in {}.",
-                    list(&self.unsaved(|_| true))
+                    list(&{
+                        let mut files = self.unsaved(|_| true);
+                        files.extend(self.plugins.dirty_file().map(str::to_owned));
+                        files
+                    })
                 ),
                 "Save all and close",
                 Some("Close without saving"),
@@ -181,7 +185,7 @@ impl App {
                 }
             }
             (Ask::Quit, answer) => {
-                if answer == Answer::No || self.save_all(|_| true) {
+                if answer == Answer::No || (self.plugins.save_file() && self.save_all(|_| true)) {
                     self.quit = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }

@@ -5,6 +5,7 @@
 //! the model needs to see. Errors are for when we couldn't run it at all.
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::ToolError;
 use crate::paths::ProjectRoot;
+use crate::shell::{is_wsl, shell_name};
 use crate::text::{cut_line, human_size};
 use crate::{Settings, ToolOutput};
 
@@ -24,6 +26,14 @@ enum Ended {
     Exited(Option<i32>),
     TimedOut,
     Cancelled,
+}
+
+/// What a hook gets besides its command line.
+pub(crate) struct Hook<'a> {
+    /// What happened, as JSON.
+    pub(crate) input: Vec<u8>,
+    /// Variables with a folder in each.
+    pub(crate) folders: &'a [(&'a str, &'a Path)],
 }
 
 pub(crate) async fn run_command(
@@ -39,10 +49,10 @@ pub(crate) async fn execute(
     root: &ProjectRoot,
     settings: &Settings,
     command: &str,
-    input: Option<Vec<u8>>,
+    given: Option<Hook<'_>>,
     cancel: &CancellationToken,
 ) -> Result<ToolOutput, ToolError> {
-    let hook = input.is_some();
+    let hook = given.is_some();
     // `split_first`: the first element and the rest, or None for an empty list.
     let Some((program, shell_args)) = settings.shell.split_first() else {
         return Err(ToolError::Shell {
@@ -53,9 +63,13 @@ pub(crate) async fn execute(
     // The command line goes to the shell as ONE argument; the shell splits it.
     // That's how `&&`, pipes and quotes in the model's command keep working.
     let mut process = Command::new(program);
+    let mut line = command.to_string();
+    if let Some(hook) = &given {
+        set_folders(&mut process, &mut line, &settings.shell, hook.folders);
+    }
     process
         .args(shell_args)
-        .arg(command)
+        .arg(&line)
         .current_dir(root.dir())
         // No input: a command that asks a question gets "end of input" instead
         // of waiting forever for an answer nobody will type.
@@ -73,9 +87,9 @@ pub(crate) async fn execute(
         reason: error.to_string(),
     })?;
     tracing::debug!(pid = child.id(), command, "command started");
-    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+    if let (Some(hook), Some(mut stdin)) = (given, child.stdin.take()) {
         tokio::spawn(async move {
-            let _ = stdin.write_all(&data).await;
+            let _ = stdin.write_all(&hook.input).await;
         });
     }
     let stdout = read_in_background(child.stdout.take(), settings.command_max_output_bytes);
@@ -138,6 +152,36 @@ pub(crate) async fn execute(
         text,
         exit_code,
     })
+}
+
+/// Sets a variable for each folder, the way the shell can use it.
+fn set_folders(
+    process: &mut Command,
+    line: &mut String,
+    shell: &[String],
+    folders: &[(&str, &Path)],
+) {
+    for (name, folder) in folders {
+        process.env(name, folder);
+    }
+    // Linux programs in WSL only get the variables WSLENV names; its `/p`
+    // turns a Windows path into the one they know ("/mnt/c/...").
+    if is_wsl(shell) && !folders.is_empty() {
+        let mut names = std::env::var("WSLENV").unwrap_or_default();
+        for (name, _) in folders {
+            if !names.is_empty() {
+                names.push(':');
+            }
+            names.push_str(&format!("{name}/p"));
+        }
+        process.env("WSLENV", names);
+    }
+    // Hooks are written for bash, where `${NAME}` is a variable. Here it isn't.
+    if ["cmd", "powershell", "pwsh"].contains(&shell_name(shell).as_str()) {
+        for (name, folder) in folders {
+            *line = line.replace(&format!("${{{name}}}"), &folder.display().to_string());
+        }
+    }
 }
 
 /// Settings that differ by system. `#[cfg]` keeps only the right block when
@@ -406,6 +450,38 @@ mod tests {
         assert!(matches!(error, ToolError::Shell { .. }), "{error}");
     }
 
+    #[tokio::test]
+    async fn a_hook_gets_its_input_and_its_folders() {
+        let fx = Fixture::new();
+        let plugin = tempfile::tempdir().unwrap();
+        std::fs::write(plugin.path().join("word.txt"), "from the plugin").unwrap();
+        let folders = [("CLAUDE_PLUGIN_ROOT", plugin.path())];
+        let run = async |command: &str| {
+            let cancel = CancellationToken::new();
+            fx.toolbox
+                .hook(command, b"from anvil\n".to_vec(), 20, &folders, &cancel)
+                .await
+                .unwrap()
+        };
+        let read = pick(
+            "type ${CLAUDE_PLUGIN_ROOT}\\word.txt",
+            "cat \"${CLAUDE_PLUGIN_ROOT}/word.txt\"",
+        );
+        assert_eq!(run(read).await.text.trim(), "from the plugin");
+        assert_eq!(
+            run(pick("sort", "cat")).await.text.trim(),
+            "from anvil",
+            "its input"
+        );
+        // A failure gives what it wrote as an error, and its exit code.
+        let failed = run("echo no 1>&2 && exit 2").await;
+        assert_eq!(
+            (failed.text.trim(), failed.exit_code),
+            ("no", Some(2)),
+            "{failed:?}"
+        );
+    }
+
     #[test]
     fn capture_keeps_head_and_tail() {
         let mut capture = Capture::new(10); // 5 bytes each side
@@ -439,5 +515,31 @@ mod tests {
             out.text
         );
         assert!(out.text.contains("/mnt/"), "{}", out.text);
+
+        // A hook's folders arrive as Linux paths, spaces and all.
+        let plugin = tempfile::tempdir().unwrap();
+        let folder = plugin.path().join("my plugin");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("say.py"),
+            "import sys\nprint(sys.stdin.read())\n",
+        )
+        .unwrap();
+        let out = fx
+            .toolbox
+            .hook(
+                r#"python3 "${CLAUDE_PLUGIN_ROOT}/say.py""#,
+                b"from anvil".to_vec(),
+                20,
+                &[("CLAUDE_PLUGIN_ROOT", folder.as_path())],
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.text.trim(), "from anvil", "{out:?}");
+        // The path written out reaches the same place.
+        let path = crate::shell_path(&fx.settings().shell, &folder.join("say.py"));
+        let out = run(&fx, &format!("cat '{path}'")).await.unwrap();
+        assert!(out.text.contains("import sys"), "{}", out.text);
     }
 }

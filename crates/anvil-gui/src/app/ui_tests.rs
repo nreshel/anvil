@@ -24,6 +24,10 @@ use crate::thread::Status;
 
 /// The demo's window, with an empty project folder and no config.
 pub(super) fn demo<'a>(project: &Path) -> Harness<'a, App> {
+    demo_at_scale(project, 1.0)
+}
+
+pub(super) fn demo_at_scale<'a>(project: &Path, scale: f32) -> Harness<'a, App> {
     let options = Options {
         demo: true,
         // A config that isn't there: the demo needs no model.
@@ -34,6 +38,7 @@ pub(super) fn demo<'a>(project: &Path) -> Harness<'a, App> {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     Harness::builder()
         .with_size([1280.0, 820.0])
+        .with_pixels_per_point(scale)
         .build_eframe(|cc| App::new(cc, options, runtime))
 }
 

@@ -114,6 +114,7 @@ impl App {
 
     /// Opens or closes the side panel, on the tab it was on.
     pub(super) fn toggle_panel(&mut self) {
+        self.plugins.open = false;
         let show = !*self.panel_shown();
         *self.panel_shown() = show;
         // A new chat has no changes: its files say more.
@@ -124,6 +125,7 @@ impl App {
 
     /// Opens the side panel on `panel`.
     pub(super) fn show_panel(&mut self, panel: Panel) {
+        self.plugins.open = false;
         *self.panel_shown() = true;
         self.workspace.panel = panel;
     }

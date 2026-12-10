@@ -7,11 +7,16 @@
 //! 2. **The disk**: a link inside the project (a symlink, or a junction on
 //!    Windows) can point anywhere, and its text can't show that. So we ask the
 //!    disk where the path really leads (`canonicalize`).
+//!
+//! Plugins have folders of their own, outside the project. A tool may read in
+//! the ones that are switched on, as `@rust-teacher/skills/...`, with the same
+//! two checks, and never write there.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::ToolError;
+use crate::shell::shell_path;
 use crate::text::similarity;
 
 /// The project folder.
@@ -24,6 +29,20 @@ pub struct ProjectRoot {
     /// check. (On Windows it looks like `\\?\C:\...`, which some programs don't
     /// accept as a working folder; that's why we keep `dir` too.)
     real: PathBuf,
+    /// Plugins' folders, to read from only.
+    folders: Vec<Folder>,
+}
+
+/// A folder besides the project: the model reads it as `@name/...`.
+#[derive(Debug, Clone)]
+struct Folder {
+    /// With its `@`.
+    name: String,
+    dir: PathBuf,
+    real: PathBuf,
+    /// How commands write it ("/mnt/c/..." in WSL). A script's message may
+    /// name a file that way, and the model then asks to read it.
+    in_shell: String,
 }
 
 /// A path the model gave, checked and made absolute.
@@ -47,7 +66,58 @@ impl ProjectRoot {
         // `absolute` turns a relative path into a full one using the current
         // folder, without following links.
         let dir = std::path::absolute(dir).map_err(open)?;
-        Ok(Self { dir, real })
+        Ok(Self {
+            dir,
+            real,
+            folders: Vec::new(),
+        })
+    }
+
+    /// Lets the tools read in `dir` as `@name/...`.
+    pub(crate) fn add_folder(
+        &mut self,
+        name: &str,
+        dir: &Path,
+        shell: &[String],
+    ) -> Result<(), ToolError> {
+        let Self { dir, real, .. } = Self::new(dir)?;
+        self.folders.push(Folder {
+            name: format!("@{name}"),
+            in_shell: shell_path(shell, &dir),
+            dir,
+            real,
+        });
+        Ok(())
+    }
+
+    /// The plugin folder `slashed` leads into, and the rest of the path.
+    fn folder(&self, slashed: &str) -> Option<(&Folder, String)> {
+        let after = |start: &str| {
+            let rest = slashed.strip_prefix(start)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| rest.to_string())
+        };
+        self.folders.iter().find_map(|folder| {
+            let rest = after(&folder.name)
+                .or_else(|| after(&folder.in_shell))
+                .or_else(|| {
+                    let rest = strip_folder(Path::new(slashed), &folder.dir)?;
+                    Some(rest.to_string_lossy().replace('\\', "/"))
+                })?;
+            Some((folder, rest))
+        })
+    }
+
+    /// Refuses a path in a plugin's folder: those are only for reading.
+    pub(crate) fn may_write(&self, path: &ProjectPath) -> Result<(), ToolError> {
+        match self.folders.iter().find(|f| path.full.starts_with(&f.dir)) {
+            Some(folder) => Err(ToolError::Forbidden(format!(
+                "{} belongs to the plugin {}, which you can only read; change files in \
+                 the project instead",
+                path.shown,
+                folder.name.trim_start_matches('@')
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// The project folder.
@@ -61,6 +131,17 @@ impl ProjectRoot {
         // Models write both / and \. Windows accepts both, but on Linux a
         // backslash is a normal character in a file name, so we use / everywhere.
         let slashed = given.replace('\\', "/");
+        if let Some((folder, rest)) = self.folder(&slashed) {
+            let parts = walk(&rest, given)?;
+            let full = join(&folder.dir, &parts);
+            check_links(&folder.real, &full, given)?;
+            let shown = if parts.is_empty() {
+                folder.name.clone()
+            } else {
+                format!("{}/{}", folder.name, parts.join("/"))
+            };
+            return Ok(ProjectPath { full, shown });
+        }
         let path = Path::new(&slashed);
 
         // An absolute path ("C:\..." or "/...") is fine if it points inside the
@@ -78,83 +159,25 @@ impl ProjectRoot {
             slashed.clone()
         };
 
-        // Walk the parts, applying `..` as we go. This is how the path *reads*;
-        // nothing on disk is touched yet.
-        let mut parts: Vec<&str> = Vec::new();
-        for part in relative.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    // `pop` returns None when there's nothing left to go up from:
-                    // the `..` would leave the project.
-                    if parts.pop().is_none() {
-                        return Err(outside(given));
-                    }
-                }
-                // Windows quietly drops trailing dots and spaces from a name, so
-                // ".git." and ".git " open the real .git folder there.
-                name if windows_name(name).eq_ignore_ascii_case(".git") => {
-                    return Err(ToolError::Forbidden(
-                        "Anvil doesn't read or change anything inside .git; \
-                         use git commands with run_command instead"
-                            .to_string(),
-                    ));
-                }
-                // On Windows "file.txt:hidden" opens a hidden stream inside the
-                // file, and "C:" alone means a drive. Neither belongs in a path here.
-                name if cfg!(windows) && name.contains(':') => {
-                    return Err(ToolError::Rejected(format!(
-                        "{given}: a file name can't contain ':'"
-                    )));
-                }
-                name => parts.push(name),
-            }
-        }
-
+        let parts = walk(&relative, given)?;
         let shown = if parts.is_empty() {
             ".".to_string()
         } else {
             parts.join("/")
         };
-        // `fold` starts with the project folder and adds one part at a time.
-        let full = parts
-            .iter()
-            .fold(self.dir.clone(), |path, part| path.join(part));
-        self.check_links(&full, given)?;
+        let full = join(&self.dir, &parts);
+        check_links(&self.real, &full, given)?;
         Ok(ProjectPath { full, shown })
-    }
-
-    /// The disk check: find the deepest part of `full` that exists, follow its
-    /// links, and make sure it's still inside the project. Parts that don't exist
-    /// yet (a file about to be created) can't be links, so they can't escape.
-    fn check_links(&self, full: &Path, given: &str) -> Result<(), ToolError> {
-        // `ancestors()` yields the path itself, then its parent, and so on. The
-        // project folder is one of them and always exists, so the loop finds one.
-        for existing in full.ancestors() {
-            match existing.canonicalize() {
-                Ok(real) => {
-                    return if real.starts_with(&self.real) {
-                        Ok(())
-                    } else {
-                        Err(outside(given))
-                    };
-                }
-                // Something is there (`symlink_metadata` doesn't follow links)
-                // but it can't be followed: a link to a missing target. Writing
-                // through it would create the target, wherever that is. Refuse.
-                Err(_) if existing.symlink_metadata().is_ok() => {
-                    return Err(ToolError::Forbidden(format!(
-                        "{given}: goes through a link whose target doesn't exist"
-                    )));
-                }
-                Err(_) => {}
-            }
-        }
-        Err(outside(given))
     }
 
     /// How the model sees a path that a tool found on disk (search results).
     pub fn shown_for(&self, full: &Path) -> String {
+        for folder in &self.folders {
+            if let Ok(rest) = full.strip_prefix(&folder.dir) {
+                let rest = rest.to_string_lossy().replace('\\', "/");
+                return join_shown(&folder.name, &rest);
+            }
+        }
         let relative = full.strip_prefix(&self.dir).unwrap_or(full);
         let shown = relative.to_string_lossy().replace('\\', "/");
         if shown.is_empty() {
@@ -201,6 +224,78 @@ impl ProjectRoot {
         }
         ToolError::Rejected(message)
     }
+}
+
+/// The path's parts, with `..` applied as we go. This is how the path *reads*;
+/// nothing on disk is touched yet.
+fn walk<'a>(relative: &'a str, given: &str) -> Result<Vec<&'a str>, ToolError> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in relative.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                // `pop` returns None when there's nothing left to go up from:
+                // the `..` would leave the folder.
+                if parts.pop().is_none() {
+                    return Err(outside(given));
+                }
+            }
+            // Windows quietly drops trailing dots and spaces from a name, so
+            // ".git." and ".git " open the real .git folder there.
+            name if windows_name(name).eq_ignore_ascii_case(".git") => {
+                return Err(ToolError::Forbidden(
+                    "Anvil doesn't read or change anything inside .git; \
+                     use git commands with run_command instead"
+                        .to_string(),
+                ));
+            }
+            // On Windows "file.txt:hidden" opens a hidden stream inside the
+            // file, and "C:" alone means a drive. Neither belongs in a path here.
+            name if cfg!(windows) && name.contains(':') => {
+                return Err(ToolError::Rejected(format!(
+                    "{given}: a file name can't contain ':'"
+                )));
+            }
+            name => parts.push(name),
+        }
+    }
+    Ok(parts)
+}
+
+/// `fold` starts with the folder and adds one part at a time.
+fn join(dir: &Path, parts: &[&str]) -> PathBuf {
+    parts
+        .iter()
+        .fold(dir.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The disk check: find the deepest part of `full` that exists, follow its
+/// links, and make sure it's still inside `real`. Parts that don't exist yet
+/// (a file about to be created) can't be links, so they can't escape.
+fn check_links(real: &Path, full: &Path, given: &str) -> Result<(), ToolError> {
+    // `ancestors()` yields the path itself, then its parent, and so on. The
+    // project folder is one of them and always exists, so the loop finds one.
+    for existing in full.ancestors() {
+        match existing.canonicalize() {
+            Ok(found) => {
+                return if found.starts_with(real) {
+                    Ok(())
+                } else {
+                    Err(outside(given))
+                };
+            }
+            // Something is there (`symlink_metadata` doesn't follow links)
+            // but it can't be followed: a link to a missing target. Writing
+            // through it would create the target, wherever that is. Refuse.
+            Err(_) if existing.symlink_metadata().is_ok() => {
+                return Err(ToolError::Forbidden(format!(
+                    "{given}: goes through a link whose target doesn't exist"
+                )));
+            }
+            Err(_) => {}
+        }
+    }
+    Err(outside(given))
 }
 
 /// "src" + "main.rs" -> "src/main.rs"; "." + "main.rs" -> "main.rs".
@@ -377,6 +472,58 @@ mod tests {
         let shouting = inside.display().to_string().to_uppercase();
         let path = fx.root().resolve(&shouting).unwrap();
         assert_eq!(path.shown.to_lowercase(), "src/main.rs");
+    }
+
+    #[tokio::test]
+    async fn a_plugins_folder_can_be_read_but_not_changed() {
+        let fx = Fixture::new();
+        let plugin = tempfile::tempdir().unwrap();
+        std::fs::create_dir(plugin.path().join("skills")).unwrap();
+        std::fs::write(plugin.path().join("skills/tips.md"), "use lifetimes\n").unwrap();
+        let tools = fx.toolbox.clone().with_folder("teacher", plugin.path());
+
+        // By its name, by its path on disk, and not with a name it doesn't have.
+        let full = plugin.path().join("skills").join("tips.md");
+        for given in ["@teacher/skills/tips.md", &full.display().to_string()] {
+            let path = tools.root.resolve(given).unwrap();
+            assert_eq!(path.shown, "@teacher/skills/tips.md", "{given}");
+            assert_eq!(path.full, full, "{given}");
+        }
+        assert_eq!(tools.root.resolve("@teacher").unwrap().shown, "@teacher");
+        assert_eq!(
+            tools.root.resolve("@teachers/x").unwrap().full,
+            fx.dir.path().join("@teachers").join("x")
+        );
+        // It's a folder of its own: no way out of it, not even to the project.
+        for given in ["@teacher/..", "@teacher/skills/../../x"] {
+            let error = tools.root.resolve(given).unwrap_err();
+            assert!(matches!(error, ToolError::Forbidden(_)), "{given}: {error}");
+        }
+
+        let run = async |call| tools.run(&call, &Default::default()).await;
+        let found = run(crate::ToolCall::Search {
+            pattern: "lifetimes".into(),
+            path: Some("@teacher".into()),
+        });
+        let text = found.await.unwrap().text;
+        assert!(text.contains("@teacher/skills/tips.md:1:"), "{text}");
+        let listed = run(crate::ToolCall::ListDir {
+            path: "@teacher".into(),
+            depth: Some(2),
+        });
+        let text = listed.await.unwrap().text;
+        assert!(text.contains("@teacher/skills/tips.md"), "{text}");
+        // A change, and a new file.
+        for (path, search) in [("@teacher/skills/tips.md", "use"), ("@teacher/new.md", "")] {
+            let edit = run(crate::ToolCall::Edit {
+                path: path.into(),
+                search: search.into(),
+                replace: "changed".into(),
+            });
+            let error = edit.await.unwrap_err();
+            assert!(matches!(error, ToolError::Forbidden(_)), "{path}: {error}");
+        }
+        assert!(!plugin.path().join("new.md").exists());
     }
 
     #[test]

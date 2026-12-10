@@ -18,6 +18,10 @@ anvil-sandbox.workspace = true
 regex.workspace = true
 toml.workspace = true
 shlex.workspace = true
+# Plugins: whether a script is still the one you allowed, and a place for a
+# repository's copy until it's installed.
+sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).
@@ -25,7 +29,6 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 
 [dev-dependencies]
-tempfile.workspace = true
 # rt + macros: #[tokio::test] and tokio::spawn in the tests.
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }
 

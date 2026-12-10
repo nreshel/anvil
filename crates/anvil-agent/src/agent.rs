@@ -12,7 +12,7 @@
 //! Every way out of the loop is a `return` with an [`Outcome`]; every way to go
 //! round again is a `continue` after adding a message the model should read.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use anvil_context::{Fitted, History, MapSettings, RepoMap, Step, TokenCounts, mentions};
@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
+use crate::plugins::{Choice, Moment, Plugin};
 use crate::project::{self, Decision};
 use crate::prompt;
 
@@ -136,6 +137,8 @@ pub struct Agent<B> {
     project: project::Project,
     source: Option<std::path::PathBuf>,
     allow_rules: bool,
+    plugins: Vec<Plugin>,
+    choices: BTreeMap<String, Choice>,
 }
 
 /// What the verify command said.
@@ -195,11 +198,25 @@ impl<B: Backend> Agent<B> {
             project: Default::default(),
             source: None,
             allow_rules: true,
+            plugins: Vec::new(),
+            choices: BTreeMap::new(),
         }
     }
 
     pub fn with_project(mut self, path: &std::path::Path) -> Self {
         self.source = Some(path.to_owned());
+        self
+    }
+
+    /// The plugins that are switched on, and which of their hooks you
+    /// allowed (by [`Plugin::key`]). The model may read their files, as
+    /// `@name/...`.
+    pub fn with_plugins(mut self, plugins: Vec<Plugin>, choices: BTreeMap<String, Choice>) -> Self {
+        for plugin in &plugins {
+            self.toolbox = self.toolbox.with_folder(&plugin.name, &plugin.dir);
+        }
+        self.plugins = plugins;
+        self.choices = choices;
         self
     }
 
@@ -228,7 +245,7 @@ impl<B: Backend> Agent<B> {
     /// `tokio::spawn`, and gets events back through `events`.
     pub async fn run(
         mut self,
-        task: String,
+        mut task: String,
         events: Events,
         cancel: CancellationToken,
     ) -> Result<Outcome, AgentError> {
@@ -242,31 +259,24 @@ impl<B: Backend> Agent<B> {
                 send(&events, AgentEvent::Problem(notice.clone()));
             }
         }
+        if !self.plugins.is_empty() {
+            let plugins = std::mem::take(&mut self.plugins);
+            let choices = std::mem::take(&mut self.choices);
+            let command = self
+                .project
+                .plug_in(plugins, choices, &task, &self.toolbox, &events);
+            if let Some(text) = command {
+                task = text;
+            }
+        }
         let writable = self.settings.approval != Approval::ReadOnly;
         if writable {
-            if self.conversation.is_empty() {
-                self.project.guidance.push_str(
-                    &self
-                        .project
-                        .hooks("SessionStart", None, "", &self.toolbox, &events, &cancel)
-                        .await
-                        .map_err(AgentError::Model)?,
-                );
+            let start = self.conversation.is_empty().then_some(Moment::SessionStart);
+            for moment in start.into_iter().chain([Moment::UserPromptSubmit]) {
+                let said = self.hooks(moment, None, &task, &events, &cancel).await;
+                let said = said.map_err(AgentError::Model)?;
+                self.project.guidance.push_str(&said);
             }
-            self.project.guidance.push_str(
-                &self
-                    .project
-                    .hooks(
-                        "UserPromptSubmit",
-                        None,
-                        &task,
-                        &self.toolbox,
-                        &events,
-                        &cancel,
-                    )
-                    .await
-                    .map_err(AgentError::Model)?,
-            );
         }
         let result = self.work(&task, &events, &cancel).await;
         if writable
@@ -391,6 +401,8 @@ impl<B: Backend> Agent<B> {
         let mut refused_unedited = false;
         // Failed checks in a row (Milestone 6).
         let mut fixes = Fixes::default();
+        // Times a plugin's hook sent the model back when it wanted to finish.
+        let mut held = 0;
 
         loop {
             if cancel.is_cancelled() {
@@ -478,6 +490,32 @@ impl<B: Backend> Agent<B> {
                                 &format!("refused, `{command}` failed"),
                             ));
                             continue;
+                        }
+                    }
+                    if !read_only {
+                        let stop = Moment::Stop;
+                        let said = self
+                            .project
+                            .plugin_hooks(stop, None, &summary, &self.toolbox, events, cancel)
+                            .await;
+                        if cancel.is_cancelled() {
+                            return Ok(Outcome::Cancelled);
+                        }
+                        match said {
+                            // Twice at most: one that always says no would
+                            // keep the model busy forever.
+                            Err(why) if held < 2 => {
+                                held += 1;
+                                history.push_step(finished(
+                                    prompt::held_back(&why),
+                                    None,
+                                    "done",
+                                    "refused by a plugin's check",
+                                ));
+                                continue;
+                            }
+                            Err(why) => send(events, AgentEvent::Problem(why)),
+                            Ok(_) => {}
                         }
                     }
                     return Ok(Outcome::Finished { summary });
@@ -952,8 +990,7 @@ impl<B: Backend> Agent<B> {
         }
         let hooks = self.settings.approval != Approval::ReadOnly;
         let mut extra = if hooks {
-            self.project
-                .hooks("PreToolUse", Some(call), "", &self.toolbox, events, cancel)
+            self.hooks(Moment::PreToolUse, Some(call), "", events, cancel)
                 .await
                 .map_err(ToolError::Forbidden)?
         } else {
@@ -963,19 +1000,32 @@ impl<B: Backend> Agent<B> {
             return Err(ToolError::Cancelled);
         }
         let mut output = self.toolbox.run(call, cancel).await?;
+        if let ToolCall::ReadFile { path, .. } = call {
+            self.project
+                .after_reading(path, &mut output.text, &self.toolbox);
+        }
         if hooks {
-            match self
-                .project
+            let edited = match call {
+                ToolCall::Edit { path, .. } => Some(self.toolbox.project().join(path)),
+                _ => None,
+            };
+            let read = || edited.as_ref().and_then(|path| std::fs::read(path).ok());
+            let before = read();
+            let said = self
                 .hooks(
-                    "PostToolUse",
+                    Moment::PostToolUse,
                     Some(call),
                     &output.text,
-                    &self.toolbox,
                     events,
                     cancel,
                 )
-                .await
+                .await;
+            if let ToolCall::Edit { path, .. } = call
+                && read() != before
             {
+                output.text.push_str(&prompt::changed_after_edit(path));
+            }
+            match said {
                 Ok(text) => extra.push_str(&text),
                 Err(reason) => {
                     send(events, AgentEvent::Problem(reason.clone()));
@@ -987,6 +1037,28 @@ impl<B: Backend> Agent<B> {
             output.text.push_str(&format!("\nHook feedback: {extra}"));
         }
         Ok(output)
+    }
+
+    /// Runs the project's hooks for `moment`, then the plugins'. What they
+    /// said, or why one of them said no.
+    async fn hooks(
+        &self,
+        moment: Moment,
+        call: Option<&ToolCall>,
+        detail: &str,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> Result<String, String> {
+        let name = moment.name();
+        let project = self
+            .project
+            .hooks(name, call, detail, &self.toolbox, events, cancel)
+            .await?;
+        let plugins = self
+            .project
+            .plugin_hooks(moment, call, detail, &self.toolbox, events, cancel)
+            .await?;
+        Ok(project + &plugins)
     }
 
     pub(crate) fn needs_approval(&self, call: &ToolCall) -> bool {

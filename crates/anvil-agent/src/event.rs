@@ -15,6 +15,7 @@ use anvil_tools::{ToolCall, ToolError, ToolOutput};
 use tokio::sync::oneshot;
 
 use crate::action::Action;
+use crate::plugins::HookRequest;
 
 #[derive(Debug)]
 pub enum AgentEvent {
@@ -23,6 +24,23 @@ pub enum AgentEvent {
         text: String,
         answer: oneshot::Sender<bool>,
     },
+    /// A plugin's hook wants to run, and you haven't allowed it yet (or not
+    /// as it is now). The answer also counts for the rest of the run; keep it
+    /// for the next ones.
+    HookApproval {
+        request: HookRequest,
+        answer: oneshot::Sender<bool>,
+    },
+    /// A plugin's hook ran, or couldn't (`problem`).
+    HookRan {
+        plugin: String,
+        command: String,
+        /// What it wrote.
+        said: String,
+        problem: Option<String>,
+    },
+    /// A plugin's skill is in the prompt, because the task asks for it.
+    SkillUsed { skill: String, plugin: String },
     /// Before the run: which model it gets, and the loading and closing that
     /// takes (per-task routing). Sent by whoever starts the agent.
     Model(ModelNews),

@@ -19,6 +19,7 @@ pub enum Command {
     UndoApply,
     LoadModel,
     CloseModel,
+    Plugins,
     Settings,
     ToggleTheme,
     ModeAsk,
@@ -50,6 +51,7 @@ pub const COMMANDS: &[(Command, &str)] = &[
         "Mode: Agent (edits; asks before commands)",
     ),
     (Command::ModeAuto, "Mode: Auto (allowed commands run too)"),
+    (Command::Plugins, "Manage plugins"),
     (Command::Settings, "Settings"),
     (Command::ToggleTheme, "Switch between dark and light"),
 ];
@@ -65,7 +67,7 @@ impl Command {
             Apply | Discard | UndoApply => "Changes",
             LoadModel | CloseModel => "Model",
             ModeAsk | ModeAgent | ModeAuto => "Mode",
-            Settings | ToggleTheme => "Window",
+            Plugins | Settings | ToggleTheme => "Window",
         }
     }
 
@@ -87,6 +89,7 @@ impl Command {
             ModeAsk => Icon::Search,
             ModeAgent => Icon::Pencil,
             ModeAuto => Icon::Terminal,
+            Plugins => Icon::Plug,
             Settings => Icon::Gear,
             ToggleTheme => Icon::Sun,
         }

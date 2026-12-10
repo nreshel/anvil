@@ -22,7 +22,7 @@ use crate::view::{self, Click};
 use crate::widgets::{self, Icon, Tone};
 
 /// The composer's field, to give it the focus and move its cursor.
-fn composer_id() -> Id {
+pub(super) fn composer_id() -> Id {
     Id::unique("composer field")
 }
 
@@ -73,7 +73,7 @@ impl App {
         let on_task = self.current.is_some_and(|index| index < self.tasks.len());
         let room = ui.available_width();
         self.narrow = room < THREAD_MIN + PANEL_MIN;
-        if !self.narrow {
+        if !self.narrow && !self.plugins.open {
             let mut show = *self.panel_shown();
             egui::Panel::right("side-panel")
                 .resizable(true)
@@ -90,7 +90,9 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(t.bg))
             .show(ui, |ui| {
-                if self.narrow && self.panel_over {
+                if self.plugins.open {
+                    self.plugin_page(ui);
+                } else if self.narrow && self.panel_over {
                     self.workspace_panel(ui);
                 } else if on_task {
                     self.task(ui, ctx);
@@ -157,7 +159,13 @@ impl App {
             &mut task.reply,
         );
         match click {
-            Some(Click::Decide(yes)) => task.decide(yes),
+            Some(Click::Decide(yes)) => {
+                if let Some(request) = task.pending_hook() {
+                    self.prefs.plugins.remember(request, yes);
+                }
+                task.decide(yes);
+            }
+            Some(Click::ReadScript(plugin, file)) => self.read_plugin_script(&plugin, &file),
             Some(Click::AlwaysAllow(command)) => {
                 if !always.contains(&command) {
                     always.push(command);
@@ -240,6 +248,7 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
             .show(ui, |ui| {
+                self.plugin_link(ui);
                 ui.horizontal(|ui| {
                     let settings = (widgets::atom(Icon::Gear, 15.0), "Settings");
                     if widgets::ghost_button(ui, settings).clicked() {
@@ -389,7 +398,9 @@ impl App {
                     continue;
                 }
                 for (index, task) in self.tasks.iter().enumerate().rev() {
-                    if &task.project == project && task_row(ui, task, self.current == Some(index)) {
+                    if &task.project == project
+                        && task_row(ui, task, !self.plugins.open && self.current == Some(index))
+                    {
                         select = Some(index);
                     }
                 }
@@ -397,6 +408,9 @@ impl App {
             }
         });
         {
+            if select.is_some() {
+                self.plugins.open = false;
+            }
             if let Some(index) = select
                 && self.current != select
             {
@@ -525,11 +539,13 @@ impl App {
         let id = composer_id();
         let focused = ctx.memory(|memory| memory.has_focus(id));
         let enter = focused
+            && !self.plugins.modal_open()
             && !self.settings_open
             && self.palette.is_none()
             && self.restore.is_none()
             && self.ask.is_none()
             && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
+        let slash = self.plugin_suggestions(ui);
         let found: Vec<String> = mention(&self.composer)
             .map(|partial| suggest(&self.files, partial, 6))
             .unwrap_or_default()
@@ -588,7 +604,7 @@ impl App {
                             .desired_rows(2)
                             .desired_width(f32::INFINITY)
                             // Tab then picks a suggestion instead of leaving.
-                            .lock_focus(!found.is_empty())
+                            .lock_focus(!found.is_empty() || slash)
                             .hint_text(hint)
                             .ui(ui);
                         if std::mem::take(&mut self.focus_composer) {
@@ -596,53 +612,68 @@ impl App {
                         }
                     });
                 ui.add_space(8.0);
+                let compact = ui.available_width() < 500.0;
+                if compact {
+                    ui.horizontal_wrapped(|ui| self.composer_modes(ui));
+                }
                 ui.horizontal(|ui| {
-                    let modes = [Mode::Ask, Mode::Agent, Mode::Auto]
-                        .map(|mode| (mode, mode.name(), mode.help()));
-                    widgets::segmented(ui, &mut self.prefs.mode, &modes);
-                    self.model_picker(ui);
+                    if !compact {
+                        self.composer_modes(ui);
+                    }
+                    self.plugin_picker(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let running = self
-                            .current
-                            .and_then(|index| self.tasks.get(index))
-                            .is_some_and(Task::running);
-                        if running {
-                            let stop =
-                                widgets::round_button(ui, Icon::Stop, "Stop (Esc)", t.text, t.bg);
-                            if stop.clicked() {
-                                self.run(Command::Stop, ctx);
-                            }
-                        } else {
-                            let ready = !self.composer.trim().is_empty();
-                            let (fill, ink) = if ready {
-                                (t.accent_fill, egui::Color32::WHITE)
-                            } else {
-                                (t.raised, t.text_3)
-                            };
-                            let send = widgets::round_button(ui, Icon::ArrowUp, "Send", fill, ink)
-                                .on_hover_text("Enter to send, Shift+Enter for a new line");
-                            if send.clicked() && ready {
-                                self.send(ctx, false);
-                            }
-                        }
-                        ui.add_space(2.0);
-                        if widgets::icon_button(ui, Icon::Plus, "Attach files").clicked()
-                            && let Some(files) = rfd::FileDialog::new()
-                                .set_title("Attach files")
-                                .pick_files()
-                        {
-                            self.add_files(files);
-                        }
-                        if ui.available_width() > 32.0
-                            && widgets::icon_button(ui, Icon::Sliders, "Settings").clicked()
-                        {
-                            self.run(Command::Settings, ctx);
-                        }
+                        self.composer_actions(ui, ctx)
                     });
                 });
             });
         if enter {
             self.send(ctx, false);
+        }
+    }
+
+    fn composer_modes(&mut self, ui: &mut Ui) {
+        let modes =
+            [Mode::Ask, Mode::Agent, Mode::Auto].map(|mode| (mode, mode.name(), mode.help()));
+        widgets::segmented(ui, &mut self.prefs.mode, &modes);
+        self.model_picker(ui);
+    }
+
+    fn composer_actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let t = theme::of(ui);
+        let running = self
+            .current
+            .and_then(|index| self.tasks.get(index))
+            .is_some_and(Task::running);
+        if running {
+            let stop = widgets::round_button(ui, Icon::Stop, "Stop (Esc)", t.text, t.bg);
+            if stop.clicked() {
+                self.run(Command::Stop, ctx);
+            }
+        } else {
+            let ready = !self.composer.trim().is_empty();
+            let (fill, ink) = if ready {
+                (t.accent_fill, egui::Color32::WHITE)
+            } else {
+                (t.raised, t.text_3)
+            };
+            let send = widgets::round_button(ui, Icon::ArrowUp, "Send", fill, ink)
+                .on_hover_text("Enter to send, Shift+Enter for a new line");
+            if send.clicked() && ready {
+                self.send(ctx, false);
+            }
+        }
+        ui.add_space(2.0);
+        if widgets::icon_button(ui, Icon::Plus, "Attach files").clicked()
+            && let Some(files) = rfd::FileDialog::new()
+                .set_title("Attach files")
+                .pick_files()
+        {
+            self.add_files(files);
+        }
+        if ui.available_width() > 32.0
+            && widgets::icon_button(ui, Icon::Sliders, "Settings").clicked()
+        {
+            self.run(Command::Settings, ctx);
         }
     }
 
@@ -943,7 +974,7 @@ fn parent_name(path: &std::path::Path) -> String {
 
 /// Puts the composer's cursor after its last letter (egui keeps it where it
 /// was when the text is changed from outside).
-fn cursor_to_end(ctx: &egui::Context, text: &str) {
+pub(super) fn cursor_to_end(ctx: &egui::Context, text: &str) {
     let id = composer_id();
     let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
     let end = CCursor::new(text.chars().count());

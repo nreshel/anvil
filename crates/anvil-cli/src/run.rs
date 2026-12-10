@@ -468,6 +468,25 @@ impl Printer {
             AgentEvent::Confirm { text, answer } => {
                 let _ = answer.send(ask_yes_no(format!("Allow {text}?")).await?);
             }
+            AgentEvent::HookApproval { request, answer } => {
+                let question = format!(
+                    "Let {} run `{}` {}?",
+                    request.plugin, request.command, request.when
+                );
+                let _ = answer.send(ask_yes_no(question).await?);
+            }
+            AgentEvent::HookRan {
+                plugin,
+                command,
+                problem,
+                ..
+            } => {
+                let problem = problem.map(|why| format!(": {why}")).unwrap_or_default();
+                eprintln!("   {dim}{plugin} ran `{command}`{problem}{reset}");
+            }
+            AgentEvent::SkillUsed { skill, plugin } => {
+                eprintln!("{dim}Used the skill {skill} from {plugin}{reset}");
+            }
             AgentEvent::CloseModels {
                 open,
                 to_load,
