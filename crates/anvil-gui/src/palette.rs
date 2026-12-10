@@ -96,15 +96,25 @@ impl Command {
     }
 
     /// The keys that do the same, without the palette.
-    pub fn shortcut(self) -> Option<&'static str> {
-        match self {
-            Command::NewTask => Some("Ctrl N"),
-            Command::TogglePanel => Some("Ctrl B"),
-            Command::GoToFile => Some("Ctrl P"),
-            Command::SaveFile => Some("Ctrl S"),
-            Command::Stop => Some("Esc"),
-            _ => None,
-        }
+    pub fn shortcut(self) -> Option<String> {
+        let letter = match self {
+            Command::NewTask => 'N',
+            Command::TogglePanel => 'B',
+            Command::GoToFile => 'P',
+            Command::SaveFile => 'S',
+            Command::Stop => return Some("Esc".into()),
+            _ => return None,
+        };
+        Some(keys(letter).replace('+', " "))
+    }
+}
+
+/// A shortcut the way this system writes it: "Ctrl+K", or "⌘K" on a Mac.
+pub fn keys(letter: char) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{letter}")
+    } else {
+        format!("Ctrl+{letter}")
     }
 }
 

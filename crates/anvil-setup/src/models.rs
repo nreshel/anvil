@@ -30,6 +30,17 @@ pub fn available_ram(gib: f64) -> String {
     format!("{:.2} GiB", hundredths / 100.0)
 }
 
+/// Bytes of RAM a model could still get. On a Mac, sysinfo counts the memory
+/// other programs are using as available, all but the system's own: there it's
+/// what Activity Monitor doesn't count as used.
+pub(crate) fn free_ram(system: &System) -> u64 {
+    if cfg!(target_os = "macos") {
+        system.total_memory().saturating_sub(system.used_memory())
+    } else {
+        system.available_memory()
+    }
+}
+
 /// A model that's open (or still loading).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenModel {
@@ -444,7 +455,7 @@ impl Machine for Host {
             } else {
                 0
             };
-            Some((system.available_memory(), in_server))
+            Some((free_ram(&system), in_server))
         })
         .await?;
         // sysinfo says 0 on a system it doesn't know.
@@ -644,6 +655,15 @@ mod tests {
 
     fn config() -> Config {
         Config::from_toml(CONFIG, Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn memory_in_use_isnt_free() {
+        let mut system = System::new().unwrap();
+        system.refresh_memory();
+        let (free, used) = (free_ram(&system), system.used_memory());
+        assert!(free > 0 && used > 0);
+        assert!(free + used <= system.total_memory(), "{free} + {used}");
     }
 
     #[test]

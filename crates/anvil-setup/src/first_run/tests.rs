@@ -641,6 +641,13 @@ fn setup_repairs_a_broken_settings_file_and_keeps_a_copy() {
     assert_eq!(config.agent.reply_max_tokens, 2048);
     assert_eq!(config.context.budget_tokens, 6144);
     assert!(config.route.is_none());
+    // A shell that finds your programs, also in an app opened from Finder.
+    let shell = match std::env::consts::OS {
+        "windows" => "powershell.exe",
+        "macos" => "/bin/zsh",
+        _ => "/bin/sh",
+    };
+    assert_eq!(config.tools.shell[0], shell);
     assert_eq!(save(root, &config).unwrap(), path);
     let copy = fs::read_to_string(root.join("anvil.unreadable.toml")).unwrap();
     assert_eq!(copy, "profile = 3");

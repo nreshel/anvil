@@ -40,6 +40,35 @@ fn settings_in(dir: &Path, has_model: impl Fn(&Config) -> bool) -> Option<PathBu
     Some(path)
 }
 
+/// The menu's Quit (⌘Q) ends the app at once, so nobody would ask about unsaved
+/// edits. Now it closes the window, as its red button does, and that asks.
+/// Quitting from the Dock still doesn't.
+#[cfg(target_os = "macos")]
+pub fn quit_like_the_close_button() {
+    use objc2::{MainThreadMarker, sel};
+
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(main_thread);
+    let menu = app
+        .mainMenu()
+        .filter(|bar| bar.numberOfItems() > 0)
+        .and_then(|bar| bar.itemAtIndex(0)?.submenu());
+    let Some(menu) = menu else {
+        return;
+    };
+    for index in 0..menu.numberOfItems() {
+        if let Some(item) = menu.itemAtIndex(index)
+            && item.action() == Some(sel!(terminate:))
+        {
+            // SAFETY: every window has `performClose:`, and it takes what a
+            // menu item sends.
+            unsafe { item.setAction(Some(sel!(performClose:))) };
+        }
+    }
+}
+
 fn install(dir: &Path, path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;

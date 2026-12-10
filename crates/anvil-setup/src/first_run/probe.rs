@@ -143,6 +143,10 @@ pub(super) fn configuration(
             "-NoProfile".into(),
             "-Command".into(),
         ];
+    } else if cfg!(target_os = "macos") {
+        // An app opened from Finder doesn't have your PATH: cargo, node and
+        // what Homebrew installs are missing. A login shell sets it up.
+        config.tools.shell = vec!["/bin/zsh".into(), "-lc".into()];
     }
     config.sandbox.dir = root.join("sandboxes");
     config.server.binary.clone_from(&runtime.path);
@@ -323,7 +327,7 @@ async fn run(
                 let mut sys = System::new()?;
                 sys.refresh_memory();
                 ensure!(
-                    sys.available_memory() >= (sys.total_memory() / TIGHT).max(GIB),
+                    free_ram(&sys) >= (sys.total_memory() / TIGHT).max(GIB),
                     "Too little memory remained during the test"
                 );
                 return Ok((config, stats));

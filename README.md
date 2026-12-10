@@ -12,9 +12,8 @@ app, with llama.cpp's `llama-server` or Ollama running the model.
 - **One window for the work:** chats you can rewind, attachments, a file editor, a terminal,
   and plugins with skills, commands and hooks.
 
-**Status:** a learning project, built and tested on Windows. The macOS version builds with a script,
-but model setup hasn't been tried on a Mac yet. [LEARNING.md](LEARNING.md) has what we learned
-and decided.
+**Status:** a learning project, built and tested on Windows. It's written for macOS too, but hasn't
+been tried on a Mac yet. [LEARNING.md](LEARNING.md) has what we learned and decided.
 
 ## See it work
 
@@ -47,9 +46,16 @@ Anvil changed marked in green.
 
 On Windows, build with stable Rust, Visual Studio C++ Build Tools and the Windows SDK.
 Run `.\scripts\build-windows.ps1 -DesktopShortcut` in PowerShell and open the Anvil shortcut.
-On macOS, install stable Rust and the Xcode Command Line Tools, run
-`bash scripts/build-macos.sh`, open `dist/Anvil-<processor>.dmg` and drag **Anvil** to
-**Applications**. It's built for the processor of the Mac running the script.
+
+On a Mac, install stable Rust and the Xcode Command Line Tools (`xcode-select --install`). Then run
+this in Terminal, and drag **Anvil** to **Applications**:
+
+```bash
+bash scripts/build-macos.sh
+open "dist/Anvil-$(uname -m).dmg"
+```
+
+It's built for the processor of the Mac running the script.
 
 Under **Project**, choose **Open a folder…** to work on your own files.
 Anvil remembers your recent projects.
@@ -85,6 +91,11 @@ for the other purpose, and Anvil uses each for its own tasks. General chat adds 
 **Chat** mode: plain conversation, where **Ask** reads your project. **Settings → Models
 → Use project configuration** goes back to your `anvil.toml`. With `--config`, Anvil
 uses that file and leaves setup out.
+
+A Mac where Ollama already has `gpt-oss:20b` doesn't need setup: Anvil uses it, with the
+settings in `~/Library/Application Support/Anvil/anvil.toml`. They're yours to change, and
+building a new version keeps them. First set the **context length** in the Ollama app's settings
+to at least 32K: on many Macs Ollama chooses 4K, and then it drops part of what Anvil sends.
 
 On a Windows PC that has never had it, llama.cpp needs Microsoft's
 [Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe). Setup says so.

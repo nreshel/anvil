@@ -1,4 +1,6 @@
 # Use "ollama list" on this Mac and adjust the model tags below.
+# In the Ollama app's settings, set the context length to at least 32K. Ollama may
+# choose 4K, which is less than budget_tokens below, and then it drops the rest.
 profile = "gpt-oss-20b"
 
 [server]

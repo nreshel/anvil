@@ -27,11 +27,19 @@ impl Terminal {
         })?;
         let mut cmd = if cfg!(windows) {
             CommandBuilder::new("cmd.exe")
+        } else if cfg!(target_os = "macos") {
+            // Your own shell as a login shell, like the Mac's Terminal: an app
+            // opened from Finder has no PATH with Homebrew in it to pass on.
+            CommandBuilder::new_default_prog()
         } else {
             CommandBuilder::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()))
         };
         cmd.cwd(root);
         cmd.env("TERM", "xterm-256color");
+        // Nor LANG, which tells programs that they can print more than ASCII.
+        if cfg!(target_os = "macos") && cmd.get_env("LANG").is_none() {
+            cmd.env("LANG", "en_US.UTF-8");
+        }
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(cmd)?;

@@ -297,7 +297,7 @@ impl App {
                                 widgets::icon(ui, command.icon(), 15.0, color);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if let Some(keys) = command.shortcut() {
-                                        widgets::kbd(ui, keys);
+                                        widgets::kbd(ui, &keys);
                                     }
                                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                         ui.add(Label::new(*name).truncate());

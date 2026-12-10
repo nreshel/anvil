@@ -83,6 +83,15 @@ eframe = { version = "0.38.0", features = ["persistence"] }
 # egui itself (the same one eframe uses), only to bundle its symbol fonts: since
 # 0.38 they're off by default, and ✓ ⚙ ⏹ would depend on the system's fonts.
 egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+# The Mac's own menu, for the window: ⌘Q has to ask about unsaved edits first. eframe
+# already uses both.
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "NSApplication",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+] }
 # Tests for the window: runs it headless, finds widgets by their accessibility
 # labels and clicks them; `wgpu` + `snapshot` render a frame to a PNG on request.
 egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }

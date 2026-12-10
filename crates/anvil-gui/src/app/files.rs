@@ -25,6 +25,7 @@ use super::workspace::{Panel, hint};
 use super::{App, Ask, suggest};
 use crate::changes::FileChange;
 use crate::editor::{self, Document, News, Saved};
+use crate::palette::keys;
 use crate::theme;
 use crate::tree::{self, Entry, Row, Tree};
 use crate::widgets::{self, Icon, Tone};
@@ -394,7 +395,7 @@ impl Desk {
                     .margin(Margin::symmetric(8, 6))
                     .desired_width(ui.available_width()),
             )
-            .on_hover_text("Find a file by its name (Ctrl+P)");
+            .on_hover_text(format!("Find a file by its name ({})", keys('P')));
         ui.ctx()
             .accesskit_node_builder(id, |node| node.set_label("Go to file"));
         if field.gained_focus() {
@@ -630,15 +631,16 @@ impl Desk {
             let (title, text) = if self.setup {
                 (
                     "Pick a file on the left",
-                    "Faint ones aren't there yet: open one, write, and save. Anvil reads them on your next message.",
+                    "Faint ones aren't there yet: open one, write, and save. Anvil reads them on your next message.".to_string(),
                 )
             } else {
+                let keys = keys('P');
                 (
                     "No file open",
-                    "Choose one in the tree, or press Ctrl+P and type its name.",
+                    format!("Choose one in the tree, or press {keys} and type its name."),
                 )
             };
-            hint(ui, Icon::File, title, text);
+            hint(ui, Icon::File, title, &text);
             return None;
         }
         let mut act = None;
@@ -865,7 +867,7 @@ fn footer(ui: &mut Ui, document: &mut Document, place: &Place<'_>) -> bool {
         ui.spacing_mut().item_spacing.x = 8.0;
         if place.locked.is_none() && (unsaved || new) {
             save = widgets::primary_button(ui, "Save")
-                .on_hover_text("Ctrl+S")
+                .on_hover_text(keys('S'))
                 .clicked();
             if unsaved
                 && ui
