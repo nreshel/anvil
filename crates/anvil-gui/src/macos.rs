@@ -1,0 +1,82 @@
+//! What only a Mac needs.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use anvil_config::Config;
+
+/// Settings for the models in Ollama.
+const OLLAMA: &str = include_str!("../../../scripts/packaging/anvil-macos.toml");
+
+/// The settings file of an Anvil.app that's opened from Finder, where no folder
+/// says which one to use. It's outside the app: a change inside would break the
+/// app's signature.
+#[cfg(target_os = "macos")]
+pub fn settings() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if !exe.ends_with("Contents/MacOS/Anvil") {
+        return None;
+    }
+    let dir = std::env::home_dir()?.join("Library/Application Support/Anvil");
+    settings_in(&dir, anvil_setup::first_run::has_model)
+}
+
+/// The settings file in `dir`. Without one, it's written if Ollama has a model
+/// it names. Otherwise there's nothing to run yet, and model setup can help with
+/// that better than a file can.
+fn settings_in(dir: &Path, has_model: impl Fn(&Config) -> bool) -> Option<PathBuf> {
+    let path = dir.join("anvil.toml");
+    if path.exists() {
+        return Some(path);
+    }
+    let usable = Config::from_toml(OLLAMA, &path).is_ok_and(|config| has_model(&config));
+    if !usable {
+        return None;
+    }
+    if let Err(error) = install(dir, &path) {
+        tracing::warn!(%error, "could not write {}", path.display());
+        return None;
+    }
+    Some(path)
+}
+
+fn install(dir: &Path, path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(OLLAMA.as_bytes())?;
+    match file.persist_noclobber(path) {
+        // Another Anvil, opened at the same moment, was first.
+        Err(error) if error.error.kind() != io::ErrorKind::AlreadyExists => Err(error.error),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ollamas_settings_are_written_once_and_then_yours() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("Application Support/Anvil");
+        let path = settings_in(&dir, |_| true).unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.tools.shell, ["/bin/zsh", "-lc"]);
+        assert_eq!(config.sandbox.dir, dir.join("sandboxes"));
+        assert!(config.tools.keep_alive.is_empty());
+        std::fs::write(&path, "# user changes").unwrap();
+        // Yours stays, also when its models are gone.
+        for has_model in [true, false] {
+            assert_eq!(settings_in(&dir, |_| has_model), Some(path.clone()));
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "# user changes");
+    }
+
+    #[test]
+    fn without_ollamas_models_setup_comes_first() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("Anvil");
+        assert_eq!(settings_in(&dir, |_| false), None);
+        assert!(!dir.exists());
+    }
+}

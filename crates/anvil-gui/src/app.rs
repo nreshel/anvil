@@ -242,11 +242,13 @@ impl App {
         let explicit_config = options.config.is_some();
         let project_file = Config::find(options.config.as_deref(), &cwd)
             .or_else(|error| {
-                std::env::current_exe()
+                let usual = std::env::current_exe()
                     .ok()
                     .map(|exe| exe.with_file_name("anvil.toml"))
-                    .filter(|path| path.is_file())
-                    .ok_or(error)
+                    .filter(|path| path.is_file());
+                #[cfg(target_os = "macos")]
+                let usual = usual.or_else(crate::macos::settings);
+                usual.ok_or(error)
             })
             .and_then(|path| Config::load(&path).map(|config| (config, path)));
         let project_config = project_file.as_ref().ok().cloned();
