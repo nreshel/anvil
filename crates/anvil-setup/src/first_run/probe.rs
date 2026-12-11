@@ -346,6 +346,42 @@ async fn measured_again(scan: &Assessment) -> Result<Assessment> {
     tokio::task::spawn_blocking(move || scan.measured_again()).await?
 }
 
+/// One setup at a time, until this is dropped.
+fn lock(root: &Path) -> Result<fs::File> {
+    fs::create_dir_all(root)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("setup.lock"))?;
+    lock.try_lock()
+        .context("Another Anvil setup is already running")?;
+    Ok(lock)
+}
+
+/// Downloads a model, and llama.cpp if it's missing, to be tested later: for one
+/// that needs other programs closed first. Returns the model's file.
+pub async fn download(
+    scan: &Assessment,
+    candidate: &Candidate,
+    cancel: &CancellationToken,
+    status: impl Fn(String),
+) -> Result<PathBuf> {
+    let _lock = lock(&scan.root)?;
+    ensure!(!cancel.is_cancelled(), "Setup cancelled");
+    for look in [scan, &measured_again(scan).await?] {
+        if !matches!(look.obstacle(candidate), None | Some(Obstacle::Memory(_)))
+            && let Some(problem) = look.problem(candidate)
+        {
+            anyhow::bail!("{problem}");
+        }
+    }
+    tokio::select! {
+        result = install::prepare(scan, candidate, cancel, &status) => Ok(result?.1.path),
+        () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
+    }
+}
+
 /// Keep partial downloads across retries. Publish the config only after a successful trial.
 pub async fn configure(
     scan: &Assessment,
@@ -354,14 +390,7 @@ pub async fn configure(
     cancel: &CancellationToken,
     status: impl Fn(String),
 ) -> Result<Verified> {
-    fs::create_dir_all(&scan.root)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(scan.root.join("setup.lock"))?;
-    lock.try_lock()
-        .context("Another Anvil setup is already running")?;
+    let _lock = lock(&scan.root)?;
     ensure!(!cancel.is_cancelled(), "Setup cancelled");
     // What the window showed first, then how it is now.
     for look in [scan, &measured_again(scan).await?] {

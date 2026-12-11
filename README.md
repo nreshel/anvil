@@ -124,7 +124,7 @@ one that came with Anvil.
   model, from 8 bits to 2, with contexts from 32K down to 4K tokens, and keeps the combination
   that's best and still quick in the memory you have free. Models your computer could never
   hold aren't shown. If a better one would fit with other programs closed, setup says how much
-  memory it lacks. A model file of your own gets the same treatment, in the size it has.
+  memory it lacks, and you can download it before you close them. A model file of your own gets the same treatment, in the size it has.
 - **The speed** is an estimate, from your RAM's measured speed and the size of your graphics
   card. The test then measures it.
 

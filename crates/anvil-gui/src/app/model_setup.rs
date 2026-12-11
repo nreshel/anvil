@@ -1,6 +1,9 @@
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use anvil_setup::first_run::{self, Assessment, Candidate, GIB, Place, Purpose, Rating, Verified};
+use anvil_setup::first_run::{
+    self, Assessment, Candidate, GIB, Obstacle, Place, Purpose, Rating, Verified,
+};
 use eframe::egui::{self, Frame, RichText, ScrollArea};
 
 use super::{App, CancellationToken, Mode, Models, dialogs};
@@ -9,6 +12,8 @@ use crate::{theme, widgets};
 enum Event {
     Scanned(Result<Arc<Assessment>, String>),
     Progress(String),
+    /// The file of a model that's here now, but not tested.
+    Downloaded(PathBuf),
     Finished(Result<Box<Verified>, String>),
 }
 
@@ -26,6 +31,8 @@ pub(super) struct Setup {
     progress: String,
     pub(super) error: Option<String>,
     passed: Option<String>,
+    /// A model that was downloaded, and waits for memory to be tested.
+    downloaded: Option<PathBuf>,
 }
 
 impl Drop for Setup {
@@ -42,9 +49,61 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// The parts of the list of models, by what it takes to run one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Now,
+    OthersClosed,
+    AsIs,
+}
+
+impl Group {
+    const ALL: [Self; 3] = [Self::Now, Self::OthersClosed, Self::AsIs];
+
+    fn of(obstacle: Option<Obstacle>) -> Self {
+        match obstacle {
+            None => Self::Now,
+            Some(Obstacle::Memory(_)) => Self::OthersClosed,
+            Some(Obstacle::Copy | Obstacle::TooLarge | Obstacle::Disk) => Self::AsIs,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Now => "Runs now",
+            Self::OthersClosed => "Close other apps first",
+            Self::AsIs => "Won't run as is",
+        }
+    }
+}
+
+/// What to know about a model before choosing it.
+fn note(candidate: &Candidate, obstacle: Option<Obstacle>) -> String {
+    match obstacle {
+        None if candidate.existing() => "On this computer".into(),
+        None => "Download".into(),
+        Some(Obstacle::Memory(missing)) => format!("Needs {} more memory", size(missing)),
+        Some(Obstacle::Copy) => "Needs another copy".into(),
+        Some(Obstacle::TooLarge) => "Too big for this computer".into(),
+        Some(Obstacle::Disk) => "Not enough disk space".into(),
+    }
+}
+
+/// True if the model can be downloaded now, but tested only with other programs
+/// closed.
+fn waits_for_memory(scan: &Assessment, candidate: &Candidate) -> bool {
+    !candidate.existing() && matches!(scan.obstacle(candidate), Some(Obstacle::Memory(_)))
+}
+
 /// Where the model runs on this computer, and how fast.
 fn outlook(scan: &Assessment, candidate: &Candidate, purpose: Purpose) -> String {
-    let outlook = scan.outlook(candidate, purpose);
+    let short = matches!(scan.obstacle(candidate), Some(Obstacle::Memory(_)));
+    let (outlook, when) = if short {
+        let outlook = scan.idle().outlook(candidate, purpose);
+        (outlook, "With other apps closed: ")
+    } else {
+        (scan.outlook(candidate, purpose), "")
+    };
     let place = match outlook.place {
         Place::Gpu => "on the GPU",
         Place::Both => "on the GPU and in RAM",
@@ -54,7 +113,7 @@ fn outlook(scan: &Assessment, candidate: &Candidate, purpose: Purpose) -> String
     let digits = if outlook.speed >= 100.0 { 10.0 } else { 1.0 };
     let speed = (outlook.speed / digits).round() * digits;
     let context = outlook.setting.ctx / 1024;
-    format!("{place}  ·  {context}K context  ·  ~{speed} tokens/s")
+    format!("{when}{place}  ·  {context}K context  ·  ~{speed} tokens/s")
 }
 
 /// Why the model is worth choosing: how good it is, and who says so.
@@ -110,6 +169,7 @@ impl App {
             progress: String::new(),
             error: None,
             passed: None,
+            downloaded: None,
         });
     }
 
@@ -121,10 +181,19 @@ impl App {
             match event {
                 Event::Scanned(Ok(scan)) => {
                     setup.choose_from(&scan);
+                    // After a download and a rescan, go on with that model.
+                    if let Some(file) = setup.downloaded.take() {
+                        let same = |c: &Candidate| matches!(c, Candidate::Existing(model) if model.path == file);
+                        setup.selected = setup.choices.iter().position(same).unwrap_or(0);
+                    }
                     setup.scan = Some(scan);
                 }
                 Event::Scanned(Err(error)) => setup.error = Some(error),
                 Event::Progress(progress) => setup.progress = progress,
+                Event::Downloaded(file) => {
+                    setup.working = false;
+                    setup.downloaded = Some(file);
+                }
                 Event::Finished(result) => {
                     setup.working = false;
                     match result {
@@ -189,14 +258,21 @@ impl App {
                 ctx.clone(),
             );
             self.handle.spawn(async move {
-                let result = first_run::configure(&scan, &candidate, purpose, &token, |message| {
+                let report = |message| {
                     let _ = tx.send(Event::Progress(message));
                     ctx.request_repaint();
-                })
-                .await;
-                let _ = tx.send(Event::Finished(
-                    result.map(Box::new).map_err(|e| format!("{e:#}")),
-                ));
+                };
+                let finished = if waits_for_memory(&scan, &candidate) {
+                    match first_run::download(&scan, &candidate, &token, report).await {
+                        Ok(file) => Event::Downloaded(file),
+                        Err(error) => Event::Finished(Err(format!("{error:#}"))),
+                    }
+                } else {
+                    let result =
+                        first_run::configure(&scan, &candidate, purpose, &token, report).await;
+                    Event::Finished(result.map(Box::new).map_err(|e| format!("{e:#}")))
+                };
+                let _ = tx.send(finished);
                 ctx.request_repaint();
             });
         }
@@ -206,6 +282,7 @@ impl App {
             self.open_model_setup(ctx);
             if let Some(again) = &mut self.model_setup {
                 again.purpose = setup.purpose;
+                again.downloaded = setup.downloaded.take();
             }
         } else {
             self.model_setup = Some(setup);
@@ -234,8 +311,12 @@ impl Setup {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui) {
+        // While a rescan looks for it, the spinner is shown.
+        let downloaded = self.downloaded.is_some() && self.scan.is_some();
         let title = if self.passed.is_some() {
             "Your model is ready"
+        } else if downloaded {
+            "Your model is downloaded"
         } else {
             "Set up a local model"
         };
@@ -243,6 +324,13 @@ impl Setup {
         ui.add_space(12.0);
         if let Some(passed) = &self.passed {
             ui.label(passed);
+            return;
+        }
+        if downloaded {
+            ui.label(
+                "It needs more free memory before Anvil can test and use it. Close other apps, \
+                 then rescan. You can also do this later, under Settings → Models.",
+            );
             return;
         }
         if self.working {
@@ -315,7 +403,12 @@ impl Setup {
                     Purpose::Coding => "Anvil will tune the context window and test a read and edit in a temporary project.",
                 });
                 let problem = scan.problem(candidate);
-                if let Some(reason) = problem {
+                if waits_for_memory(scan, candidate) {
+                    ui.label(
+                        "Too little free memory to run it now. You can download it, then close \
+                         other apps to test it.",
+                    );
+                } else if let Some(reason) = problem {
                     ui.label(reason);
                 }
             }
@@ -345,16 +438,31 @@ impl Setup {
             }
             return None;
         }
+        if self.downloaded.is_some() && self.scan.is_some() {
+            let mut action = None;
+            ui.horizontal_wrapped(|ui| {
+                if widgets::primary_button(ui, "Rescan computer").clicked() {
+                    action = Some(Choice::Rescan);
+                }
+                if ui.button("Later").clicked() {
+                    action = Some(Choice::Close);
+                }
+            });
+            return action;
+        }
         let mut action = None;
         ui.horizontal_wrapped(|ui| {
             if let (Some(scan), Some(candidate)) = (&self.scan, self.choices.get(self.selected)) {
-                let label = if scan.download_bytes(candidate) > 0 {
+                let waits = waits_for_memory(scan, candidate);
+                let label = if waits {
+                    "Download"
+                } else if scan.download_bytes(candidate) > 0 {
                     "Download and test"
                 } else {
                     "Test model"
                 };
                 if ui
-                    .add_enabled_ui(scan.problem(candidate).is_none(), |ui| {
+                    .add_enabled_ui(waits || scan.problem(candidate).is_none(), |ui| {
                         widgets::primary_button(ui, label)
                     })
                     .inner
@@ -414,22 +522,33 @@ impl Setup {
             .map_or("Choose a model", Candidate::name);
         let picker = widgets::picker("setup-model")
             .width(ui.available_width())
+            // The second group is often out of sight in egui's usual height.
+            .height(340.0)
             .selected_text(name)
             .show_ui(ui, |ui| {
-                for (i, candidate) in self.choices.iter().enumerate() {
-                    let source = match (scan.problem(candidate), candidate.existing()) {
-                        _ if candidate.needs_another_copy() => "Needs another copy",
-                        (Some(_), _) => "Doesn't fit now",
-                        (None, true) => "On this computer",
-                        (None, false) => "Download",
-                    };
-                    let label = format!(
-                        "{}  ·  {}  ·  {source}",
-                        candidate.name(),
-                        size(candidate.bytes())
-                    );
-                    if ui.selectable_value(&mut self.selected, i, label).changed() {
-                        self.error = None;
+                let choices = self.choices.iter().enumerate();
+                let choices: Vec<_> = choices
+                    .map(|(i, candidate)| (i, candidate, scan.obstacle(candidate)))
+                    .collect();
+                // Not in the order of the list: a file you chose comes last there.
+                for group in Group::ALL {
+                    let members = choices
+                        .iter()
+                        .filter(|(.., obstacle)| Group::of(*obstacle) == group);
+                    for (place, &(i, candidate, obstacle)) in members.enumerate() {
+                        if place == 0 {
+                            ui.add_space(6.0);
+                            widgets::section(ui, group.title());
+                        }
+                        let label = format!(
+                            "{}  ·  {}  ·  {}",
+                            candidate.name(),
+                            size(candidate.bytes()),
+                            note(candidate, obstacle)
+                        );
+                        if ui.selectable_value(&mut self.selected, i, label).changed() {
+                            self.error = None;
+                        }
                     }
                 }
             })
@@ -459,7 +578,9 @@ impl Setup {
                 let points = rating.points;
                 ui.weak(format!("You have {} (about {points:.0})", yours.name()));
             }
-            if let (0, Some((better, missing))) = (self.selected, &self.out_of_reach) {
+            if let (0, Some((better, missing))) = (self.selected, &self.out_of_reach)
+                && better.name() != candidate.name()
+            {
                 let points = scan
                     .rating(better, self.purpose)
                     .map(|rating| format!(" (about {:.0})", rating.points))
@@ -469,9 +590,14 @@ impl Setup {
                 } else {
                     "would suit you better"
                 };
+                let download = if better.existing() {
+                    ""
+                } else {
+                    " You can already download it."
+                };
                 ui.weak(format!(
                     "{}{points} {why}, but needs {} more free memory. Close other programs and \
-                     rescan to use it.",
+                     rescan to use it.{download}",
                     better.name(),
                     size(*missing)
                 ));
@@ -502,7 +628,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use anvil_config::Config;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     use super::super::ui_tests::{demo, frames, picture};
     use super::*;
@@ -529,6 +655,67 @@ mod tests {
             path: "setup/anvil.toml".into(),
             summary: "It passed".into(),
         }
+    }
+
+    #[test]
+    fn the_list_says_what_runs_now_and_what_needs_memory() {
+        let project = tempfile::tempdir().unwrap();
+        let mut h = demo(project.path());
+        // The list that comes with Anvil, on a laptop with other programs open.
+        let mut scan = Assessment::scan(project.path().into(), None, false).unwrap();
+        (scan.ram, scan.available, scan.vram) = (18 * GIB, 6 * GIB, 0);
+        (scan.disk, scan.installed_runtime) = (200 * GIB, None);
+        scan.local.clear();
+        let ctx = h.ctx.clone();
+        h.state_mut().open_model_setup(&ctx);
+        let setup = h.state_mut().model_setup.as_mut().unwrap();
+        // Not what it finds on the computer running this test.
+        let (tx, rx) = mpsc::channel();
+        (setup.tx, setup.rx) = (tx, rx);
+        setup.tx.send(Event::Scanned(Ok(Arc::new(scan)))).unwrap();
+        frames(&mut h, 4);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model to set up")
+            .click();
+        frames(&mut h, 4);
+        picture(&mut h, "setup-models");
+        let now = h.get_by_label("RUNS NOW").rect();
+        let closed = h.get_by_label("CLOSE OTHER APPS FIRST").rect();
+        assert!(now.bottom() < closed.top());
+        // Nothing is in the third group, so it isn't there.
+        assert!(h.query_by_label("WON'T RUN AS IS").is_none());
+        let mut short = 0;
+        for row in h.query_all_by_label_contains("more memory") {
+            assert!(row.rect().top() > closed.top());
+            short += 1;
+        }
+        assert!(short > 0);
+        for row in h.query_all_by_label_contains("  ·  Download") {
+            assert!(row.rect().bottom() < closed.top());
+        }
+
+        // One that needs memory can be downloaded, but not tested yet.
+        let first = |h: &egui_kittest::Harness<'_, App>, act: fn(&egui_kittest::Node<'_>)| {
+            act(&h.query_all_by_label_contains("more memory").next().unwrap());
+        };
+        first(&h, |row| row.scroll_to_me());
+        frames(&mut h, 60);
+        first(&h, |row| row.click());
+        frames(&mut h, 4);
+        picture(&mut h, "setup-download-first");
+        h.get_by_label_contains("You can download it, then close");
+        assert!(h.query_by_label("Download and test").is_none());
+        assert!(!h.get_by_label("Download").accesskit_node().is_disabled());
+        let setup = h.state_mut().model_setup.as_mut().unwrap();
+        let file = project.path().join("models/new.gguf");
+        setup.tx.send(Event::Downloaded(file.clone())).unwrap();
+        frames(&mut h, 4);
+        picture(&mut h, "setup-downloaded");
+        h.get_by_label("Your model is downloaded");
+        // The rescan remembers which one it was.
+        h.get_by_label("Rescan computer").click();
+        frames(&mut h, 1);
+        let setup = h.state().model_setup.as_ref().unwrap();
+        assert!(setup.scan.is_some() || setup.downloaded == Some(file));
     }
 
     #[test]

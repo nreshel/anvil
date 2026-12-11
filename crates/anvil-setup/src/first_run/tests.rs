@@ -233,6 +233,101 @@ fn what_doesnt_fit_comes_last_and_says_why() {
     assert!(scan.problem(&choices[0]).unwrap().contains("disk"));
 }
 
+/// You can download a model before closing other programs, so it's the version
+/// you'd want then, not the smallest.
+#[test]
+fn what_needs_memory_is_offered_as_it_would_run_with_others_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.available) = (0, 3 * GIB);
+    for purpose in [Purpose::Chat, Purpose::Coding] {
+        let quants = |scan: &Assessment| -> Vec<_> {
+            let choices = scan.choices(purpose);
+            let files = choices.into_iter().map(|choice| match choice {
+                Candidate::Download(model) => (model.name, model.quant),
+                Candidate::Existing(model) => (model.name, String::new()),
+            });
+            files.collect()
+        };
+        assert!(
+            scan.choices(purpose)
+                .iter()
+                .all(|c| matches!(scan.obstacle(c), Some(Obstacle::Memory(_))))
+        );
+        assert_eq!(quants(&scan), quants(&scan.idle()));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_can_be_downloaded_before_there_is_memory_for_it() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    // A model file that's complete already, so nothing is fetched.
+    fs::create_dir(dir.path().join("models")).unwrap();
+    let file = local(&dir.path().join("models"), "Huge", 0.1).path;
+    let bytes = fs::read(&file).unwrap();
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut model = listed("Huge", 1500.0, plain(), &[("Q4_K_M", 0.0)]);
+    let asset = &mut model.files[0].parts[0];
+    asset.name = "Huge.gguf".into();
+    (asset.bytes, asset.sha256) = (bytes.len() as u64, sha256);
+    // It has the options Anvil uses, and can't do more.
+    let server = dir.path().join("llama-server");
+    let options = "--model --ctx-size --parallel --jinja --flash-attn --n-gpu-layers --fit";
+    fs::write(&server, format!("#!/bin/sh\necho '{options}'\n")).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    scan.installed_runtime = Some(server);
+    // Far more than this computer has free, and less than it has.
+    (scan.ram, scan.available, scan.vram) = (1 << 60, 0, 0);
+    model.shape.cache_per_token = (1 << 59) / 4096;
+    let choice = Candidate::Download(Download::new(&model, &model.files[0]));
+    assert!(matches!(scan.obstacle(&choice), Some(Obstacle::Memory(_))));
+
+    let token = anvil_llm::CancellationToken::new();
+    let tested = configure(&scan, &choice, Purpose::Chat, &token, |_| {}).await;
+    assert!(tested.err().unwrap().to_string().contains("memory"));
+    let path = download(&scan, &choice, &token, |_| {}).await.unwrap();
+    assert_eq!(path, file);
+    // Nothing was tested, so nothing is set up.
+    assert!(!dir.path().join("anvil.toml").exists());
+
+    scan.disk = 0;
+    let full = download(&scan, &choice, &token, |_| {}).await;
+    assert!(full.err().unwrap().to_string().contains("disk"));
+}
+
+#[test]
+fn what_keeps_a_model_from_running_is_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.available) = (0, 5 * GIB);
+    // Nothing runs with more memory than this, whatever is closed.
+    let most = scan.most_ram();
+    assert!(scan.spare_ram() < most && most < scan.ram);
+    let obstacle = |scan: &Assessment, gib: f64| {
+        scan.obstacle(&Candidate::Existing(local(dir.path(), "model.gguf", gib)))
+    };
+    assert_eq!(obstacle(&scan, 0.5), None);
+    let Some(Obstacle::Memory(missing)) = obstacle(&scan, 6.0) else {
+        panic!("6 GiB should fit with other programs closed");
+    };
+    assert_eq!(obstacle(&scan, 15.0), Some(Obstacle::TooLarge));
+    // Exactly that much more is enough.
+    scan.available += missing - 1;
+    assert_eq!(obstacle(&scan, 6.0), Some(Obstacle::Memory(1)));
+    scan.available += 1;
+    assert_eq!(obstacle(&scan, 6.0), None);
+    scan.disk = 0;
+    assert_eq!(obstacle(&scan, 6.0), Some(Obstacle::Disk));
+}
+
 #[test]
 fn a_model_that_is_here_wins_unless_a_download_is_clearly_better() {
     let dir = tempfile::tempdir().unwrap();

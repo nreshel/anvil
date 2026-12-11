@@ -12,7 +12,7 @@ use anvil_config::{BackendKind, Config, Profile};
 use anyhow::{Context, Result, ensure};
 pub use list::Rating;
 use list::{Files, List, Model};
-pub use probe::{Verified, configure};
+pub use probe::{Verified, configure, download};
 pub use rank::{Outlook, Place, Setting};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -203,6 +203,19 @@ impl Candidate {
         matches!(self, Self::Existing(model) if model.about.no_template
             && !model.settings.as_ref().is_some_and(|s| s.chat_template_file.is_some()))
     }
+}
+
+/// What keeps a model from running here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    /// The file has no chat template (`Candidate::needs_another_copy`).
+    Copy,
+    /// This much memory, which other programs could free. A model can be
+    /// downloaded before they do (`download`).
+    Memory(u64),
+    /// More memory than closing other programs would free.
+    TooLarge,
+    Disk,
 }
 
 #[derive(Clone)]
@@ -540,20 +553,39 @@ impl Assessment {
                     .sum(),
             }
     }
-    pub fn problem(&self, c: &Candidate) -> Option<&'static str> {
+    pub fn obstacle(&self, c: &Candidate) -> Option<Obstacle> {
         if c.needs_another_copy() {
-            return Some(
-                "This file has no chat template, so llama.cpp can't talk to it. Choose another \
-                 copy or model.",
-            );
+            return Some(Obstacle::Copy);
         }
-        if self.spare_ram() < self.least_ram(c) {
-            Some("Too little free memory. Close other apps or choose a smaller model.")
+        let needed = self.least_ram(c);
+        let missing = needed.saturating_sub(self.spare_ram());
+        // Memory comes last: it doesn't keep you from downloading the model.
+        if needed > self.most_ram() {
+            Some(Obstacle::TooLarge)
         } else if self.disk < self.download_bytes(c) + GIB {
-            Some("Too little free disk space for installation.")
+            Some(Obstacle::Disk)
+        } else if missing > 0 {
+            Some(Obstacle::Memory(missing))
         } else {
             None
         }
+    }
+
+    pub fn problem(&self, c: &Candidate) -> Option<&'static str> {
+        Some(match self.obstacle(c)? {
+            Obstacle::Copy => {
+                "This file has no chat template, so llama.cpp can't talk to it. Choose another \
+                 copy or model."
+            }
+            Obstacle::Memory(_) => {
+                "Too little free memory. Close other apps or choose a smaller model."
+            }
+            Obstacle::TooLarge => {
+                "This model needs more memory than closing other apps would free. Choose a \
+                 smaller one."
+            }
+            Obstacle::Disk => "Too little free disk space for installation.",
+        })
     }
 }
 

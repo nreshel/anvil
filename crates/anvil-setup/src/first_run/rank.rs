@@ -279,11 +279,20 @@ impl Assessment {
     }
 
     /// This computer with its other programs closed, all but the system's own.
-    fn idle(&self) -> Self {
+    pub fn idle(&self) -> Self {
         let mut idle = self.clone();
-        let system = (self.ram / 6).max(3 * GIB);
-        idle.available = self.available.max(self.ram.saturating_sub(system));
+        idle.available = self.idle_ram();
         idle
+    }
+
+    fn idle_ram(&self) -> u64 {
+        let system = (self.ram / 6).max(3 * GIB);
+        self.available.max(self.ram.saturating_sub(system))
+    }
+
+    /// The RAM a model could have with other programs closed.
+    pub(super) fn most_ram(&self) -> u64 {
+        self.idle_ram().saturating_sub(self.reserve())
     }
 
     /// The model that would come first with other programs closed, and how much
@@ -322,12 +331,14 @@ impl Assessment {
     /// Every model to choose from, the best for this computer first. Not those
     /// in the list that it could never hold.
     pub fn choices(&self, purpose: Purpose) -> Vec<Candidate> {
-        let most = self.idle().spare_ram();
+        let idle = self.idle();
+        let most = idle.spare_ram();
+        // What doesn't run now is judged by how it would with other programs
+        // closed: you can download it before you close them.
         let score = |candidate: &Candidate| {
-            (
-                self.problem(candidate).is_none(),
-                self.outlook(candidate, purpose).score,
-            )
+            let now = self.problem(candidate).is_none();
+            let scan = if now { self } else { &idle };
+            (now, scan.outlook(candidate, purpose).score)
         };
         let better = |a: &Candidate, b: &Candidate| {
             let (a, b) = (score(a), score(b));
@@ -340,8 +351,8 @@ impl Assessment {
                 .map(|files| Candidate::Download(Download::new(model, files)))
                 .filter(|candidate| self.least_ram(candidate) <= most)
                 .min_by(|a, b| {
-                    // If none runs, the smallest comes closest.
-                    match (self.problem(a), self.problem(b)) {
+                    // If none would run even then, the smallest comes closest.
+                    match (idle.problem(a), idle.problem(b)) {
                         (Some(_), Some(_)) => a.bytes().cmp(&b.bytes()),
                         _ => better(a, b),
                     }
