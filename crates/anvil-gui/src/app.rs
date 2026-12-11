@@ -16,6 +16,7 @@ mod files;
 mod layout;
 mod model_setup;
 mod plugins;
+mod talk;
 mod thinking;
 mod web;
 mod workspace;
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Settings};
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
-use anvil_llm::{CancellationToken, FinishReason, StreamEvent};
+use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
 use anvil_setup::first_run::Purpose;
 use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
@@ -798,6 +799,10 @@ impl App {
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
             let known = offers.of(name);
+            let stops_thinking = known.as_ref().is_some_and(|offer| {
+                let levels = &offer.thinking.levels;
+                levels.iter().any(|level| level == "off")
+            });
             thinking::apply(&mut settings, (name, profile), &prefs.thinking, known).await;
             let client = client_for(profile)
                 .map_err(failed)?
@@ -815,73 +820,41 @@ impl App {
                 .await
                 .map_err(|error| AgentError::Model(error.to_string()))?
             };
-            if prefs.mode == Mode::Chat {
-                let mut prompt = String::new();
-                if !context.is_empty() {
-                    prompt.push_str(&format!("Previous conversation:\n{context}\n\n"));
+            // Chat answers in words. So does Auto when words will do: a coding
+            // agent's plan and steps only got in the way there.
+            let message = talk::Message {
+                task: &task_text,
+                earlier: &context,
+                attached: &attached.text,
+                project: &source,
+            };
+            let talks = match prefs.mode {
+                Mode::Chat => true,
+                Mode::Auto => {
+                    talk::words_will_do(
+                        &client,
+                        &message,
+                        &plugins,
+                        &settings,
+                        stops_thinking,
+                        &cancel,
+                    )
+                    .await
                 }
-                if !attached.text.is_empty() {
-                    prompt.push_str(&format!(
-                        "Attached files (reference material):\n{}\n\n",
-                        attached.text
-                    ));
-                }
-                prompt.push_str(&task_text);
-                let mut request = anvil_setup::conversation_request(
-                    profile,
-                    settings.reply_max_tokens,
-                    vec![anvil_llm::Message::user(prompt)],
+                Mode::Ask | Mode::Agent => false,
+            };
+            if talks {
+                let hand_over = prefs.mode == Mode::Auto;
+                let web = prefs.web.search();
+                let said = talk::converse(
+                    &client, profile, &settings, web, &message, &plugins, hand_over, &events,
+                    &cancel,
                 )
-                .map_err(failed)?;
-                if let Some(system) = request.messages.first_mut() {
-                    system
-                        .content
-                        .push_str(&anvil_agent::for_conversation(&plugins));
+                .await?;
+                if let Some(outcome) = said {
+                    let _ = events.send(AgentEvent::Done(outcome.clone()));
+                    return Ok(outcome);
                 }
-                request.sampling = settings.sampling.clone();
-                let ready = match prefs.web.search() {
-                    Some(web) => {
-                        anvil_agent::look_up(&client, web, &settings, request, &events, &cancel)
-                            .await?
-                    }
-                    None => Some(request),
-                };
-                let Some(request) = ready else {
-                    let _ = events.send(AgentEvent::Done(Outcome::Cancelled));
-                    return Ok(Outcome::Cancelled);
-                };
-                let mut show = |event| {
-                    let _ = events.send(match event {
-                        StreamEvent::Content(text) => AgentEvent::Token(text),
-                        StreamEvent::Reasoning(text) => AgentEvent::Reasoning(text),
-                    });
-                };
-                let response =
-                    anvil_llm::Backend::chat(&client, &request, &cancel, &mut show).await?;
-                let outcome = if cancel.is_cancelled() {
-                    Outcome::Cancelled
-                } else {
-                    let summary = response.content;
-                    if summary.trim().is_empty() {
-                        return Err(AgentError::Model(
-                            "The model returned an empty reply.".into(),
-                        ));
-                    }
-                    let _ = events.send(AgentEvent::Usage(response.stats));
-                    let action = anvil_agent::Action::Finish(anvil_agent::Finish::Done {
-                        summary: summary.clone(),
-                    });
-                    let _ = events.send(AgentEvent::Step { number: 1, action });
-                    if response.finish == FinishReason::Length {
-                        let _ = events.send(AgentEvent::Problem(
-                            "The answer reached its length limit. Ask for the rest to go on."
-                                .into(),
-                        ));
-                    }
-                    Outcome::Finished { summary }
-                };
-                let _ = events.send(AgentEvent::Done(outcome.clone()));
-                return Ok(outcome);
             }
             let mut agent = Agent::new(client, toolbox, settings)
                 .with_context(context, attached.text)

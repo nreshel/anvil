@@ -210,6 +210,18 @@ pub fn changed_after_edit(path: &str) -> String {
 /// After the plan: go.
 pub const START: &str = "Good. Now carry out the plan, one action per reply.";
 
+/// After done: the reply the user reads. Small models wrote done's summary
+/// about an answer ("Translated it, with grammar notes and a quiz") instead
+/// of giving it, so the user saw none of it.
+pub const ANSWER: &str = "Done. Now write your reply to the user, in plain words (Markdown is \
+     fine), not JSON. The user sees only this reply: not your plan, your steps, the tool results or \
+     done's summary. If they asked for something to read (an answer, a translation, an explanation, \
+     a text), give all of it here, in the form a skill or instruction above asks for. Don't say \
+     that you did it: do it here. If you changed files, say in a few sentences what you changed.";
+
+/// For you: the reply stopped at the token limit.
+pub const ANSWER_CUT: &str = "The answer reached its length limit. Ask for the rest to go on.";
+
 /// How the shell reads to the model: "bash on Linux (WSL)", "cmd", ...
 /// Models write different commands for bash than for cmd, so this one line
 /// matters.

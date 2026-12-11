@@ -2,12 +2,16 @@
 //! the everyday one do? One short question to the model that's open now
 //! (per-task routing; the switch itself is in anvil-setup).
 
+use std::path::Path;
+
 use anvil_llm::{
     Backend, CancellationToken, ChatRequest, Message, Sampling, Strategy, StructuredError,
     chat_json,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::plugins::Plugin;
 
 /// Enough for a short reasoning and the answer. A model that needs more is
 /// lost, and the caller then stays on the everyday model.
@@ -71,4 +75,223 @@ pub async fn sort<B: Backend>(
     let request = sort_request(task, sampling);
     let reply = chat_json::<Sorted, _>(backend, &request, strategy, cancel, &mut |_| {}).await?;
     Ok(reply.value)
+}
+
+/// What answering a message takes (Auto mode): words alone, which Chat
+/// gives, or the agent and its tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Needs {
+    Words,
+    Tools,
+}
+
+/// What a message needs, and why: the reason first, as in [`Sorted`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Weighed {
+    /// What the message asks for, in at most ten words.
+    pub reason: String,
+    pub needs: Needs,
+}
+
+/// The end of the chat so far that the question shows: enough for "and
+/// now the next one", not the whole chat again.
+const EARLIER_CHARS: usize = 1500;
+
+const NEEDS: &str = "You sort messages for Anvil, an assistant app on the user's computer. You \
+     don't answer the message; you only say what answering it needs.\n\
+     \n\
+     words: it can be answered in words alone, from the chat and what you know. Translations, \
+     explanations, writing or rewriting a text, advice, general questions, small talk, questions \
+     about what was said earlier in the chat, and anything a skill below is for.\n\
+     tools: Anvil has to act on the computer. Looking at, making or changing files in the user's \
+     project folder, running a command, using a plugin's tool, or adding or changing a plugin. \
+     Also any question about the project's own files or code, such as \"what does src/main.rs \
+     do?\": answering it means reading them first.";
+
+/// Whether a message needs tools, without asking: a typed `/command` is for
+/// the agent, which knows the plugins' commands, and so is a message that
+/// names a file or folder in `project` ("what does src/main.rs do?").
+pub fn needs_tools_anyway(task: &str, project: &Path) -> bool {
+    if task.trim_start().starts_with('/') {
+        return true;
+    }
+    task.split_whitespace().any(|word| {
+        // `@src/main.rs`, "main.rs?", (Cargo.toml)
+        let word = word.trim_matches(|c: char| !(c.is_alphanumeric() || "./_-".contains(c)));
+        let word = word.trim_end_matches('.');
+        let like_a_path = word.contains('.') || word.contains('/');
+        like_a_path && word.chars().any(char::is_alphanumeric) && project.join(word).exists()
+    })
+}
+
+/// The question. `earlier`: the chat so far. `plugins`: the ones switched on;
+/// their skills are things to answer in words, their tool servers aren't.
+pub fn needs_request(
+    task: &str,
+    earlier: &str,
+    plugins: &[Plugin],
+    sampling: Sampling,
+) -> ChatRequest {
+    let mut about = String::new();
+    // A skill with files of its own (a script, a reference) needs the agent:
+    // in words alone, the model only sees the skill's own text.
+    let (mut whole, mut with_files) = (Vec::new(), Vec::new());
+    for skill in plugins.iter().flat_map(|plugin| &plugin.skills) {
+        if !skill.offered {
+            continue;
+        }
+        let description: String = skill.description.chars().take(160).collect();
+        let line = format!("- {}: {description}", skill.name);
+        if skill.files.is_empty() {
+            whole.push(line);
+        } else {
+            with_files.push(line);
+        }
+    }
+    if !whole.is_empty() {
+        about.push_str(&format!(
+            "Skills the user turned on (instructions for answering, not tools):\n{}\n\n",
+            whole.join("\n")
+        ));
+    }
+    if !with_files.is_empty() {
+        about.push_str(&format!(
+            "Skills that work with their own files or scripts. A message one of these is for \
+             needs tools:\n{}\n\n",
+            with_files.join("\n")
+        ));
+    }
+    let servers: Vec<&str> = plugins
+        .iter()
+        .flat_map(|plugin| &plugin.servers)
+        .map(|server| server.spec.name.as_str())
+        .collect();
+    if !servers.is_empty() {
+        about.push_str(&format!("Plugins with tools: {}.\n\n", servers.join(", ")));
+    }
+    let earlier = end_of(earlier.trim(), EARLIER_CHARS);
+    if !earlier.is_empty() {
+        about.push_str(&format!("<chat>\n{earlier}\n</chat>\n\n"));
+    }
+    let task: String = task.chars().take(MAX_TASK_CHARS).collect();
+    ChatRequest {
+        messages: vec![
+            Message::system(NEEDS),
+            Message::user(format!(
+                "{about}<message>\n{task}\n</message>\n\nWhat does the message need?"
+            )),
+        ],
+        max_tokens: Some(MAX_TOKENS),
+        sampling,
+        ..ChatRequest::default()
+    }
+}
+
+/// Asks the model what `task` needs. Use [`needs_tools_anyway`] first.
+pub async fn needs<B: Backend>(
+    backend: &B,
+    request: &ChatRequest,
+    strategy: Strategy,
+    cancel: &CancellationToken,
+) -> Result<Weighed, StructuredError> {
+    let reply = chat_json::<Weighed, _>(backend, request, strategy, cancel, &mut |_| {}).await?;
+    Ok(reply.value)
+}
+
+/// The last `max` characters of `text`, from the start of a line.
+fn end_of(text: &str, max: usize) -> &str {
+    let count = text.chars().count();
+    if count <= max {
+        return text;
+    }
+    let start = text.char_indices().nth(count - max).map_or(0, |(at, _)| at);
+    let rest = &text[start..];
+    rest.split_once('\n').map_or(rest, |(_, after)| after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_question_names_skills_and_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("tutor");
+        std::fs::create_dir_all(skill.join("skills/tutor")).unwrap();
+        std::fs::write(
+            skill.join("skills/tutor/SKILL.md"),
+            "---\nname: tutor\ndescription: Teaches Japanese.\n---\nTeach.",
+        )
+        .unwrap();
+        std::fs::write(
+            skill.join(".mcp.json"),
+            r#"{"mcpServers": {"clock": {"command": "clock-server"}}}"#,
+        )
+        .unwrap();
+        let filled = dir.path().join("forms");
+        std::fs::create_dir_all(filled.join("skills/pdf")).unwrap();
+        std::fs::write(
+            filled.join("skills/pdf/SKILL.md"),
+            "---\nname: pdf\ndescription: Fills in PDF forms.\n---\nRun fill.py.",
+        )
+        .unwrap();
+        std::fs::write(filled.join("skills/pdf/fill.py"), "").unwrap();
+        let plugins = [Plugin::read(&skill), Plugin::read(&filled)];
+        let earlier = format!("{}\nUser: hi\nAssistant: hello", "x".repeat(3000));
+        let request = needs_request("Translate: hi", &earlier, &plugins, Sampling::default());
+        let asked = &request.messages[1].content;
+        assert!(asked.contains("- tutor: Teaches Japanese."), "{asked}");
+        assert!(asked.contains("Plugins with tools: clock."), "{asked}");
+        // The skill with a script of its own is one that needs tools.
+        let files = asked.find("own files or scripts").unwrap();
+        assert!(
+            asked.find("- pdf: Fills in PDF forms.").unwrap() > files,
+            "{asked}"
+        );
+        assert!(asked.find("- tutor:").unwrap() < files, "{asked}");
+        // Only the end of the chat, from a line's start.
+        assert!(
+            asked.contains("<chat>\nUser: hi\nAssistant: hello\n</chat>"),
+            "{asked}"
+        );
+        assert!(asked.contains("<message>\nTranslate: hi\n</message>"));
+        // Nothing to name: no empty sections.
+        let bare = needs_request("hi", "", &[], Sampling::default());
+        assert!(!bare.messages[1].content.contains("Skills"));
+        assert!(!bare.messages[1].content.contains("<chat>"));
+    }
+
+    #[test]
+    fn a_command_or_a_file_of_the_project_is_for_the_agent() {
+        let project = tempfile::tempdir().unwrap();
+        let project = project.path();
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(project.join("Cargo.toml"), "").unwrap();
+        assert!(needs_tools_anyway("  /quiz lifetimes", project));
+        assert!(needs_tools_anyway("what does src/main.rs do?", project));
+        assert!(needs_tools_anyway("explain @src/main.rs.", project));
+        assert!(needs_tools_anyway("Look at (Cargo.toml)", project));
+        assert!(needs_tools_anyway("what's in src/", project));
+        // Words that aren't its files.
+        assert!(!needs_tools_anyway("Translate: a/b", project));
+        assert!(!needs_tools_anyway(
+            "What does main.py do? And e.g. this...",
+            project
+        ));
+        assert!(!needs_tools_anyway(
+            "src is short for source. ./ .. /",
+            project
+        ));
+    }
+
+    #[test]
+    fn the_end_of_a_long_chat() {
+        assert_eq!(end_of("short", 10), "short");
+        assert_eq!(end_of("aaaa\nbb\ncc", 6), "bb\ncc");
+        assert_eq!(end_of("aaaa\nbb\ncc", 4), "cc");
+        assert_eq!(end_of("ééééé\nàà", 4), "àà");
+    }
 }

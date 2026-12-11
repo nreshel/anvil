@@ -45,4 +45,6 @@ pub use plugins::{
 };
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
-pub use sort::{Sorted, TaskKind, sort, sort_request};
+pub use sort::{
+    Needs, Sorted, TaskKind, Weighed, needs, needs_request, needs_tools_anyway, sort, sort_request,
+};

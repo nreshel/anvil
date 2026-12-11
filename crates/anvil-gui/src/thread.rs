@@ -168,11 +168,27 @@ impl Thread {
     /// its answer channel.
     pub fn apply(&mut self, event: AgentEvent) -> Option<Pending> {
         // Any event but more reasoning ends the reasoning that was streaming.
-        if !matches!(
+        let streaming = matches!(
             event,
-            AgentEvent::Reasoning(_) | AgentEvent::Token(_) | AgentEvent::Usage(_)
-        ) {
+            AgentEvent::Reasoning(_)
+                | AgentEvent::Token(_)
+                | AgentEvent::Answer(_)
+                | AgentEvent::Usage(_)
+        );
+        if !streaming {
             self.end_thinking();
+        }
+        // An answer ends with its done. Anything else first: Auto found that
+        // words weren't enough, and the agent takes over.
+        let its_end = matches!(
+            event,
+            AgentEvent::Step {
+                action: Action::Finish(Finish::Done { .. }),
+                ..
+            }
+        );
+        if self.answering && !streaming && !its_end {
+            self.hand_over();
         }
         // A call that never got a result was not run (the same call again, a
         // no): its card shouldn't spin on.
@@ -282,14 +298,8 @@ impl Thread {
                 }) => so_far.push_str(&text),
                 _ => self.items.push(Item::Thinking { text, live: true }),
             },
-            AgentEvent::Token(text) if self.plain => match self.items.last_mut() {
-                Some(Item::Reply(so_far)) if self.answering => so_far.push_str(&text),
-                _ => {
-                    self.end_thinking();
-                    self.items.push(Item::Reply(text));
-                    self.answering = true;
-                }
-            },
+            AgentEvent::Token(text) if self.plain => self.arrive(text),
+            AgentEvent::Answer(text) => self.arrive(text),
             // The reply's JSON: the cards show what it means.
             AgentEvent::Token(_) => {}
             AgentEvent::Plan(steps) => self.items.push(Item::Plan(steps)),
@@ -451,6 +461,30 @@ impl Thread {
         None
     }
 
+    /// More of the answer that's arriving.
+    fn arrive(&mut self, text: String) {
+        match self.items.last_mut() {
+            Some(Item::Reply(so_far)) if self.answering => so_far.push_str(&text),
+            _ => {
+                self.end_thinking();
+                self.items.push(Item::Reply(text));
+                self.answering = true;
+            }
+        }
+    }
+
+    /// The answer that was arriving isn't one: it only said what Agent would
+    /// do, which the agent now does. Anything else it said stays.
+    fn hand_over(&mut self) {
+        self.answering = false;
+        let Some(Item::Reply(text)) = self.items.last_mut() else {
+            return;
+        };
+        if switch_wanted(text).is_some() {
+            self.items.pop();
+        }
+    }
+
     /// One line per tool server: that it starts, and then how that went.
     fn server(&mut self, news: ServerNews) {
         let starting = |server: &String| {
@@ -559,7 +593,7 @@ impl Thread {
 
 /// The reply without the line that asks for another mode, if it ends with that.
 /// Small models like to dress it up, as `[switch to Agent]` or in bold.
-fn switch_wanted(reply: &str) -> Option<&str> {
+pub(crate) fn switch_wanted(reply: &str) -> Option<&str> {
     let end = reply.trim_end_matches(|c: char| c.is_whitespace() || "`*.".contains(c));
     let start = end.len().checked_sub(SWITCH_MODE.len())?;
     let mark = end.get(start..)?;
@@ -675,6 +709,63 @@ mod tests {
         thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
         assert!(matches!(thread.items.last(), Some(Item::Reply(_))));
         assert_eq!(thread.status(false, false), Status::Done);
+    }
+
+    #[test]
+    fn an_agents_answer_arrives_after_its_steps() {
+        let mut thread = Thread::new("Translate: hi");
+        thread.apply(AgentEvent::Plan(vec!["translate".into()]));
+        // The reply's JSON isn't shown; the answer is, as it arrives.
+        thread.apply(AgentEvent::Token("{\"tool\": \"done\"".into()));
+        thread.apply(AgentEvent::Answer("## Translation".into()));
+        thread.apply(AgentEvent::Usage(Stats::default()));
+        thread.apply(AgentEvent::Answer("\nKonnichiwa".into()));
+        assert_eq!(replies(&thread), ["## Translation\nKonnichiwa"]);
+        assert!(thread.answering);
+        thread.apply(done("## Translation\nKonnichiwa"));
+        assert_eq!(replies(&thread), ["## Translation\nKonnichiwa"]);
+        assert!(!thread.answering);
+        let summary = "## Translation\nKonnichiwa".into();
+        thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
+        assert!(matches!(
+            thread.items.last(),
+            Some(Item::End { ok: true, .. })
+        ));
+    }
+
+    #[test]
+    fn auto_hands_a_message_over_when_words_are_not_enough() {
+        let mut thread = Thread::new("Rename a.py to b.py");
+        thread.apply(AgentEvent::Answer(
+            "Agent would rename a.py to b.py.\n".into(),
+        ));
+        thread.apply(AgentEvent::Answer(SWITCH_MODE.into()));
+        thread.apply(AgentEvent::Usage(Stats::default()));
+        // The agent takes over: what Chat said it would do goes.
+        thread.apply(AgentEvent::Plan(vec!["rename".into()]));
+        assert!(replies(&thread).is_empty());
+        assert!(!thread.answering);
+        thread.apply(AgentEvent::Step {
+            number: 1,
+            action: Action::Tool(ToolCall::ListDir {
+                path: ".".into(),
+                depth: None,
+            }),
+        });
+        thread.apply(done("Renamed it."));
+        // The step stays; the answer comes after it.
+        assert!(
+            matches!(thread.items[2], Item::Card(_)),
+            "{:?}",
+            thread.items
+        );
+        assert_eq!(replies(&thread), ["Renamed it."]);
+        // An answer that's cut short by something else keeps what it said.
+        let mut thread = Thread::new("hi");
+        thread.apply(AgentEvent::Answer("Hello".into()));
+        thread.apply(AgentEvent::Problem("oops".into()));
+        assert_eq!(replies(&thread), ["Hello"]);
+        assert!(!thread.answering);
     }
 
     /// The same call again isn't run: its card stops spinning at the next

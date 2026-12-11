@@ -183,6 +183,7 @@ pub fn agent_settings(
             plan: profile.plan_reasoning_effort.clone(),
             fix: profile.fix_reasoning_effort.clone(),
         },
+        write_answer: true,
     })
 }
 
