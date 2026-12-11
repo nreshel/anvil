@@ -132,22 +132,25 @@ impl Terminal {
             ui.label("Shell exited. Start a new terminal to continue.");
             return;
         }
-        ui.horizontal(|ui| {
+        // From the right: the field gets what the buttons leave.
+        let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, layout, |ui| {
+            let stop = ui.button("Ctrl+C").clicked();
+            let send = ui.button("Send").clicked();
             let field = ui.add(
                 egui::TextEdit::singleline(&mut self.input)
                     .font(egui::TextStyle::Monospace)
                     .hint_text("Command or input")
-                    .desired_width((ui.available_width() - 115.0).max(40.0)),
+                    .desired_width(ui.available_width()),
             );
-            if (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                || ui.button("Send").clicked()
-            {
+            if (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || send {
                 let line = std::mem::take(&mut self.input);
                 self.parser.screen_mut().set_scrollback(0);
                 self.write(format!("{line}\r").as_bytes());
                 field.request_focus();
             }
-            if ui.button("Ctrl+C").clicked() {
+            if stop {
                 self.write(&[3]);
             }
         });

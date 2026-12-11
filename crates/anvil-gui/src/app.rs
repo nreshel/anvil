@@ -627,6 +627,37 @@ impl App {
         }
     }
 
+    /// Your answer when Chat can't do what you asked. Another mode gets your
+    /// last message again; what's in the composer stays there.
+    fn switch_mode(&mut self, mode: Mode, ctx: &egui::Context) {
+        let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
+            return;
+        };
+        let asked = task.thread.items.iter().rev().find_map(|item| match item {
+            Item::User(text) => Some(text.clone()),
+            _ => None,
+        });
+        let files = task.turns.last().map(|turn| turn.files.clone());
+        let Some(Item::SwitchMode { answer }) = task.thread.items.last_mut() else {
+            return;
+        };
+        *answer = Some(mode);
+        let Some(asked) = asked.filter(|_| mode != Mode::Chat) else {
+            return;
+        };
+        self.prefs.mode = mode;
+        let draft = std::mem::replace(&mut self.composer, asked);
+        let files = files.unwrap_or_default();
+        let attached = std::mem::replace(&mut self.attachments, files);
+        self.send(ctx, false);
+        // Not sent yet: it stays in the composer, and the window says why.
+        if self.composer.is_empty() {
+            (self.composer, self.attachments) = (draft, attached);
+        } else if !draft.trim().is_empty() {
+            self.composer.push_str(&format!("\n\n{draft}"));
+        }
+    }
+
     fn start_agent(
         &self,
         text: &str,

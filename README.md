@@ -367,8 +367,8 @@ cargo run -p anvil-gui               # the real thing, on the current folder
 ```
 
 Type what you want done and press Enter. Under the text you pick
-the mode (**Ask** only reads, **Agent** edits and asks before commands, **Auto** runs the
-allowed commands too). The model picker defaults to **Auto model** with routing enabled.
+the mode (**Chat** only talks, and offers to switch when you want something done; **Ask**
+only reads, **Agent** edits and asks before commands, **Auto** runs the allowed commands too). The model picker defaults to **Auto model** with routing enabled.
 Choose any profile to override it, or set the everyday and coding profiles in Settings.
 See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab takes the first one.
 

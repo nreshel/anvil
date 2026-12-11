@@ -237,8 +237,13 @@ impl App {
                         let (mut add, mut end) = (false, false);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             end = ui.button("End").on_hover_text("Close this shell").clicked();
-                            let words = (widgets::atom(Icon::Plus, 13.0), "Add output to chat");
-                            add = ui.button(words).clicked();
+                            // What's left of the row, beside the two views.
+                            let short = ui.available_width() < 170.0;
+                            let words = if short { "Add" } else { "Add output to chat" };
+                            let words = (widgets::atom(Icon::Plus, 13.0), words);
+                            let button = ui.button(words);
+                            let help = "Puts the shell's output in your message";
+                            add = button.on_hover_text(help).clicked();
                         });
                         if add {
                             self.composer.push_str(&format!(

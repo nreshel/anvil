@@ -185,6 +185,30 @@ pub fn agent_settings(
     })
 }
 
+/// How the model says, at the end of a reply, that the user wants something done
+/// that takes another mode. The window offers the switch instead of showing it.
+pub const SWITCH_MODE: &str = "[switch to Agent]";
+
+/// What the model is told in a conversation. Without the part about plugins, it
+/// takes "add it to Anvil" for some other product of that name.
+const CONVERSATION: &str = "\
+You are Anvil, a local conversational assistant: an app on the user's computer that runs a model \
+there. Answer the user's message directly.
+
+\"Anvil\" always means this app, not a website or another product. This is its Chat mode: you only \
+write text, and can't see or change files, run commands or install anything, so never say you did. \
+If the user wants something done in their project, such as making, changing or running a file, \
+don't write it out here. Say in one sentence what you'd do in Agent mode, and end with a line that \
+has only this on it: [switch to Agent]
+Anvil then shows a button for that. Never write that line for a question you can answer here.
+
+Anvil has plugins: folders with skills, which are how-tos in Markdown that the model reads when a \
+task needs them. They work in Ask, Agent and Auto, not in Chat. No mode can add one by itself yet, \
+so don't offer the switch for that: if the user wants a plugin in Anvil, write the skill for them, \
+in one code block: a first block between --- lines with `name` and `description`, then the \
+instructions. Then say how to add it: Plugins (bottom left), Add plugin, type a name, Create, \
+open its SKILL.md, replace the text with yours and save.";
+
 /// A direct conversation with no project tools. Used by the desktop Chat mode
 /// and its first-run trial.
 pub fn conversation_request(
@@ -192,12 +216,7 @@ pub fn conversation_request(
     max_tokens: u32,
     mut messages: Vec<anvil_llm::Message>,
 ) -> Result<anvil_llm::ChatRequest, SetupError> {
-    messages.insert(
-        0,
-        anvil_llm::Message::system(
-            "You are Anvil, a local conversational assistant. Answer the user's message directly.",
-        ),
-    );
+    messages.insert(0, anvil_llm::Message::system(CONVERSATION));
     Ok(anvil_llm::ChatRequest {
         messages,
         max_tokens: Some(max_tokens),

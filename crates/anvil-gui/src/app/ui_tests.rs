@@ -20,7 +20,7 @@ use super::{App, Options};
 use crate::changes::Decision;
 use crate::task::Task;
 use crate::theme::{self, Choice};
-use crate::thread::Status;
+use crate::thread::{Item, Status};
 
 /// The demo's window, with an empty project folder and no config.
 pub(super) fn demo<'a>(project: &Path) -> Harness<'a, App> {
@@ -419,7 +419,7 @@ fn every_symbol_is_in_the_windows_fonts() {
         include_str!("../widgets.rs"),
     ];
     let ctx = egui::Context::default();
-    theme::install(&ctx);
+    ctx.set_fonts(theme::fonts());
     // Fonts load with the first pass. Nothing is drawn, so its texture
     // updates are thrown away (egui insists that's said out loud).
     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -662,6 +662,147 @@ fn the_side_panel_holds_every_tool() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
     frames(&mut h, 12);
     assert!(h.query_by_label("Files").is_some());
+}
+
+/// What doesn't fit the side panel pushes it wider, frame by frame, until its
+/// left edge is cut off.
+#[test]
+fn the_terminal_fits_the_side_panel() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    frames(&mut h, 4);
+    h.get_by_label("Side panel").click();
+    frames(&mut h, 12);
+    h.get_by_label("Terminal").click();
+    frames(&mut h, 3);
+    h.get_by_label("Start terminal").click();
+    // The second size leaves the panel the least it can have.
+    for (name, width) in [("terminal", 1280.0), ("terminal-narrow", 1000.0)] {
+        h.set_size(egui::vec2(width, 820.0));
+        frames(&mut h, 90);
+        let hide = h.get_by_label("Hide the side panel").rect();
+        // Where the chat's part of the window ends.
+        let sends = h.get_all_by_label("Send").map(|send| send.rect().right());
+        let edge = sends.fold(f32::INFINITY, f32::min);
+        picture(&mut h, name);
+        assert!(hide.right() <= width, "{name}: {hide}");
+        for label in ["Shell", "End", "Ctrl+C"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                rect.left() >= edge,
+                "{name}: {label} at {rect}, panel from {edge}"
+            );
+            assert!(rect.right() <= width, "{name}: {label} at {rect}");
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn japanese_has_letters() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let families = [
+        egui::FontFamily::Proportional,
+        egui::FontFamily::Monospace,
+        theme::semibold_family(),
+    ];
+    for family in families {
+        let font = egui::FontId::new(14.0, family);
+        for letter in "日本語ひらがなカタカナ「食べる」".chars() {
+            let found = ctx.fonts_mut(|fonts| fonts.has_glyph(&font, letter));
+            assert!(found, "{letter} in {font:?}");
+        }
+    }
+}
+
+/// Chat can't change files: it offers the mode that can, which then gets your
+/// message.
+#[test]
+fn chat_offers_to_switch_to_agent() {
+    use super::Mode;
+    let project = tempfile::tempdir().unwrap();
+    for (button, mode) in [
+        ("Switch to Agent", Mode::Agent),
+        ("Use Auto", Mode::Auto),
+        ("Stay in Chat", Mode::Chat),
+    ] {
+        let mut h = demo(project.path());
+        frames(&mut h, 4);
+        let run = |events: Events, _cancel| async move {
+            let summary = "I'd make hello.py.\n\n[switch to Agent]".to_string();
+            let finish = anvil_agent::Finish::Done {
+                summary: summary.clone(),
+            };
+            let action = anvil_agent::Action::Finish(finish);
+            let _ = events.send(AgentEvent::Step { number: 1, action });
+            let _ = events.send(AgentEvent::Done(Outcome::Finished {
+                summary: summary.clone(),
+            }));
+            Ok(Outcome::Finished { summary })
+        };
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.prefs.mode = Mode::Chat;
+        app.composer = "a draft".into();
+        let folder = project.path().to_path_buf();
+        let mut task = Task::start("Make a script", folder, None, run, &app.handle, &ctx);
+        task.thread.plain = true;
+        app.tasks.push(task);
+        app.current = Some(0);
+        wait_for(&mut h, button, |h| h.query_by_label(button).is_some());
+        frames(&mut h, 3);
+        picture(&mut h, "switch-mode");
+        let said = h.get_by_label("I'd make hello.py.").rect();
+        // Right under your message, in a chat this short.
+        assert!(said.top() < 200.0, "{said}");
+        h.get_by_label(button).click();
+        frames(&mut h, 3);
+        let app = h.state();
+        assert_eq!((app.prefs.mode, app.composer.as_str()), (mode, "a draft"));
+        let items = &app.tasks[0].thread.items;
+        let asked = Item::User("Make a script".into());
+        let times = items.iter().filter(|item| **item == asked).count();
+        assert_eq!(times, if mode == Mode::Chat { 1 } else { 2 }, "{button}");
+        assert!(h.query_by_label(button).is_none());
+        if mode == Mode::Agent {
+            picture(&mut h, "switched-mode");
+        }
+    }
+}
+
+/// Models think in Markdown, like they answer.
+#[test]
+fn thinking_is_formatted_like_a_reply() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    frames(&mut h, 4);
+    h.get_by_label("Send").click();
+    wait_for(&mut h, "approval", |h| {
+        h.query_by_label("Allow once").is_some()
+    });
+    let text = "Thinking Process:\n\n1.  **Analyze the Request:**\n    *   **User:** \"I mean add \
+                it to anvil\"\n    *   **Context:** The user asked about a plugin for learning \
+                Japanese. The assistant asked which platform they meant, and they said `anvil`.\n    \
+                *   The name is *me*, not a website.\n2.  **Answer:**\n    *   Write the skill: **食べる** (たべる) is \
+                to eat.";
+    let text = text.to_string();
+    h.state_mut().tasks[0].thread.items = vec![Item::Thinking { text, live: false }];
+    frames(&mut h, 3);
+    picture(&mut h, "thinking-closed");
+    h.get_by_label("Reasoning").click();
+    frames(&mut h, 3);
+    picture(&mut h, "thinking");
+    for shown in [
+        "Analyze the Request:",
+        "User: \"I mean add it to anvil\"",
+        "The name is me, not a website.",
+    ] {
+        assert!(h.query_by_label(shown).is_some(), "{shown}");
+    }
+    h.get_by_label("Stop (Esc)").click();
 }
 
 #[test]

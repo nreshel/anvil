@@ -40,6 +40,15 @@ const IDEAS: [&str; 4] = [
 const THREAD_MIN: f32 = 420.0;
 const PANEL_MIN: f32 = 320.0;
 
+/// A side panel becomes as wide as its contents were last frame. This gives
+/// them the width it has now, and doesn't tell it when they need more: it keeps
+/// the size you dragged it to.
+fn own_width(ui: &mut Ui) -> Ui {
+    let space = ui.available_rect_before_wrap();
+    ui.expand_to_include_rect(space);
+    ui.new_child(egui::UiBuilder::new().max_rect(space))
+}
+
 impl App {
     /// The whole window, outside in: what's drawn first takes its space
     /// first, and the thread gets what's left.
@@ -54,9 +63,6 @@ impl App {
             )
             .show(ui, |ui| self.status_bar(ui, ctx));
 
-        // A side panel is as wide as its contents were last frame, so each
-        // fills its width (`fill`): it keeps the size you dragged it to.
-        let fill = |ui: &mut Ui| ui.set_min_width(ui.available_width());
         egui::Panel::left("tasks")
             .resizable(true)
             .default_size(256.0)
@@ -68,7 +74,7 @@ impl App {
                 bottom: 0,
             }))
             .show(ui, |ui| {
-                fill(ui);
+                let ui = &mut own_width(ui);
                 self.sidebar(ui, ctx);
             });
 
@@ -83,7 +89,7 @@ impl App {
                 .size_range(PANEL_MIN..=(room - THREAD_MIN))
                 .frame(Frame::new().fill(t.bg))
                 .show_collapsible(ui, &mut show, |ui| {
-                    fill(ui);
+                    let ui = &mut own_width(ui);
                     self.workspace_panel(ui);
                 });
             // Dragging it shut hides it too.
@@ -177,6 +183,10 @@ impl App {
             Some(Click::Answer) => task.answer(),
             Some(Click::Edit(index)) => self.ask_restore(index, true),
             Some(Click::Restore(index)) => self.ask_restore(index, false),
+            Some(Click::Switch(mode)) => {
+                let ctx = ui.ctx().clone();
+                self.switch_mode(mode, &ctx);
+            }
             None => {}
         }
     }

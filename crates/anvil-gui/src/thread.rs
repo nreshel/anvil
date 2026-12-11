@@ -8,9 +8,12 @@
 
 use anvil_agent::{Action, AgentEvent, Finish, HookRequest, Outcome, describe_call};
 use anvil_llm::Stats;
+use anvil_setup::SWITCH_MODE;
 use anvil_tools::ToolCall;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
+
+use crate::app::Mode;
 
 /// One thing in the thread, top to bottom.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,6 +49,9 @@ pub enum Item {
     CloseModels { text: String, answer: Option<bool> },
     /// The agent stopped and asks whether to go on (step or fix limit).
     Limit { text: String, answer: Option<bool> },
+    /// Chat mode can't do what you asked: switch to one that can? `answer`:
+    /// the mode you chose.
+    SwitchMode { answer: Option<Mode> },
     /// The model's closing summary.
     Reply(String),
     /// How the run ended.
@@ -258,7 +264,16 @@ impl Thread {
                     if std::mem::take(&mut self.answering) {
                         self.items.pop();
                     }
-                    self.items.push(Item::Reply(summary));
+                    let (text, switch) = match switch_wanted(&summary) {
+                        Some(text) if self.plain => (text, true),
+                        _ => (summary.as_str(), false),
+                    };
+                    if !text.trim().is_empty() {
+                        self.items.push(Item::Reply(text.to_string()));
+                    }
+                    if switch {
+                        self.items.push(Item::SwitchMode { answer: None });
+                    }
                 }
                 // The Question event that follows shows it.
                 Action::Finish(Finish::AskUser { .. }) => {}
@@ -423,6 +438,32 @@ impl Thread {
     }
 }
 
+/// The reply without the line that asks for another mode, if it ends with that.
+/// Small models like to dress it up, as `[switch to Agent]` or in bold.
+fn switch_wanted(reply: &str) -> Option<&str> {
+    let end = reply.trim_end_matches(|c: char| c.is_whitespace() || "`*.".contains(c));
+    let start = end.len().checked_sub(SWITCH_MODE.len())?;
+    let mark = end.get(start..)?;
+    mark.eq_ignore_ascii_case(SWITCH_MODE)
+        .then(|| end[..start].trim_end_matches(|c: char| c.is_whitespace() || "`*".contains(c)))
+}
+
+/// A reply that's still arriving, without the start of that line.
+pub fn arriving(reply: &str) -> &str {
+    if let Some(text) = switch_wanted(reply) {
+        return text;
+    }
+    let Some(at) = reply.rfind('[') else {
+        return reply;
+    };
+    let mark = SWITCH_MODE.get(..reply.len() - at);
+    if mark.is_some_and(|mark| reply[at..].eq_ignore_ascii_case(mark)) {
+        reply[..at].trim_end_matches(['`', '*'])
+    } else {
+        reply
+    }
+}
+
 /// How a run ended, in words, and whether that's good.
 pub fn ending(outcome: &Outcome) -> (String, bool) {
     match outcome {
@@ -474,6 +515,43 @@ mod tests {
         thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
         assert!(matches!(thread.items.last(), Some(Item::Reply(_))));
         assert_eq!(thread.status(false, false), Status::Done);
+    }
+
+    #[test]
+    fn a_chat_offers_the_mode_that_can_do_it() {
+        for said in [
+            "I'd fix the loop.\n\n[switch to Agent]",
+            "I'd fix the loop.\n`[Switch to agent]`\n",
+            "I'd fix the loop. **[switch to Agent]**.",
+        ] {
+            let mut thread = Thread::new("Fix it");
+            thread.plain = true;
+            thread.apply(AgentEvent::Token(said.into()));
+            thread.apply(done(said));
+            assert_eq!(replies(&thread), ["I'd fix the loop."], "{said}");
+            let last = thread.items.last();
+            assert_eq!(last, Some(&Item::SwitchMode { answer: None }));
+            // While it arrives, no piece of that line shows.
+            for (end, _) in said.char_indices().skip("I'd fix the loop.".len()) {
+                let shown = arriving(&said[..end]);
+                assert_eq!(
+                    shown.trim_end_matches(['`', '*']).trim(),
+                    "I'd fix the loop."
+                );
+            }
+        }
+        // Only at the end, and only in a conversation.
+        for (said, plain) in [
+            ("Write [switch to Agent] to switch.", true),
+            ("See a[s", true),
+            ("[switch to Agent]", false),
+        ] {
+            let mut thread = Thread::new("?");
+            thread.plain = plain;
+            thread.apply(done(said));
+            assert_eq!(replies(&thread), [said]);
+        }
+        assert_eq!(arriving("let x = a[1]; é[à"), "let x = a[1]; é[à");
     }
 
     #[test]
