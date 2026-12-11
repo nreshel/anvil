@@ -2174,7 +2174,7 @@ README ("Set up a model") says what you see; this is how it decides.
 | 118 | Settings you wrote for a model are tried before computed ones. | gpt-oss-20b keeps its 128K context and 8-bit cache. |
 | 119 | Stop after one load that takes too long. | Other settings read the same file again. On a stalling drive that made it three times. |
 | 120 | The server's port comes from 18080 to 18179. | A port the system picks is from the range it lends to every program, so it can be taken the next time. |
-| 121 | Setup opens by itself only without a usable model. | Saving its profile switches Anvil away from your `anvil.toml`, so it shouldn't offer that unasked. |
+| 121 | Setup opens by itself only without a usable model. | Whoever has one didn't ask for another. |
 | 122 | General chat is its own mode, without tools. | In Ask mode a 1.5B model looked for answers in the project's files. |
 | 123 | `Anvil.exe` contains the C runtime. | A new PC may not have it, and then Anvil can't start to say so. llama.cpp needs it too: setup checks and links to it. |
 | 124 | Unit tests use addresses that can't exist. | A mistake in one made it download a model for real. |
@@ -2305,3 +2305,9 @@ setup moved that model to the processor by itself: 40 tokens/s. A real Mac's GPU
 | 147 | The menu's Quit closes the window instead of ending the app. | It ended Anvil before it could ask about unsaved edits. Quit in the Dock still does: the window's library decides that. |
 | 148 | The Mac app writes its settings for Ollama only if Ollama has one of their models. | Otherwise model setup is more use than a file naming models you don't have. |
 | 150 | On Apple's chips, setup keeps 1.25 GiB beside the model and its context, not 2.25. | The larger figure is mostly what Windows needs to serve a graphics card. Measured on the M1 with two small models: 0.6 GiB, and up to half a GiB more for earlier conversations. |
+
+## All models in one list (2026-12-10)
+
+| # | Decision | Why |
+|---|----------|-----|
+| 149 | Setup's models are added to those in your `anvil.toml`. They used to replace them. | After installing one model, the others were gone from the list, and nothing said why. Each added model keeps the server and the context limits it passed its test with, so there can be two llama-servers, each at its own address. Anvil still opens one model at a time. |

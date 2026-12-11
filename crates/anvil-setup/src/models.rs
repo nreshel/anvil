@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anvil_agent::Sorted;
-use anvil_config::{BackendKind, Config, Profile};
+use anvil_config::{BackendKind, Config, Profile, ServerConfig};
 use anvil_llm::{CancellationToken, Health, LlmError, admin};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -58,7 +58,7 @@ pub struct OpenModel {
 /// Where a model is open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
-    /// In the llama-server of `[server]`.
+    /// In the llama-server of `[server]`, or the one for setup's models.
     LlamaServer { external: Option<ServerId> },
     Ollama {
         base_url: String,
@@ -202,15 +202,12 @@ impl Host {
         }
     }
 
-    fn server_url(&self) -> String {
-        let server = &self.config.server;
-        format!("http://{}:{}/v1", server.host, server.port)
-    }
-
-    async fn in_llama_server(&self) -> Option<OpenModel> {
-        let url = self.server_url();
+    async fn in_llama_server(&self, server: &ServerConfig) -> Option<OpenModel> {
+        let url = server.url();
         let health = anvil_llm::health(&url).await;
-        let started = self.started_profile();
+        let started = self
+            .started_profile()
+            .filter(|name| runs_in(&self.config, name, server));
         if health == Health::Down && started.is_none() {
             return None;
         }
@@ -219,7 +216,7 @@ impl Host {
             Some(_) => None,
             None => admin::llama_server_model(&url).await,
         };
-        let profile = started.or_else(|| profile_of_file(&self.config, file.as_deref()?));
+        let profile = started.or_else(|| profile_of_file(&self.config, server, file.as_deref()?));
         let name = match (&profile, file) {
             (Some(profile), _) => profile.clone(),
             (None, Some(file)) => file_name(&file),
@@ -228,8 +225,8 @@ impl Host {
         let external = if ours {
             None
         } else {
-            let config = Arc::clone(&self.config);
-            blocking(move || server_process(&config, ServerId::of))
+            let server = server.clone();
+            blocking(move || server_process(&server, ServerId::of))
                 .await
                 .ok()
         };
@@ -281,11 +278,17 @@ impl Host {
             return Ok(());
         }
         let id = external.ok_or("Couldn't identify the server process. Close it manually.")?;
-        let config = Arc::clone(&self.config);
+        let servers = self.servers();
         let stopped = blocking(move || {
-            server_process(&config, |process| {
-                ServerId::of(process) == id && process.kill()
-            })
+            let stop = |process: &sysinfo::Process| ServerId::of(process) == id && process.kill();
+            let mut stopped = Ok(false);
+            for server in &servers {
+                stopped = server_process(server, stop);
+                if stopped == Ok(true) {
+                    break;
+                }
+            }
+            stopped
         })
         .await?;
         if !stopped {
@@ -301,10 +304,13 @@ impl Host {
         // Ollama answers at once, but the model's own process, and the GPU
         // memory with it, goes a few seconds later. A llama-server started
         // before that finds the GPU still full.
-        let binary = self.config.server.binary.clone();
+        let servers = self.servers();
         let count = move || {
-            let runner =
-                |exe: &Path| exe.file_stem() == binary.file_stem() && !same_file(exe, &binary);
+            let ours = servers.iter().map(|server| server.binary.as_path());
+            let runner = |exe: &Path| {
+                ours.clone().any(|own| exe.file_stem() == own.file_stem())
+                    && !ours.clone().any(|own| same_file(exe, own))
+            };
             processes(runner, |_| ()).map_or(0, |found| found.len())
         };
         let before = blocking(count.clone()).await;
@@ -313,6 +319,12 @@ impl Host {
             count() < before || before == 0
         })
         .await
+    }
+
+    /// Yours and setup's, if it's another.
+    fn servers(&self) -> Vec<ServerConfig> {
+        let servers = [Some(&self.config.server), self.config.second_server()];
+        servers.into_iter().flatten().cloned().collect()
     }
 
     /// Checks `done` a few times a second, for at most [`CLOSE_LIMIT`].
@@ -340,7 +352,7 @@ impl Host {
             profile: name.to_string(),
             child,
         });
-        let url = self.server_url();
+        let url = self.config.server_for(profile).url();
         loop {
             if self.started_profile().is_none() {
                 return Err(format!(
@@ -358,10 +370,20 @@ impl Host {
 
 impl Machine for Host {
     async fn open(&self) -> Vec<OpenModel> {
-        // Both at once: on Windows, a server that isn't there takes a second
+        let second = async {
+            match self.config.second_server() {
+                Some(server) => self.in_llama_server(server).await,
+                None => None,
+            }
+        };
+        // All at once: on Windows, a server that isn't there takes a second
         // or two to say so.
-        let (server, ollama) = tokio::join!(self.in_llama_server(), self.in_ollama());
-        server.into_iter().chain(ollama).collect()
+        let (first, second, ollama) = tokio::join!(
+            self.in_llama_server(&self.config.server),
+            second,
+            self.in_ollama()
+        );
+        first.into_iter().chain(second).chain(ollama).collect()
     }
 
     async fn close(&self, model: &OpenModel) -> Result<(), String> {
@@ -446,15 +468,12 @@ impl Machine for Host {
         let server = closing
             .iter()
             .any(|model| matches!(model.place, Place::LlamaServer { .. }));
-        let config = Arc::clone(&self.config);
+        let servers = if server { self.servers() } else { Vec::new() };
         let (free, in_server) = blocking(move || {
             let mut system = System::new().ok()?;
             system.refresh_memory();
-            let in_server = if server {
-                server_process(&config, sysinfo::Process::memory).unwrap_or_default()
-            } else {
-                0
-            };
+            let memory = |server| server_process(server, sysinfo::Process::memory);
+            let in_server: u64 = servers.iter().filter_map(|s| memory(s).ok()).sum();
             Some((free_ram(&system), in_server))
         })
         .await?;
@@ -506,7 +525,7 @@ fn start_server(binary: &Path, args: &[String], log: &Path) -> std::io::Result<C
 /// Match the launch arguments used by Anvil and the PowerShell launcher.
 /// Never act on a different instance of the same executable.
 fn server_process<T>(
-    config: &Config,
+    server: &ServerConfig,
     action: impl FnOnce(&sysinfo::Process) -> T,
 ) -> Result<T, String> {
     let mut system = System::new().map_err(say)?;
@@ -517,7 +536,6 @@ fn server_process<T>(
             .with_exe(UpdateKind::Always)
             .with_memory(),
     );
-    let server = &config.server;
     let candidates: Vec<_> = system
         .processes()
         .values()
@@ -588,16 +606,23 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The llama-server profile that loads this model file. Only the names are
-/// compared: the server may say the path in another way than anvil.toml.
-fn profile_of_file(config: &Config, file: &str) -> Option<String> {
+/// Whether this is the llama-server that runs a profile's model.
+fn runs_in(config: &Config, profile: &str, server: &ServerConfig) -> bool {
+    let profile = config.profiles.get(profile);
+    profile.is_some_and(|profile| config.server_for(profile).url() == server.url())
+}
+
+/// The profile that loads this model file in this llama-server. Only the names
+/// are compared: the server may say the path in another way than anvil.toml.
+fn profile_of_file(config: &Config, server: &ServerConfig, file: &str) -> Option<String> {
     let wanted = file_name(file);
     config
         .profiles
         .iter()
-        .find(|(_, profile)| {
+        .find(|(name, profile)| {
             let path = profile.model_path.as_ref();
             path.is_some_and(|path| file_name(&path.to_string_lossy()) == wanted)
+                && runs_in(config, name, server)
         })
         .map(|(name, _)| name.clone())
 }
@@ -670,11 +695,12 @@ mod tests {
     fn open_models_are_matched_to_their_profiles() {
         let config = config();
         // The same file, its path written another way.
+        let of = |file| profile_of_file(&config, &config.server, file);
         assert_eq!(
-            profile_of_file(&config, "C:/llm/models/gpt-oss-20b-MXFP4.gguf").as_deref(),
+            of("C:/llm/models/gpt-oss-20b-MXFP4.gguf").as_deref(),
             Some("gpt-oss-20b")
         );
-        assert_eq!(profile_of_file(&config, r"C:\other.gguf"), None);
+        assert_eq!(of(r"C:\other.gguf"), None);
 
         let ollama = "http://127.0.0.1:11434/v1";
         let of = |tag| profile_of_tag(&config, ollama, tag);
@@ -682,6 +708,70 @@ mod tests {
         assert_eq!(of("gpt-oss:20b").as_deref(), Some("gpt-oss-ollama"));
         assert_eq!(of("gemma:2b"), None);
         assert!(same_tag("m", "m:latest") && !same_tag("m:1b", "m:2b"));
+    }
+
+    /// Answers like a llama-server with this model open, until the test ends.
+    fn fake_server(model: &str) -> u16 {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = format!(r#"{{"model_path":"{model}"}}"#);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let length = body.len();
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n");
+                let _ = write!(stream, "{head}Connection: close\r\n\r\n{body}");
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn both_servers_are_watched_yours_and_setups() {
+        let mut yours = config();
+        yours.profiles.retain(|name, _| name == "gpt-oss-20b");
+        let mut setup = yours.clone();
+        yours.server.port = fake_server("C:/llm/models/gpt-oss-20b-MXFP4.gguf");
+        setup.server.port = fake_server("/models/added.gguf");
+        // Nobody's program, so no process here is taken for it.
+        yours.server.binary = "no/llama-server".into();
+        setup.server.binary = "no/llama-server".into();
+        setup.server.extra_args = "--cache-ram 512".into();
+        let mut added = setup.profiles.remove("gpt-oss-20b").unwrap();
+        added.model_path = None;
+        setup.profiles.insert("local-coding".into(), added);
+        let mut all = yours.with_setup(&setup);
+        let file = Some("C:/else/added.gguf".into());
+        all.profiles.get_mut("local-coding").unwrap().model_path = file;
+
+        let open = Host::new(all.clone()).open().await;
+        let open: Vec<_> = open
+            .iter()
+            .map(|m| (m.profile.as_deref(), m.ours))
+            .collect();
+        assert_eq!(
+            open,
+            [(Some("gpt-oss-20b"), false), (Some("local-coding"), false)]
+        );
+        // The same file in your server isn't setup's model.
+        assert_eq!(profile_of_file(&all, &all.server, "added.gguf"), None);
+
+        let line = |name: &str| {
+            let (_, args) = server_command(&all, name, &all.profiles[name]).unwrap();
+            args.join(" ")
+        };
+        let (own, added) = (line("gpt-oss-20b"), line("local-coding"));
+        assert!(
+            added.contains(&format!("--port {}", setup.server.port)),
+            "{added}"
+        );
+        assert!(added.ends_with("--cache-ram 512"), "{added}");
+        assert!(
+            own.contains(&format!("--port {}", yours.server.port)),
+            "{own}"
+        );
+        assert!(!own.contains("--cache-ram 512"), "{own}");
     }
 
     #[test]

@@ -22,6 +22,7 @@ use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Set
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::{CancellationToken, FinishReason, StreamEvent};
 use anvil_sandbox::SandboxError;
+use anvil_setup::first_run::Purpose;
 use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
 use anvil_setup::{Build, SetupError, agent_settings, client_for, tool_settings};
 use anvil_tools::Toolbox;
@@ -92,6 +93,8 @@ impl Mode {
 pub struct Prefs {
     pub theme: theme::Choice,
     setup_seen: bool,
+    /// From when setup's models replaced yours in the list: they were on.
+    /// [`App::new`] turns it into a choice of models, and then it's false.
     use_setup_models: bool,
     /// Recent projects, the latest first.
     pub projects: Vec<PathBuf>,
@@ -141,6 +144,31 @@ impl Default for Prefs {
             plugins: Default::default(),
         }
     }
+}
+
+impl Prefs {
+    /// New tasks of this kind go to the model setup added for it.
+    fn use_setup_model(&mut self, config: &Config, purpose: Purpose) {
+        let name = Some(purpose.key().to_string());
+        // Without a [route] there's no Auto to give it any.
+        self.profile = name.clone().filter(|_| config.route.is_none());
+        match purpose {
+            Purpose::Chat => self.everyday = name,
+            Purpose::Coding => self.coding = name,
+        }
+    }
+}
+
+/// Your settings with setup's models added to them, or setup's alone.
+fn with_setup(yours: Option<&(Config, PathBuf)>, setup: &(Config, PathBuf)) -> (Config, PathBuf) {
+    let (config, path) = yours.unwrap_or(setup);
+    (config.with_setup(&setup.0), path.clone())
+}
+
+/// Whether setup has added a model for this.
+fn from_setup(config: &Config, purpose: Purpose) -> bool {
+    let profile = config.profiles.get(purpose.key());
+    profile.is_some_and(|profile| profile.from_setup)
 }
 
 /// Going back to an earlier message: what the dialog asks about.
@@ -252,39 +280,50 @@ impl App {
             })
             .and_then(|path| Config::load(&path).map(|config| (config, path)));
         let project_config = project_file.as_ref().ok().cloned();
-        let managed = anvil_setup::first_run::home()
+        let setup_file = anvil_setup::first_run::home()
             .ok()
             .map(|dir| dir.join("anvil.toml"))
-            .filter(|path| path.is_file());
-        // Deleted since: back to the settings file there was before.
-        prefs.use_setup_models &= managed.is_some();
+            .filter(|path| path.is_file() && !explicit_config)
+            .map(|path| Config::load(&path).map(|config| (config, path)));
         let first_run = cfg!(any(target_os = "macos", windows))
             && !prefs.setup_seen
-            && !prefs.use_setup_models
+            && setup_file.is_none()
             && !options.demo
             && !explicit_config
             && !project_config
                 .as_ref()
                 .is_some_and(|(config, _)| anvil_setup::first_run::has_model(config));
-        let loaded = if prefs.use_setup_models
-            && !explicit_config
-            && let Some(path) = managed
-        {
-            Config::load(&path).map(|config| (config, path))
-        } else {
-            project_file
+        // A broken file doesn't take the other's models with it, but says so.
+        let (loaded, problem) = match (project_file, setup_file) {
+            (yours, Some(Ok(setup))) => {
+                let all = with_setup(yours.as_ref().ok(), &setup);
+                let broken = |error: &ConfigError| !matches!(error, ConfigError::NotFound { .. });
+                (Ok(all), yours.err().filter(broken))
+            }
+            (Ok(yours), Some(Err(error))) => (Ok(yours), Some(error)),
+            (Err(ConfigError::NotFound { .. }), Some(Err(error))) => (Err(error), None),
+            (yours, _) => (yours, None),
         };
         let config_path_missing = matches!(loaded, Err(ConfigError::NotFound { .. }));
         let (config, config_error) = match loaded {
             Ok(loaded) => (Some(loaded), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        if std::mem::take(&mut prefs.use_setup_models)
+            && let Some((config, _)) = &config
+        {
+            let picked = prefs.profile.take();
+            for purpose in [Purpose::Chat, Purpose::Coding] {
+                if from_setup(config, purpose) {
+                    prefs.use_setup_model(config, purpose);
+                }
+            }
+            prefs.profile = picked.or(prefs.profile);
+        }
         if prefs.mode == Mode::Chat
-            && (explicit_config
-                || !prefs.use_setup_models
-                || !config
-                    .as_ref()
-                    .is_some_and(|(c, _)| c.profiles.contains_key("local-chat")))
+            && !config
+                .as_ref()
+                .is_some_and(|(config, _)| from_setup(config, Purpose::Chat))
         {
             prefs.mode = Mode::Ask;
         }
@@ -378,6 +417,9 @@ impl App {
                         .is_some_and(|task| Some(&task.project) == app.prefs.project.as_ref())
                 });
         }
+        if let Some(problem) = problem {
+            app.error = Some(format!("{:#}", anyhow::Error::from(problem)));
+        }
         app
     }
 
@@ -467,16 +509,20 @@ impl App {
     }
 
     /// The two models Auto picks from; None if anvil.toml has no `[route]`.
+    /// Then a model from setup has both roles: Anvil starts those itself.
     fn roles(&self) -> Option<RouteConfig> {
         let (config, _) = self.config.as_ref()?;
         let prefs = &self.prefs;
         models::roles(config, prefs.everyday.as_deref(), prefs.coding.as_deref()).or_else(|| {
-            (!self.explicit_config && prefs.use_setup_models && config.profiles.len() == 1).then(
-                || RouteConfig {
-                    everyday: config.profile.clone(),
-                    coding: config.profile.clone(),
-                },
-            )
+            let picked = prefs.profile.as_ref();
+            let name = picked
+                .filter(|name| config.profiles.contains_key(*name))
+                .unwrap_or(&config.profile);
+            let from_setup = config.profiles.get(name)?.from_setup;
+            from_setup.then(|| RouteConfig {
+                everyday: name.clone(),
+                coding: name.clone(),
+            })
         })
     }
 

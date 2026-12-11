@@ -86,17 +86,7 @@ impl App {
         if let Some(models) = &self.models {
             models.stop_ours();
         }
-        let mut config = self.config.as_ref().map(|(c, _)| c.clone());
-        if self.prefs.use_setup_models
-            && let (Some(active), Some((project, _))) = (&mut config, &self.project_config)
-        {
-            for (name, profile) in &project.profiles {
-                active
-                    .profiles
-                    .entry(name.clone())
-                    .or_insert_with(|| profile.clone());
-            }
-        }
+        let config = self.config.as_ref().map(|(config, _)| config.clone());
         self.handle.spawn_blocking(move || {
             // Tests stay off the network.
             let online = !cfg!(test);
@@ -139,21 +129,23 @@ impl App {
                     setup.working = false;
                     match result {
                         Ok(verified) => {
-                            self.models =
-                                Some(Models::watch(verified.config.clone(), &self.handle, ctx));
-                            self.config = Some((verified.config, verified.path));
+                            let added = (verified.config, verified.path);
+                            let all = super::with_setup(self.project_config.as_ref(), &added);
+                            self.models = Some(Models::watch(all.0.clone(), &self.handle, ctx));
+                            self.prefs.use_setup_model(&all.0, setup.purpose);
+                            self.config = Some(all);
                             self.config_error = None;
-                            self.prefs.use_setup_models = true;
                             self.prefs.setup_seen = true;
                             self.prefs.mode = if setup.purpose == Purpose::Chat {
                                 Mode::Chat
                             } else {
                                 Mode::Agent
                             };
-                            self.prefs.profile = None;
-                            self.prefs.everyday = None;
-                            self.prefs.coding = None;
-                            setup.passed = Some(verified.summary);
+                            setup.passed = Some(format!(
+                                "{}\n\nIn the model list it's called {}.",
+                                verified.summary,
+                                setup.purpose.key()
+                            ));
                         }
                         Err(error) => setup.error = Some(error),
                     }
@@ -501,5 +493,110 @@ impl Setup {
                 Err(error) => self.error = Some(format!("{error:#}")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use anvil_config::Config;
+    use egui_kittest::kittest::Queryable;
+
+    use super::super::ui_tests::{demo, frames, picture};
+    use super::*;
+
+    fn yours() -> (Config, PathBuf) {
+        let text = include_str!("../../../../anvil.toml");
+        let path = PathBuf::from("anvil.toml");
+        (Config::from_toml(text, &path).unwrap(), path)
+    }
+
+    /// As setup reports it: a file of its own, with only its own model in it.
+    fn added(purpose: Purpose, file: &Path) -> Verified {
+        let (mut config, _) = yours();
+        config.server.port = 18080;
+        let mut profile = config.profiles["gpt-oss-20b"].clone();
+        profile.model = "gemma-4-26B".into();
+        profile.model_path = Some(file.to_path_buf());
+        profile.base_url = config.server.url();
+        config.profiles = [(purpose.key().to_string(), profile)].into();
+        config.profile = purpose.key().into();
+        config.route = None;
+        Verified {
+            config,
+            path: "setup/anvil.toml".into(),
+            summary: "It passed".into(),
+        }
+    }
+
+    #[test]
+    fn adding_a_model_keeps_the_ones_you_had() {
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("gemma.gguf");
+        std::fs::write(&file, "GGUF").unwrap();
+        let mut h = demo(project.path());
+        let finish = |h: &mut egui_kittest::Harness<'_, App>, purpose| {
+            let ctx = h.ctx.clone();
+            h.state_mut().open_model_setup(&ctx);
+            let setup = h.state_mut().model_setup.as_mut().unwrap();
+            setup.purpose = purpose;
+            let passed = Event::Finished(Ok(Box::new(added(purpose, &file))));
+            setup.tx.send(passed).unwrap();
+            frames(h, 4);
+            h.get_by_label_contains(&format!("it's called {}", purpose.key()));
+            h.get_by_label("Done").click();
+            frames(h, 3);
+        };
+        let names = |h: &egui_kittest::Harness<'_, App>| {
+            let (config, _) = h.state().config.as_ref().unwrap();
+            config.profiles.keys().cloned().collect::<Vec<_>>()
+        };
+
+        // With your own anvil.toml: one more in the list, and Auto's for coding.
+        h.state_mut().project_config = Some(yours());
+        finish(&mut h, Purpose::Coding);
+        let all = ["gpt-oss-20b", "gpt-oss-ollama", "local-coding", "qwen4"];
+        assert_eq!(names(&h), all);
+        let roles = h.state().roles().unwrap();
+        assert_eq!(
+            (&*roles.everyday, &*roles.coding),
+            ("gpt-oss-20b", "local-coding")
+        );
+        assert_eq!(
+            h.state().config.as_ref().unwrap().1,
+            Path::new("anvil.toml")
+        );
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model")
+            .click();
+        frames(&mut h, 4);
+        picture(&mut h, "all-models");
+        h.get_by_label("Auto (gpt-oss-20b or local-coding)");
+        h.get_by_label("qwen4 (qwen4-tuned-128k:latest)");
+        h.get_by_label("local-coding (gemma-4-26B)").click();
+        frames(&mut h, 3);
+        assert_eq!(h.state().next_profile().unwrap(), "local-coding");
+
+        // Without a [route], the new one is chosen, and Anvil starts it.
+        let (mut plain, path) = yours();
+        plain.route = None;
+        h.state_mut().project_config = Some((plain, path));
+        finish(&mut h, Purpose::Chat);
+        assert_eq!(
+            names(&h),
+            ["gpt-oss-20b", "gpt-oss-ollama", "local-chat", "qwen4"]
+        );
+        assert_eq!(h.state().prefs.profile.as_deref(), Some("local-chat"));
+        assert_eq!(h.state().roles().unwrap().everyday, "local-chat");
+        // Your own server is still yours to start.
+        h.state_mut().prefs.profile = Some("gpt-oss-20b".into());
+        assert_eq!(h.state().roles(), None);
+
+        // Without an anvil.toml there's only setup's.
+        h.state_mut().project_config = None;
+        finish(&mut h, Purpose::Chat);
+        assert_eq!(names(&h), ["local-chat"]);
+        assert_eq!(h.state().next_profile().unwrap(), "local-chat");
+        assert_eq!(h.state().prefs.mode, Mode::Chat);
     }
 }

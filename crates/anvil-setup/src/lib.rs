@@ -159,6 +159,7 @@ pub fn agent_settings(
     reasoning_effort: Option<&str>,
 ) -> Result<Settings, SetupError> {
     let agent = &config.agent;
+    let context = config.context_for(profile);
     let verify = agent.verify_command.trim();
     Ok(Settings {
         max_steps: agent.max_steps,
@@ -166,11 +167,11 @@ pub fn agent_settings(
         max_retries: agent.max_retries,
         max_fix_attempts: agent.max_fix_attempts,
         check_max_errors: agent.check_max_errors,
-        reply_max_tokens: agent.reply_max_tokens,
+        reply_max_tokens: config.reply_max_tokens_for(profile),
         // `as usize`: u32 always fits in usize on the 64-bit systems we build for.
-        budget_tokens: config.context.budget_tokens as usize,
-        repo_map_tokens: config.context.repo_map_tokens as usize,
-        map: map_settings(&config.context),
+        budget_tokens: context.budget_tokens as usize,
+        repo_map_tokens: context.repo_map_tokens as usize,
+        map: map_settings(context),
         approval: approval(agent.approval),
         allowed_commands: agent.allowed_commands.clone(),
         // `bool::then`: Some(...) if true, None if false.
@@ -228,7 +229,7 @@ pub fn server_command(
         .model_path
         .as_ref()
         .ok_or_else(|| SetupError::NoModelPath(name.to_string()))?;
-    let server = &config.server;
+    let server = config.server_for(profile);
     let mut args: Vec<String> = vec![
         "--model".into(),
         model.display().to_string(),

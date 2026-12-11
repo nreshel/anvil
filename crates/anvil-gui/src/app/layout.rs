@@ -11,6 +11,8 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, Ui, Vec2, Widget, vec2,
 };
 
+use anvil_setup::first_run::Purpose;
+
 use super::{App, Mode, complete, folder_name, mention, suggest};
 use crate::changes::{self, Request};
 use crate::palette::{Command, Palette, keys};
@@ -644,12 +646,8 @@ impl App {
     fn composer_modes(&mut self, ui: &mut Ui) {
         let modes = [Mode::Chat, Mode::Ask, Mode::Agent, Mode::Auto]
             .map(|mode| (mode, mode.name(), mode.help()));
-        let chat = self.prefs.use_setup_models
-            && !self.explicit_config
-            && self
-                .config
-                .as_ref()
-                .is_some_and(|(c, _)| c.profiles.contains_key("local-chat"));
+        let config = self.config.as_ref();
+        let chat = config.is_some_and(|(config, _)| super::from_setup(config, Purpose::Chat));
         let choices = if chat { &modes[..] } else { &modes[1..] };
         widgets::segmented(ui, &mut self.prefs.mode, choices);
         self.model_picker(ui);
@@ -740,7 +738,8 @@ impl App {
             ui.label(RichText::new(text).size(12.5).color(t.text_3));
             return;
         };
-        let roles = self.roles();
+        // Without a [route] there's nothing for Auto to choose between.
+        let roles = self.roles().filter(|_| config.route.is_some());
         let current = self
             .prefs
             .profile
@@ -789,7 +788,7 @@ impl App {
                     .response
             })
             .inner
-            .on_hover_text("The model for new tasks: a profile in anvil.toml");
+            .on_hover_text("The model for new tasks: yours in anvil.toml, and those setup added");
         widgets::name_widget(&picker, egui::Role::ComboBox, "Model");
         if let Some(profile) = chosen {
             self.prefs.profile = profile;

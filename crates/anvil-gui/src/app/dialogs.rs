@@ -417,29 +417,6 @@ impl App {
                     }
                 },
             );
-            if !self.explicit_config
-                && self.prefs.use_setup_models
-                && let Some((config, path)) = &self.project_config
-            {
-                let idle = !self.tasks.iter().any(super::Task::running)
-                    && !self.models.as_ref().is_some_and(super::Models::busy);
-                if ui
-                    .add_enabled(idle, egui::Button::new("Use project configuration"))
-                    .on_hover_text(path.display().to_string())
-                    .clicked()
-                {
-                    self.models = Some(super::Models::watch(config.clone(), &self.handle, ctx));
-                    self.config = Some((config.clone(), path.clone()));
-                    self.config_error = None;
-                    self.prefs.use_setup_models = false;
-                    if self.prefs.mode == super::Mode::Chat {
-                        self.prefs.mode = super::Mode::Ask;
-                    }
-                    self.prefs.profile = None;
-                    self.prefs.everyday = None;
-                    self.prefs.coding = None;
-                }
-            }
             ui.add_space(16.0);
         }
         let prefs = &mut self.prefs;

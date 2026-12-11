@@ -89,9 +89,11 @@ yet (the lines about the computer are cut off):
 
 Only a model that passes is saved, to `~/.anvil/model-setup/anvil.toml`. Run setup again
 for the other purpose, and Anvil uses each for its own tasks. General chat adds a
-**Chat** mode: plain conversation, where **Ask** reads your project. **Settings → Models
-→ Use project configuration** goes back to your `anvil.toml`. With `--config`, Anvil
-uses that file and leaves setup out.
+**Chat** mode: plain conversation, where **Ask** reads your project. The models in your own
+`anvil.toml` stay in the list beside the new one, which is called `local-chat` or
+`local-coding`. Its server and limits are the ones it was tested with; how commands run and
+what they may do comes from your file. With `--config`, Anvil uses that file and leaves
+setup out.
 
 A Mac where Ollama already has `gpt-oss:20b` doesn't need setup: Anvil uses it, with the
 settings in `~/Library/Application Support/Anvil/anvil.toml`. They're yours to change, and

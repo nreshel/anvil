@@ -46,6 +46,19 @@ pub struct Config {
     pub route: Option<RouteConfig>,
     /// All model profiles by name. A `BTreeMap` keeps them sorted, so listings are stable.
     pub profiles: BTreeMap<String, Profile>,
+    /// How setup's models run, once [`Config::with_setup`] has added them.
+    /// Never in a file.
+    #[serde(skip)]
+    pub setup: Option<Box<Setup>>,
+}
+
+/// What the models from setup passed their test with. Yours may need another
+/// llama.cpp, or have room for more.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub server: ServerConfig,
+    pub context: ContextConfig,
+    pub reply_max_tokens: u32,
 }
 
 /// `[server]`: how to launch llama-server. Shared by every llama-server profile.
@@ -60,6 +73,13 @@ pub struct ServerConfig {
     /// `#[serde(default)]`: may be left out; then it's an empty string.
     #[serde(default)]
     pub extra_args: String,
+}
+
+impl ServerConfig {
+    /// Where it answers: what a profile's `base_url` has to say.
+    pub fn url(&self) -> String {
+        format!("http://{}:{}/v1", self.host, self.port)
+    }
 }
 
 /// `[context]`: how Anvil spends its token budget.
@@ -223,6 +243,9 @@ pub struct Profile {
     pub min_free_ram_gb: Option<f64>,
     /// A load not ready after this long is stopped. Left out: 60.
     pub load_timeout_secs: Option<u64>,
+    /// Setup added it, so it runs with [`Config::setup`]. Never in a file.
+    #[serde(skip)]
+    pub from_setup: bool,
 }
 
 impl Profile {
@@ -429,6 +452,66 @@ impl Config {
             })
     }
 
+    /// These settings, with the models setup added beside their own. Those
+    /// keep the server and the limits they were tested with; how commands run,
+    /// what's allowed and the rest stay as they are here.
+    ///
+    /// A model whose file was deleted since is left out.
+    pub fn with_setup(&self, setup: &Config) -> Config {
+        let mut all = self.clone();
+        for (name, profile) in &setup.profiles {
+            let file = profile.model_path.as_ref();
+            if file.is_none_or(|file| file.is_file()) {
+                let mut profile = profile.clone();
+                profile.from_setup = true;
+                all.profiles.insert(name.clone(), profile);
+            }
+        }
+        // Without a [route] of your own, Auto chooses between setup's two.
+        let there = |route: &&RouteConfig| {
+            [&route.everyday, &route.coding]
+                .iter()
+                .all(|name| all.profiles.contains_key(*name))
+        };
+        let route = self.route.as_ref().or(setup.route.as_ref());
+        all.route = route.filter(there).cloned();
+        all.setup = Some(Box::new(Setup {
+            server: setup.server.clone(),
+            context: setup.context.clone(),
+            reply_max_tokens: setup.agent.reply_max_tokens,
+        }));
+        all
+    }
+
+    /// What setup measured, if this profile is one of its own.
+    fn setup_for(&self, profile: &Profile) -> Option<&Setup> {
+        self.setup.as_deref().filter(|_| profile.from_setup)
+    }
+
+    /// The llama-server that runs this profile's model.
+    pub fn server_for(&self, profile: &Profile) -> &ServerConfig {
+        self.setup_for(profile)
+            .map_or(&self.server, |setup| &setup.server)
+    }
+
+    /// How a task with this profile's model spends its context.
+    pub fn context_for(&self, profile: &Profile) -> &ContextConfig {
+        self.setup_for(profile)
+            .map_or(&self.context, |setup| &setup.context)
+    }
+
+    /// Most tokens per reply of this profile's model.
+    pub fn reply_max_tokens_for(&self, profile: &Profile) -> u32 {
+        self.setup_for(profile)
+            .map_or(self.agent.reply_max_tokens, |setup| setup.reply_max_tokens)
+    }
+
+    /// Setup's llama-server, where it isn't at the address of `[server]`.
+    pub fn second_server(&self) -> Option<&ServerConfig> {
+        let setup = self.setup.as_deref().map(|setup| &setup.server);
+        setup.filter(|server| server.url() != self.server.url())
+    }
+
     /// Every rule the types can't express. Collects all problems instead of
     /// stopping at the first, so you can fix them in one go.
     pub fn problems(&self) -> Vec<String> {
@@ -515,17 +598,18 @@ impl Config {
             if let Some(ctx) = p.ctx_size {
                 if ctx == 0 {
                     problems.push(format!("{at} ctx_size must be more than 0"));
-                } else if self.context.budget_tokens > ctx {
+                } else if self.context_for(p).budget_tokens > ctx {
                     problems.push(format!(
                         "[context] budget_tokens ({}) is larger than {at} ctx_size ({ctx})",
-                        self.context.budget_tokens
+                        self.context_for(p).budget_tokens
                     ));
                 }
             }
 
             match p.backend {
                 BackendKind::LlamaServer => {
-                    let expected = format!("{}:{}", self.server.host, self.server.port);
+                    let server = self.server_for(p);
+                    let expected = format!("{}:{}", server.host, server.port);
                     if !p.base_url.contains(&expected) {
                         problems.push(format!(
                             "{at} base_url {} does not point at [server] {expected}",
@@ -547,7 +631,7 @@ impl Config {
                     }
                     if let Some(v) = &p.cache_type_v
                         && !FULL_PRECISION.contains(&v.as_str())
-                        && !self.server.flash_attn
+                        && !server.flash_attn
                     {
                         problems.push(format!(
                             "{at} cache_type_v = \"{v}\" needs [server] flash_attn = true"
@@ -639,6 +723,72 @@ model = "m:20b"
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
         Config::from_toml(text, Path::new("test.toml"))
+    }
+
+    /// What setup writes: one small model on a server of its own.
+    fn setups(model: &Path) -> Config {
+        let mut setup = parse(VALID).unwrap();
+        setup.server.port = 18080;
+        setup.server.extra_args = "--cache-ram 512".into();
+        (setup.context.budget_tokens, setup.context.repo_map_tokens) = (3072, 384);
+        setup.agent.reply_max_tokens = 1024;
+        setup.tools.shell = vec!["powershell.exe".into()];
+        let mut added = setup.profiles.remove("local").unwrap();
+        (added.base_url, added.ctx_size) = (setup.server.url(), Some(4096));
+        added.model_path = Some(model.to_path_buf());
+        setup.profiles = [("local-coding".to_string(), added)].into();
+        setup.profile = "local-coding".into();
+        setup
+    }
+
+    #[test]
+    fn setups_models_come_beside_your_own() {
+        let yours = parse(VALID).unwrap();
+        // Any file that's there.
+        let all = yours.with_setup(&setups(&std::env::current_exe().unwrap()));
+        let names: Vec<_> = all.profiles.keys().map(String::as_str).collect();
+        assert_eq!(names, ["local", "local-coding", "other"]);
+        assert_eq!(all.problems(), Vec::<String>::new());
+
+        // Each runs as it was set up; what commands may do is up to your file.
+        let (added, own) = (&all.profiles["local-coding"], &all.profiles["local"]);
+        assert_eq!(all.server_for(added).extra_args, "--cache-ram 512");
+        assert_eq!(
+            (all.server_for(own).port, own.ctx_size),
+            (8080, Some(32768))
+        );
+        let limits = |p| {
+            (
+                all.context_for(p).budget_tokens,
+                all.reply_max_tokens_for(p),
+            )
+        };
+        assert_eq!((limits(added), limits(own)), ((3072, 1024), (16384, 4096)));
+        assert_eq!(all.second_server().unwrap().port, 18080);
+        assert_eq!(
+            (all.tools.shell, all.profile),
+            (yours.tools.shell, yours.profile)
+        );
+    }
+
+    #[test]
+    fn a_model_from_setup_that_was_deleted_isnt_added() {
+        let yours = parse(VALID).unwrap();
+        let mut setup = setups(Path::new("gone.gguf"));
+        let route = |everyday: &str, coding: &str| {
+            let (everyday, coding) = (everyday.to_string(), coding.to_string());
+            Some(RouteConfig { everyday, coding })
+        };
+        setup.route = route("local-chat", "local-coding");
+        let all = yours.with_setup(&setup);
+        assert!(!all.profiles.contains_key("local-coding"));
+        // Nor does Auto choose between models that aren't there.
+        assert_eq!((all.route.clone(), all.problems()), (None, Vec::new()));
+
+        // Your own [route] stays.
+        let mut yours = yours;
+        yours.route = route("other", "local");
+        assert_eq!(yours.with_setup(&setup).route, yours.route);
     }
 
     /// The anvil.toml in this repository must always load. If someone breaks it,
