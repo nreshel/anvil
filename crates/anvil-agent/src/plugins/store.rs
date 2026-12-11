@@ -8,6 +8,7 @@
 //! Installing only copies files. Nothing from the plugin runs, git included:
 //! no hooks, no submodules.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,8 @@ use tempfile::TempDir;
 
 use anvil_mcp::ServerSpec;
 
-use super::{MANIFESTS, MAX_BYTES, MAX_FILES, Plugin, files, part, text};
+use super::servers::{self, ToolInfo};
+use super::{MANIFESTS, MAX_BYTES, MAX_FILES, Plugin, files, keys, part, text};
 
 /// Where a plugin came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,8 @@ pub enum PluginError {
     Missing(String),
     #[error("{0} didn't come from Git, so there's no newer version to get.")]
     NotFromGit(String),
+    #[error("Couldn't keep the key safe: {0}. You can set it as an environment variable instead.")]
+    Keys(String),
 }
 
 type Result<T> = std::result::Result<T, PluginError>;
@@ -523,9 +527,12 @@ impl Store {
         Ok(changed)
     }
 
-    /// Deletes a plugin, and what its hooks kept.
+    /// Deletes a plugin, what its hooks kept and its servers' keys.
     pub fn remove(&self, name: &str) -> Result<()> {
         self.check(name)?;
+        let servers = self.read(name).servers;
+        let places = servers.iter().flat_map(|s| s.spec.connection.places());
+        keys::forget(name, &places.collect::<Vec<_>>());
         let place = self.folder().join(name);
         fs::remove_dir_all(&place).map_err(failed("delete", &place))?;
         for (path, folder) in [(self.record(name), false), (self.data(name), true)] {
@@ -594,9 +601,70 @@ impl Store {
     pub fn connect(&self, name: &str, servers: &[ServerSpec]) -> Result<Plugin> {
         let slug = text::slug(name).ok_or(PluginError::Name)?;
         let shown: Vec<_> = servers.iter().map(|s| s.connection.shown()).collect();
-        let settings = serde_json::to_string_pretty(&ServerSpec::to_json(servers));
-        let files = [(".mcp.json".to_string(), settings.unwrap_or_default() + "\n")];
-        self.make(&slug, &format!("Tools from {}", shown.join(", ")), &files)
+        let about = format!("Tools from {}", shown.join(", "));
+        self.make(&slug, &about, &[mcp_json(servers)])
+    }
+
+    /// Makes a plugin that brings these tool servers, like [`Self::connect`],
+    /// and keeps their keys in the system's key store. `keys` go by the name
+    /// of their place: `GITHUB_TOKEN` for `${GITHUB_TOKEN}`.
+    /// `about` says what it's for.
+    pub fn set_up(
+        &self,
+        name: &str,
+        about: &str,
+        servers: &[ServerSpec],
+        keys: &BTreeMap<String, String>,
+    ) -> Result<Plugin> {
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        if self.has(&slug) {
+            return Err(PluginError::Taken(slug));
+        }
+        let given: Vec<(&String, &str)> = keys
+            .iter()
+            .map(|(place, key)| (place, key.trim()))
+            .filter(|(_, key)| !key.is_empty())
+            .collect();
+        let names: Vec<String> = given.iter().map(|(place, _)| place.to_string()).collect();
+        for (place, key) in &given {
+            if let Err(why) = keys::save(&slug, place, key) {
+                keys::forget(&slug, &names);
+                return Err(PluginError::Keys(why));
+            }
+        }
+        self.make(&slug, about, &[mcp_json(servers)])
+            .inspect_err(|_| keys::forget(&slug, &names))
+    }
+
+    /// Starts a tool server that isn't set up yet, the way it will start once
+    /// it is (as plugin `name`, in `folder`), with these keys. Asks for its
+    /// tools, and ends it again.
+    pub async fn try_new(
+        &self,
+        name: &str,
+        server: &ServerSpec,
+        keys: &BTreeMap<String, String>,
+        folder: &Path,
+    ) -> std::result::Result<Vec<ToolInfo>, String> {
+        let slug = text::slug(name).ok_or_else(|| PluginError::Name.to_string())?;
+        let data = self.data(&slug);
+        // Some write there when they start.
+        let _ = fs::create_dir_all(&data);
+        let key = |place: &str| {
+            let key = keys.get(place).map(|key| key.trim().to_string());
+            key.filter(|key| !key.is_empty())
+        };
+        let dir = self.folder().join(&slug);
+        let connection = servers::filled(server, [&dir, &data, folder], &key);
+        let tools = match connection {
+            Ok(connection) => servers::tools_of(&server.name, &connection, folder).await,
+            Err(error) => Err(error),
+        };
+        if !self.has(&slug) {
+            // Only if it's still empty.
+            let _ = fs::remove_dir(&data);
+        }
+        tools.map_err(|error| error.to_string())
     }
 
     fn make(&self, slug: &str, about: &str, files: &[(String, String)]) -> Result<Plugin> {
@@ -629,6 +697,12 @@ impl Store {
         ours.then_some(())
             .ok_or_else(|| PluginError::Missing(name.into()))
     }
+}
+
+/// The `.mcp.json` of these servers, as a file to make.
+fn mcp_json(servers: &[ServerSpec]) -> (String, String) {
+    let settings = serde_json::to_string_pretty(&ServerSpec::to_json(servers));
+    (".mcp.json".to_string(), settings.unwrap_or_default() + "\n")
 }
 
 /// A hash of every file in a folder.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::Mode;
 use crate::app::ui_tests::{demo, frames, picture, wait_for};
 use anvil_agent::{AgentEvent, Outcome};
 use egui_kittest::kittest::Queryable;
@@ -66,6 +67,9 @@ fn review_install_enable_and_remove_through_the_window() {
     h.get_by_label("‹  All plugins").click();
     frames(&mut h, 3);
     picture(&mut h, "plugins-library");
+    // Below the list of servers to add.
+    h.get_by_label("Back to chat").scroll_to_me();
+    frames(&mut h, 3);
     h.get_by_label("Back to chat").click();
     frames(&mut h, 3);
     h.get_by_label("Chat plugins").click();
@@ -86,6 +90,9 @@ fn review_install_enable_and_remove_through_the_window() {
     h.state_mut().open_project(other.path().into());
     assert!(!h.state().enabled("rust-teacher"));
     h.get_by_role_and_label(button, "Plugins").click();
+    frames(&mut h, 3);
+    h.get_by_role_and_label(button, "rust-teacher")
+        .scroll_to_me();
     frames(&mut h, 3);
     h.get_by_role_and_label(button, "rust-teacher").click();
     frames(&mut h, 3);
@@ -230,6 +237,125 @@ fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
     h.state_mut().prefs.plugins.forget("clock");
     assert!(h.state().prefs.plugins.choices.is_empty());
     assert_eq!(h.state().prefs.plugins.tools.len(), 1);
+}
+
+#[test]
+fn a_server_from_the_list_is_set_up_step_by_step() {
+    anvil_agent::keys::keep_in_memory();
+    let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {
+        Ok(String::new())
+    });
+    let address = fake.start().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let mut h = demo(project.path());
+    h.state_mut().plugins = Manager::new(Some(store.clone()));
+    h.state_mut().show_plugins();
+    frames(&mut h, 3);
+
+    // The list that comes with Anvil is on the page, with what each needs.
+    h.get_by_label("SUGGESTED TOOL SERVERS");
+    h.get_by_label_contains("Needs uv");
+    h.get_by_label("Set up Time").click();
+    wait_for(
+        &mut h,
+        "the look for uvx",
+        |h| matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.found.is_some()),
+    );
+    // As if it isn't installed: it says how to get it.
+    let Some(Dialog::Setup(setup)) = &mut h.state_mut().plugins.dialog else {
+        panic!("the setup is open");
+    };
+    setup.found = Some(false);
+    frames(&mut h, 3);
+    h.get_by_label("uvx isn't installed. It comes with uv.");
+    h.get_by_label("Check again");
+    h.get_by_label("Install uv first.");
+    picture(&mut h, "tool-server-setup-missing");
+    h.get_by_label("Cancel").click();
+    frames(&mut h, 3);
+    assert!(h.state().plugins.dialog.is_none());
+
+    // One on the web, with a key.
+    let entry: catalog::Entry = serde_json::from_value(serde_json::json!({
+        "id": "docs",
+        "name": "Docs",
+        "about": "Answers from the docs.",
+        "keys": [{"name": "DOCS_TOKEN", "label": "Token", "how": "Copy it.",
+                  "link": "https://a.example/keys"}],
+        "example": "What's new in the docs?",
+        "page": "https://a.example",
+        "server": {"url": address, "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"}},
+    }))
+    .unwrap();
+    h.state_mut().plugins.catalog = Arc::new(vec![entry]);
+    frames(&mut h, 3);
+    h.get_by_label("Set up Docs").click();
+    frames(&mut h, 3);
+    h.get_by_label("Nothing to install: it runs on the web.");
+    h.get_by_label("It needs its token.");
+    // Without its key, it can't be added yet.
+    h.get_by_label("Add").click();
+    frames(&mut h, 3);
+    assert!(h.state().plugins.job.is_none() && h.state().plugins.dialog.is_some());
+    let Some(Dialog::Setup(setup)) = &mut h.state_mut().plugins.dialog else {
+        panic!("the setup is open");
+    };
+    setup.keys.insert("DOCS_TOKEN".into(), "secret-1".into());
+    frames(&mut h, 3);
+    assert!(h.query_by_label("It needs its token.").is_none());
+    h.get_by_label("Try it").click();
+    wait_for(
+        &mut h,
+        "its tools",
+        |h| matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.tried.is_some()),
+    );
+    h.get_by_label_contains("It works: 2 tools, about");
+    h.get_by_label_contains("Get the time");
+    let sent = fake.asked().into_iter().flat_map(|asked| asked.headers);
+    let sent: Vec<String> = sent.map(|line| line.to_lowercase()).collect();
+    assert!(sent.contains(&"authorization: bearer secret-1".to_string()));
+    h.get_by_label("In every project").scroll_to_me();
+    frames(&mut h, 2);
+    h.get_by_label("In every project").click();
+    frames(&mut h, 2);
+    picture(&mut h, "tool-server-setup");
+    h.get_by_label("Add").click();
+    wait_for(&mut h, "the server added", |h| h.state().enabled("docs"));
+
+    // On everywhere, already allowed, and its key isn't in its files.
+    assert!(h.state().prefs.plugins.everywhere.contains("docs"));
+    assert!(!h.state().needs_approval(&h.state().plugins.installed[0]));
+    assert_eq!(store.list()[0].description, "Answers from the docs.");
+    let file = fs::read_to_string(store.list()[0].dir.join(".mcp.json")).unwrap();
+    assert!(!file.contains("secret-1"), "{file}");
+    assert_eq!(
+        anvil_agent::keys::get("docs", "DOCS_TOKEN").as_deref(),
+        Some("secret-1")
+    );
+    let other = tempfile::tempdir().unwrap();
+    assert!(h.state().prefs.plugins.on_in(other.path()).contains("docs"));
+    h.get_by_label("Added docs. Its tools work in Ask, Agent and Auto.");
+    picture(&mut h, "tool-server-added");
+
+    // What to ask it goes to the message box.
+    h.state_mut().prefs.mode = Mode::Chat;
+    h.get_by_label("Try it in a chat").click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().composer, "What's new in the docs?");
+    assert_eq!(h.state().prefs.mode, Mode::Agent);
+    assert!(!h.state().plugins.open);
+
+    // Off everywhere: off here too, until you switch it on here.
+    h.state_mut().show_plugins();
+    h.state_mut().plugins.selected = Some("docs".into());
+    frames(&mut h, 3);
+    h.get_by_label("In every project").click();
+    frames(&mut h, 3);
+    assert!(!h.state().enabled("docs"));
+    h.state_mut().prefs.plugins.forget("docs");
+    assert!(h.state().prefs.plugins.everywhere.is_empty());
 }
 
 #[test]

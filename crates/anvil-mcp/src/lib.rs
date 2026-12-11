@@ -22,7 +22,7 @@ pub mod testing;
 pub mod web;
 
 pub use config::{Connection, ServerSpec};
-pub use server::{Limits, Server, Tool};
+pub use server::{Limits, Server, Tool, find_program};
 pub use web::{Provider, Web};
 
 /// What can go wrong with a server.

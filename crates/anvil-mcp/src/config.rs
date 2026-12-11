@@ -212,6 +212,39 @@ impl Connection {
         given.keys().map(String::as_str).collect()
     }
 
+    /// The names of its open places, each once: `KEY` for `${KEY}`.
+    pub fn places(&self) -> Vec<String> {
+        let texts: Vec<&String> = match self {
+            Self::Command {
+                command,
+                args,
+                env,
+                cwd,
+            } => std::iter::once(command)
+                .chain(args)
+                .chain(env.values())
+                .chain(cwd)
+                .collect(),
+            Self::Http { url, headers } => std::iter::once(url).chain(headers.values()).collect(),
+        };
+        let mut names: Vec<String> = Vec::new();
+        for text in texts {
+            let mut rest = text.as_str();
+            while let Some((_, after)) = rest.split_once("${") {
+                let Some((place, after)) = after.split_once('}') else {
+                    break;
+                };
+                let name = place.split_once(":-").map_or(place, |(name, _)| name);
+                let name = name.strip_prefix("env:").unwrap_or(name).trim();
+                if !name.is_empty() && !names.iter().any(|known| known == name) {
+                    names.push(name.to_string());
+                }
+                rest = after;
+            }
+        }
+        names
+    }
+
     /// Puts values in its open places: `${NAME}`, and `${NAME:-this}` for
     /// "this" when NAME isn't set. `value` knows what NAME is.
     pub fn fill(&self, value: &dyn Fn(&str) -> Option<String>) -> Result<Self, McpError> {
@@ -324,6 +357,19 @@ mod tests {
         assert_eq!(fill("${EMPTY:-x}").unwrap(), "x");
         assert_eq!(fill("cost: $5 ${").unwrap(), "cost: $5 ${");
         assert_eq!(fill("${KEY}"), Err(McpError::Missing("KEY".into())));
+    }
+
+    #[test]
+    fn its_open_places_are_named_once() {
+        let file = json!({"mcpServers": {
+            "a": {"command": "${TOOLS}/run", "args": ["--key", "${KEY}", "${env:KEY}"],
+                  "env": {"PORT": "${PORT:-80}", "PLAIN": "cost: $5"}},
+            "b": {"url": "https://a.example/${PATH_PART}",
+                  "headers": {"Authorization": "Bearer ${TOKEN}"}},
+        }});
+        let (servers, _) = parse(&file);
+        assert_eq!(servers[0].connection.places(), ["TOOLS", "KEY", "PORT"]);
+        assert_eq!(servers[1].connection.places(), ["PATH_PART", "TOKEN"]);
     }
 
     #[test]

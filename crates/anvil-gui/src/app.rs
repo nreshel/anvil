@@ -759,12 +759,7 @@ impl App {
             Pick::Auto if !attached.images.is_empty() => Pick::Coding,
             pick => pick,
         };
-        let enabled = prefs
-            .plugins
-            .enabled
-            .get(&project)
-            .cloned()
-            .unwrap_or_default();
+        let enabled = prefs.plugins.on_in(&project);
         let store = self.plugins.store.clone();
         let new_plugins = store.clone();
         let source = project.clone();

@@ -81,6 +81,9 @@ process-wrap = { version = "11", default-features = false, features = [
 ] }
 # Finds `npx` the way a terminal does: on Windows it's a file called npx.cmd.
 which = "8"
+# Keys for tool servers, in the system's own key store: the Keychain on a Mac,
+# Credential Manager on Windows, the Secret Service on Linux. Never in a file.
+keyring = "4.2"
 # Running programs and free RAM: which model is open, and is there room for another?
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 # Temporary folders that delete themselves: fixture repos in the tests, a plugin's

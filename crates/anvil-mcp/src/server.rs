@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -298,27 +298,43 @@ fn is_path(name: &str) -> bool {
 /// Where programs are looked for.
 ///
 /// A Mac app started from the Dock gets a short PATH without Homebrew or node.
-/// Your terminal's comes from your shell's settings, so ask the shell, once.
+/// Your terminal's comes from your shell's settings, so ask the shell, once:
+/// [`find_program`] asks again.
 fn search_path() -> Option<std::ffi::OsString> {
     let ours = std::env::var_os("PATH");
     if !cfg!(target_os = "macos") {
         return ours;
     }
-    static SHELLS: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
-    let found = SHELLS.get_or_init(|| {
-        let shell = std::env::var_os("SHELL")?;
-        let output = std::process::Command::new(shell)
-            // Between marks: a profile may print things of its own.
-            .args(["-lc", "printf '\\n<PATH>%s</PATH>' \"$PATH\""])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let text = String::from_utf8(output.stdout).ok()?;
-        let path = text.rsplit_once("<PATH>")?.1.split_once("</PATH>")?.0;
-        (!path.is_empty()).then(|| path.into())
-    });
-    found.clone().or(ours)
+    let mut known = SHELLS.lock().unwrap_or_else(PoisonError::into_inner);
+    known.get_or_insert_with(shell_path).clone().or(ours)
+}
+
+/// The shell's PATH, once it's been asked.
+static SHELLS: Mutex<Option<Option<std::ffi::OsString>>> = Mutex::new(None);
+
+fn shell_path() -> Option<std::ffi::OsString> {
+    let shell = std::env::var_os("SHELL")?;
+    let output = std::process::Command::new(shell)
+        // Between marks: a profile may print things of its own.
+        .args(["-lc", "printf '\\n<PATH>%s</PATH>' \"$PATH\""])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    let path = text.rsplit_once("<PATH>")?.1.split_once("</PATH>")?.0;
+    (!path.is_empty()).then(|| path.into())
+}
+
+/// Where `program` is, if it's installed, found the way a server's command
+/// is. The shell is asked again first: you may have just installed it.
+pub fn find_program(program: &str) -> Option<PathBuf> {
+    if cfg!(target_os = "macos")
+        && let Some(fresh) = shell_path()
+    {
+        *SHELLS.lock().unwrap_or_else(PoisonError::into_inner) = Some(Some(fresh));
+    }
+    which::which_in(program, search_path(), std::env::temp_dir()).ok()
 }
 
 fn web(

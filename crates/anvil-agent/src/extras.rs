@@ -455,7 +455,7 @@ impl Extras {
 }
 
 /// A name every API takes: letters, digits, `_` and `-`, not too long.
-fn named(name: &str) -> String {
+pub(crate) fn named(name: &str) -> String {
     let plain = |c: char| {
         if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
             c
@@ -468,7 +468,7 @@ fn named(name: &str) -> String {
 
 /// A tool as one of the action's choices, in the same form as ours: its name
 /// in "tool", then its arguments. And whether one of those was renamed.
-fn entry(name: &str, description: &str, schema: &Value) -> (Value, bool) {
+pub(crate) fn entry(name: &str, description: &str, schema: &Value) -> (Value, bool) {
     let mut properties = Map::new();
     properties.insert("tool".into(), json!({"type": "string", "const": name}));
     let mut required = vec![json!("tool")];

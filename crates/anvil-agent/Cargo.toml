@@ -23,6 +23,8 @@ shlex.workspace = true
 # Plugins: whether a script is still the one you allowed, and a place for a
 # repository's copy until it's installed.
 sha2.workspace = true
+# Keys a tool server needs, kept in the system's key store.
+keyring.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
