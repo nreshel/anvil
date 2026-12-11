@@ -43,6 +43,8 @@ pub use plugins::{
     Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
     Store, ToolServer, Unused, Wants, for_conversation, look_in_folder, look_in_git, servers_in,
 };
+/// Tool servers to suggest, and the system's key store for their keys.
+pub use plugins::{ToolInfo, catalog, keys};
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
 pub use sort::{Sorted, TaskKind, sort, sort_request};

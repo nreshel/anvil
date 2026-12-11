@@ -718,6 +718,90 @@ fn a_tool_server_is_ready_to_connect_and_asks_again_when_it_changes() {
     assert_eq!(now(&changed), Standing::Changed);
 }
 
+#[tokio::test]
+async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
+    let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {
+        Ok(String::new())
+    });
+    let address = fake.start().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let entry = catalog::Entry {
+        id: "docs".into(),
+        name: "Docs".into(),
+        about: "Answers about docs.".into(),
+        needs: None,
+        keys: vec![catalog::Key {
+            name: "DOCS_TOKEN".into(),
+            label: "Token".into(),
+            link: "https://a.example/keys".into(),
+            how: "Copy it.".into(),
+            optional: false,
+        }],
+        folders: None,
+        tools: None,
+        note: None,
+        example: "What's new?".into(),
+        page: "https://a.example".into(),
+        server: serde_json::json!({
+            "url": address,
+            "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"},
+        }),
+    };
+    let keys = BTreeMap::from([("DOCS_TOKEN".to_string(), " secret-1 ".to_string())]);
+    let spec = entry.spec("docs", &[], &keys).unwrap();
+
+    // Tried before it's set up: the key goes with it, and nothing stays.
+    let tools = store
+        .try_new("My docs", &spec, &keys, home.path())
+        .await
+        .unwrap();
+    let titles: Vec<_> = tools.iter().map(|tool| tool.title.as_str()).collect();
+    assert_eq!(titles, ["Get the time", "set alarm"]);
+    assert!(tools.iter().all(|tool| tool.tokens > 10), "{tools:?}");
+    let sent = |key: &str| {
+        let header = format!("authorization: bearer {key}");
+        let asked = fake.asked().into_iter().flat_map(|asked| asked.headers);
+        asked.into_iter().any(|line| line.to_lowercase() == header)
+    };
+    assert!(sent("secret-1"));
+    assert!(!home.path().join("plugin-data/my-docs").exists());
+    assert!(store.list().is_empty());
+
+    // Set up: the file names the key, the key store has it.
+    let plugin = store
+        .set_up("My docs", "Docs.", std::slice::from_ref(&spec), &keys)
+        .unwrap();
+    let file = fs::read_to_string(plugin.dir.join(".mcp.json")).unwrap();
+    assert!(
+        file.contains("Bearer ${DOCS_TOKEN}") && !file.contains("secret"),
+        "{file}"
+    );
+    assert_eq!(plugin.description, "Docs.");
+    assert_eq!(
+        keys::get("my-docs", "DOCS_TOKEN").as_deref(),
+        Some("secret-1")
+    );
+    let connection = plugin.connection(&plugin.servers[0], home.path()).unwrap();
+    let anvil_mcp::Connection::Http { headers, .. } = connection else {
+        panic!("it's a website");
+    };
+    assert_eq!(headers["Authorization"], "Bearer secret-1");
+
+    // A name that's taken keeps the first one's key.
+    let other = BTreeMap::from([("DOCS_TOKEN".to_string(), "secret-2".to_string())]);
+    let again = store.set_up("my docs", "Docs.", &[spec], &other);
+    assert!(matches!(again, Err(PluginError::Taken(_))), "{again:?}");
+    assert_eq!(
+        keys::get("my-docs", "DOCS_TOKEN").as_deref(),
+        Some("secret-1")
+    );
+
+    // Removing it takes the key with it.
+    store.remove("my-docs").unwrap();
+    assert_eq!(keys::get("my-docs", "DOCS_TOKEN"), None);
+}
+
 /// Chat can't open files: the skills of the plugins that are on come whole.
 #[test]
 fn chat_gets_the_skills_of_the_plugins_that_are_on() {

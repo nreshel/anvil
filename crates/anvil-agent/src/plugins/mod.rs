@@ -13,7 +13,11 @@
 //! - `run`: what a run does with the ones that are switched on.
 //! - `servers`: the tool servers in a plugin's `.mcp.json`.
 //! - `pasted`: a tool server from a command, an address or JSON you paste.
+//! - `catalog`: tool servers worth suggesting, and what each one needs.
+//! - `keys`: the keys servers need, in the system's key store.
 
+pub mod catalog;
+pub mod keys;
 mod pasted;
 mod run;
 mod servers;
@@ -32,7 +36,7 @@ use sha2::{Digest, Sha256};
 pub use pasted::servers_in;
 pub(crate) use run::Active;
 pub use run::{HookRequest, Wants, for_conversation};
-pub use servers::ToolServer;
+pub use servers::{ToolInfo, ToolServer};
 pub use store::{Found, Origin, PluginError, Store, look_in_folder, look_in_git};
 pub(crate) use text::slug;
 

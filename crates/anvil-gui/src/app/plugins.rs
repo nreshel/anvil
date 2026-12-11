@@ -1,11 +1,11 @@
 //! Installed bundles are shared. Each project chooses which ones a turn loads.
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anvil_agent::{
     Choice, Connection, Found, HookRequest, Origin, Plugin, ServerSpec, Standing, Store,
-    ToolServer, look_in_folder, look_in_git, servers_in,
+    ToolServer, catalog, look_in_folder, look_in_git, servers_in,
 };
 use eframe::egui::{
     self, Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui,
@@ -20,11 +20,14 @@ use crate::{
     theme,
     widgets::{self, Icon, Tone},
 };
+use install::Setup;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     pub enabled: BTreeMap<PathBuf, BTreeSet<String>>,
+    /// On in every project.
+    pub everywhere: BTreeSet<String>,
     pub choices: BTreeMap<String, Choice>,
     /// Their tools you said to always allow, by `ExtraCall::key`.
     pub tools: BTreeSet<String>,
@@ -40,10 +43,17 @@ impl Preferences {
         self.choices.insert(req.key.clone(), choice);
     }
 
+    /// The plugins that are on in `project`: its own, and those on everywhere.
+    pub fn on_in(&self, project: &Path) -> BTreeSet<String> {
+        let own = self.enabled.get(project).into_iter().flatten();
+        own.chain(&self.everywhere).cloned().collect()
+    }
+
     fn forget(&mut self, name: &str) {
         for enabled in self.enabled.values_mut() {
             enabled.remove(name);
         }
+        self.everywhere.remove(name);
         self.choices
             .retain(|key, _| key.split_once(' ').is_none_or(|(plugin, _)| plugin != name));
         // "time/clock/get_time ..."
@@ -62,6 +72,8 @@ enum Dialog {
         given: String,
         name: String,
     },
+    /// A server from the list, while you set it up.
+    Setup(Box<Setup>),
     Review(Found, usize),
     Remove(String),
     Update(String, bool),
@@ -72,6 +84,14 @@ enum Finished {
     Installed(String, Option<PathBuf>),
     /// You typed its tool servers in yourself.
     Connected(Box<Plugin>, Option<PathBuf>),
+    /// A server from the list: on in the project, or everywhere. What to ask
+    /// it first.
+    SetUp {
+        plugin: Box<Plugin>,
+        project: Option<PathBuf>,
+        everywhere: bool,
+        example: String,
+    },
     Removed(String),
     Updated(String, Vec<String>),
 }
@@ -98,6 +118,10 @@ pub(super) struct Manager {
     trying: Option<(String, oneshot::Receiver<Tried>)>,
     tried: Option<(String, Tried)>,
     notice: Option<(Tone, String)>,
+    /// The tool servers to suggest.
+    catalog: Arc<Vec<catalog::Entry>>,
+    /// A server from the list that was just added, and what to ask it.
+    example: Option<(String, String)>,
 }
 
 /// A tool server's tools, or why it doesn't work.
@@ -119,6 +143,8 @@ impl Manager {
             trying: None,
             tried: None,
             notice: None,
+            catalog: Arc::new(catalog::entries()),
+            example: None,
         }
     }
     fn refresh(&mut self) {
@@ -247,6 +273,29 @@ impl App {
                 let text = format!("Added {}. Try it to see its tools.", plugin.name);
                 self.plugins.notice = Some((Tone::Info, text));
             }
+            Ok(Finished::SetUp {
+                plugin,
+                project,
+                everywhere,
+                example,
+            }) => {
+                // You saw what it starts and pressed Add: no need to ask.
+                for server in &plugin.servers {
+                    let choice = Choice::Allowed(server.fingerprint.clone());
+                    let key = plugin.server_key(server);
+                    self.prefs.plugins.choices.insert(key, choice);
+                }
+                let name = plugin.name.clone();
+                if everywhere {
+                    self.prefs.plugins.everywhere.insert(name.clone());
+                    self.use_plugin(&name, None);
+                } else {
+                    self.use_plugin(&name, project);
+                }
+                let text = format!("Added {name}. Its tools work in Ask, Agent and Auto.");
+                self.plugins.notice = Some((Tone::Good, text));
+                self.plugins.example = Some((name, example));
+            }
             Ok(Finished::Removed(name)) => {
                 self.prefs.plugins.forget(&name);
                 self.plugins.selected = None;
@@ -277,17 +326,28 @@ impl App {
     }
 
     fn enabled(&self, name: &str) -> bool {
-        self.prefs
-            .project
-            .as_ref()
-            .and_then(|p| self.prefs.plugins.enabled.get(p))
-            .is_some_and(|names| names.contains(name))
+        self.prefs.plugins.everywhere.contains(name)
+            || self
+                .prefs
+                .project
+                .as_ref()
+                .and_then(|p| self.prefs.plugins.enabled.get(p))
+                .is_some_and(|names| names.contains(name))
     }
 
     fn plugin_switch(&mut self, ui: &mut Ui, name: &str) {
         let Some(project) = self.prefs.project.as_ref() else {
             return;
         };
+        if self.prefs.plugins.everywhere.contains(name) {
+            let switch = ui.add_enabled_ui(false, |ui| {
+                widgets::switch(ui, &mut true, &format!("Enable {name}"))
+            });
+            switch
+                .response
+                .on_disabled_hover_text("On in every project. Change it on its page.");
+            return;
+        }
         let mut on = self.enabled(name);
         if widgets::switch(ui, &mut on, &format!("Enable {name}"))
             .on_hover_text("Use in this project from the next message")
@@ -544,6 +604,7 @@ impl App {
             }
             ui.add_space(10.0);
         }
+        self.suggested_servers(ui, &query);
         if ui.button("Back to chat").clicked() {
             self.plugins.open = false;
         }
@@ -584,6 +645,15 @@ impl App {
     }
 
     fn plugin_details(&mut self, ui: &mut Ui, p: &Plugin) {
+        if let Some((name, example)) = self.plugins.example.clone()
+            && name == p.name
+        {
+            let ask = widgets::primary_button(ui, "Try it in a chat");
+            if ask.on_hover_text(&example).clicked() {
+                self.try_in_chat(example);
+            }
+            ui.add_space(12.0);
+        }
         ui.label(theme::semibold(&p.name).size(24.0));
         ui.label(&p.description);
         let version = p
@@ -603,6 +673,15 @@ impl App {
             self.plugin_switch(ui, &p.name);
             if let Some(project) = self.prefs.project.as_deref() {
                 ui.label(format!("Use in {}", folder_name(project)));
+            }
+            let everywhere = &mut self.prefs.plugins.everywhere;
+            let mut on = everywhere.contains(&p.name);
+            if ui.checkbox(&mut on, "In every project").changed() {
+                if on {
+                    everywhere.insert(p.name.clone());
+                } else {
+                    everywhere.remove(&p.name);
+                }
             }
             let busy = self.plugins.job.is_some() || self.tasks.iter().any(Task::running);
             ui.add_enabled_ui(!busy, |ui| {
@@ -886,6 +965,7 @@ impl App {
                 });
                 close |= modal.should_close();
             }
+            Dialog::Setup(setup) => close = self.setup_dialog(ctx, setup),
             Dialog::Connect { given, name } => {
                 let modal = dialogs::modal(ctx, "connect tools", None).show(ctx, |ui| {
                     Frame::new().inner_margin(24).show(ui, |ui| {
@@ -1169,5 +1249,6 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Ve
     .inner
 }
 
+mod install;
 #[cfg(test)]
 mod tests;

@@ -484,6 +484,24 @@ a database, control a browser. On the Plugins page, **Connect a tool server** ta
 a program's page tells you to paste: a JSON block, a command (`npx -y some-server`), an
 address, or a `claude mcp add` line. A plugin with an `.mcp.json` brings its own.
 
+**Suggested tool servers**, further down the Plugins page, are a short list that comes with
+Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and Brave Search.
+**Set up** walks through one:
+
+1. What it needs: Anvil looks for `npx` (Node.js) or `uvx` (uv). If it's missing, you get the
+   command that installs it on your system, and **Check again**.
+2. Its key, if it has one, with a link to where you get it. Keys go to the system's key store
+   (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux). The
+   plugin's `.mcp.json` only names them, like `${GITHUB_TOKEN}`. Removing the plugin deletes
+   them. A rebuilt Anvil may make macOS ask once whether it may read them.
+3. Folders, for a server that works in folders you choose.
+4. **Try it** starts it once and lists its tools, with about how much of the model's room for
+   tools they take.
+5. On in this project only, or in every project. **Add** counts as your yes to start it.
+
+Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
+every project: **In every project** on its page.
+
 - Anvil shows the command or address before it starts anything, and asks again if it changes.
   **Try it** starts it once and lists its tools.
 - A tool server runs on your computer with your rights, outside the sandbox. It runs only
