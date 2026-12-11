@@ -31,6 +31,15 @@ const USEFUL: u32 = 8192;
 /// 4.2 3b 157 (162).
 const EFFICIENCY: f64 = 0.7;
 const EXPERT_EFFICIENCY: f64 = 0.45;
+/// A Mac can leave a mixture's experts in the model's file, for the processor to
+/// read. The system then keeps as many in memory as there's room for, and drops
+/// them when another program needs it. This much of them should have room, or
+/// each token waits for the disk. Measured with gemma 4 26B (10.6 GiB) on an M3
+/// Pro with 8.8 GiB free: 15.5 tokens/s, and nothing was swapped out.
+const EXPERTS_AT_HAND: f64 = 0.65;
+/// How fast that is beside having it all on the GPU. Measured with gemma 4 26B on
+/// an M3 Pro with 10.5 to 12 GiB free: 16 to 18 tokens/s, where 22 come out here.
+const APART: f64 = 0.8;
 /// No model divided between the GPU and RAM goes faster than this, however little
 /// it reads: at every layer, one waits for the other. Inkling 2 Mini reached 50
 /// to 55 tokens/s on that computer, and Qwen4 35B 54 to 56.
@@ -66,6 +75,8 @@ pub struct Setting {
     pub ctx: u32,
     /// Keep them in 8 bits each number rather than 16: half the memory.
     pub compact: bool,
+    /// Leave a mixture's experts in the file (`EXPERTS_AT_HAND`).
+    pub apart: bool,
 }
 
 impl Setting {
@@ -73,7 +84,17 @@ impl Setting {
     const LEAST: Self = Self {
         ctx: SMALLEST,
         compact: true,
+        apart: false,
     };
+
+    /// The same, for a model of this shape.
+    fn least(shape: Option<&Shape>) -> Self {
+        let apart = UNIFIED && shape.is_some_and(|shape| shape.expert_share > 0.0);
+        Self {
+            apart,
+            ..Self::LEAST
+        }
+    }
 
     /// Points lost to it. A coding task reads files, and a chat is mostly short.
     fn loss(self, purpose: Purpose) -> f64 {
@@ -105,36 +126,73 @@ pub enum Place {
 }
 
 /// What a compression costs, in points. Four bits lose little; two, most of
-/// what a better model is better by.
-fn loss(quant: &str) -> f64 {
-    match quant {
+/// what a better model is better by. Below that, estimates: a smaller model is
+/// nearly always the better use of the memory. None for a kind Anvil doesn't
+/// know. The job that makes the list has the same names (`ALL_QUANTS`).
+pub(super) fn loss(quant: &str) -> Option<f64> {
+    Some(match quant {
         "Q8_0" | "MXFP4" => 0.0,
+        "Q6_K_XL" | "Q6_K_L" | "Q6_K_M" => 1.0,
         "Q6_K" => 2.0,
+        "Q6_K_S" => 3.0,
+        "Q5_K_XL" | "Q5_K_L" => 4.0,
         "Q5_K_M" => 5.0,
+        "Q5_K_S" => 6.0,
+        "Q4_K_XL" | "Q4_K_L" => 9.0,
+        "Q4_K_M" => 10.0,
+        "MXFP4_MOE" => 11.0,
+        "Q4_K_S" => 12.0,
+        "Q4_1" => 13.0,
+        "Q4_0" | "IQ4_NL" => 14.0,
         "IQ4_XS" => 15.0,
+        "Q3_K_XL" => 33.0,
+        "Q3_K_L" => 34.0,
         "Q3_K_M" => 35.0,
+        "IQ3_M" => 40.0,
+        "IQ3_S" => 47.0,
+        "Q3_K_S" => 48.0,
+        "IQ3_XS" => 54.0,
         "IQ3_XXS" => 60.0,
-        "Q2_K_M" => 100.0,
-        _ => 10.0,
-    }
+        "Q2_K_XL" => 95.0,
+        "Q2_K_M" | "Q2_K_L" => 100.0,
+        "Q2_K" => 105.0,
+        "IQ2_M" => 110.0,
+        "IQ2_S" => 125.0,
+        "IQ2_XS" => 140.0,
+        "IQ2_XXS" => 155.0,
+        "IQ1_M" => 200.0,
+        "IQ1_S" => 240.0,
+        "TQ1_0" => 280.0,
+        _ => return None,
+    })
 }
+
+/// What an unknown compression is taken for.
+const USUAL: &str = "Q4_K_M";
 
 /// The same for a file on this computer, by the number in its header (llama.cpp's
 /// `llama_ftype`).
 fn loss_of_type(number: Option<u64>) -> f64 {
-    match number {
-        Some(0 | 1 | 32) => 0.0,
-        Some(7) => loss("Q8_0"),
-        Some(38) => loss("MXFP4"),
-        Some(18) => loss("Q6_K"),
-        Some(16 | 17) => loss("Q5_K_M"),
-        Some(25 | 30) => loss("IQ4_XS"),
-        Some(11..=13 | 26 | 27) => loss("Q3_K_M"),
-        Some(22 | 23) => loss("IQ3_XXS"),
-        // Two bits and less.
-        Some(10 | 19..=21 | 24 | 28 | 29 | 31 | 36 | 37) => loss("Q2_K_M"),
-        _ => loss("Q4_K_M"),
-    }
+    let quant = match number {
+        // Not compressed.
+        Some(0 | 1 | 7 | 32) => "Q8_0",
+        Some(38) => "MXFP4",
+        Some(18) => "Q6_K",
+        Some(16 | 17) => "Q5_K_M",
+        Some(25 | 30) => "IQ4_XS",
+        Some(11..=13 | 26 | 27) => "Q3_K_M",
+        Some(22 | 23) => "IQ3_XXS",
+        Some(10 | 21 | 37) => "Q2_K_M",
+        Some(29) => "IQ2_M",
+        Some(28) => "IQ2_S",
+        Some(20) => "IQ2_XS",
+        Some(19) => "IQ2_XXS",
+        Some(31) => "IQ1_M",
+        Some(24) => "IQ1_S",
+        Some(36) => "TQ1_0",
+        _ => USUAL,
+    };
+    loss(quant).unwrap_or_default()
 }
 
 /// Points for speed: many lost where you'd wait, a few won beyond that. In a
@@ -169,6 +227,14 @@ impl Assessment {
     /// Tables never go to the GPU.
     pub(super) fn ram_for(&self, bytes: u64, shape: Option<&Shape>, setting: Setting) -> u64 {
         let shape = shape.copied().unwrap_or_default();
+        if setting.apart {
+            let experts = bytes as f64 * shape.expert_share;
+            let fixed = bytes - experts as u64 + setting.beside(&shape) + OVERHEAD;
+            // Other programs get what they need from the experts' part, so
+            // nothing has to be kept free beside it.
+            let at_hand = (experts * EXPERTS_AT_HAND) as u64;
+            return fixed.max((fixed + at_hand).saturating_sub(self.reserve()));
+        }
         let tables = (shape.table_share * bytes as f64) as u64;
         let rest = (bytes + setting.beside(&shape)).saturating_sub(self.spare_vram());
         rest.max(tables) + OVERHEAD
@@ -176,7 +242,8 @@ impl Assessment {
 
     /// The least RAM a model runs with here.
     pub(super) fn least_ram(&self, candidate: &Candidate) -> u64 {
-        self.ram_for(candidate.bytes(), candidate.shape(), Setting::LEAST)
+        let shape = candidate.shape();
+        self.ram_for(candidate.bytes(), shape, Setting::least(shape))
     }
 
     /// The settings a model has room for here.
@@ -191,7 +258,15 @@ impl Assessment {
             .into_iter()
             .filter(|ctx| *ctx <= longest)
             .map(|ctx| ctx.min(trained.unwrap_or(u32::MAX)))
-            .flat_map(|ctx| [false, true].map(|compact| Setting { ctx, compact }))
+            .flat_map(|ctx| [(ctx, false), (ctx, true)])
+            .flat_map(|(ctx, compact)| {
+                [false, true].map(|apart| Setting {
+                    ctx,
+                    compact,
+                    apart,
+                })
+            })
+            .filter(|setting| !setting.apart || Setting::least(shape).apart)
             .filter(|setting| self.spare_ram() >= self.ram_for(bytes, shape, *setting))
             .collect()
     }
@@ -213,7 +288,7 @@ impl Assessment {
             .into_iter()
             .map(outlook)
             .reduce(|best, next| if next.score > best.score { next } else { best })
-            .unwrap_or_else(|| outlook(Setting::LEAST))
+            .unwrap_or_else(|| outlook(Setting::least(shape)))
     }
 
     /// Where a model runs here and how fast, from its size and shape.
@@ -235,6 +310,9 @@ impl Assessment {
         let seconds = shape.passes
             * (read(dense_there, experts_there, self.gpu_speed)
                 + read(dense - dense_there, experts - experts_there, self.ram_speed));
+        if setting.apart {
+            return (Place::Both, APART / seconds);
+        }
         let place = if UNIFIED || dense + experts <= room {
             Place::Gpu
         } else if room > GIB as f64 {
@@ -269,7 +347,8 @@ impl Assessment {
             Candidate::Download(model) => {
                 let gib = |bytes: u64| bytes as f64 / GIB as f64;
                 let per_gib = PER_GIB * (32.0 / gib(self.ram)).clamp(0.2, 2.0);
-                model.rating(purpose).points - loss(&model.quant) - per_gib * gib(candidate.bytes())
+                let lost = loss(&model.quant).or(loss(USUAL)).unwrap_or_default();
+                model.rating(purpose).points - lost - per_gib * gib(candidate.bytes())
             }
         };
         Outlook {
@@ -281,16 +360,24 @@ impl Assessment {
     /// This computer with its other programs closed, all but the system's own.
     pub fn idle(&self) -> Self {
         let mut idle = self.clone();
-        idle.available = self.idle_ram();
+        let most = self.idle_ram();
+        idle.available = match self.closable {
+            Some(apps) => most.min(self.available.saturating_add(apps)),
+            None => most,
+        };
+        // They're closed now.
+        idle.closable = self.closable.map(|_| 0);
         idle
     }
 
+    /// The same after a restart, at best: the system alone, and nothing that
+    /// starts by itself.
     fn idle_ram(&self) -> u64 {
         let system = (self.ram / 6).max(3 * GIB);
         self.available.max(self.ram.saturating_sub(system))
     }
 
-    /// The RAM a model could have with other programs closed.
+    /// The most RAM a model could ever have here.
     pub(super) fn most_ram(&self) -> u64 {
         self.idle_ram().saturating_sub(self.reserve())
     }
@@ -332,17 +419,18 @@ impl Assessment {
     /// in the list that it could never hold.
     pub fn choices(&self, purpose: Purpose) -> Vec<Candidate> {
         let idle = self.idle();
-        let most = idle.spare_ram();
+        let most = self.most_ram();
         // What doesn't run now is judged by how it would with other programs
         // closed: you can download it before you close them.
         let score = |candidate: &Candidate| {
             let now = self.problem(candidate).is_none();
+            let then = idle.problem(candidate).is_none();
             let scan = if now { self } else { &idle };
-            (now, scan.outlook(candidate, purpose).score)
+            (now, then, scan.outlook(candidate, purpose).score)
         };
         let better = |a: &Candidate, b: &Candidate| {
             let (a, b) = (score(a), score(b));
-            b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))
+            (b.0, b.1).cmp(&(a.0, a.1)).then(b.2.total_cmp(&a.2))
         };
         // Of each model in the list, the compression that suits this computer.
         let downloads = self.list.models.iter().filter_map(|model| {

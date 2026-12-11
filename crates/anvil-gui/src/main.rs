@@ -16,6 +16,7 @@ mod editor;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 mod models;
+mod open_apps;
 mod palette;
 mod status;
 mod task;

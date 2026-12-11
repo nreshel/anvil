@@ -79,7 +79,10 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
 4. **Tunes it**: the longest context (up to 32K tokens) whose memory fits beside the
    model, worked out from the model file. If your configuration already has settings for
    the model, those are tried first. Without a GPU that works, it uses the CPU.
-5. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
+5. **Speeds it up**: if the model can guess several tokens ahead (multi-token prediction,
+   MTP), setup times a reply with and without it and keeps the faster way. Some models have
+   this built in. For others it's a small extra file, which setup downloads too.
+6. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
    temporary file with Anvil's own tools.
 
 This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
@@ -106,7 +109,7 @@ On a Windows PC that has never had it, llama.cpp needs Microsoft's
 ### Where the recommendations come from
 
 A [GitHub job](.github/workflows/model-list.yml) makes a list of models every day, and
-setup downloads it (100 KB) when you open it. Nothing about your computer is sent: Anvil
+setup downloads it (about 230 KB) when you open it. Nothing about your computer is sent: Anvil
 compares the list with your computer itself. Offline, it uses the last list it got, or the
 one that came with Anvil.
 
@@ -117,14 +120,22 @@ one that came with Anvil.
 - **The files** come from Hugging Face, only from Unsloth, ggml-org and bartowski, and only
   for models of known labs with a license that allows reuse. Each has its size and SHA-256
   checksum. An interrupted download resumes, and nothing that fails its checksum is used.
+- **Every version counts**: each compression those publishers offer, mixtures of experts (MoE),
+  and the files for multi-token prediction (MTP). The job checks every day that it still finds
+  each of them.
+- **MoE models in less memory**: if a mixture of experts doesn't fit a Mac's memory whole, the
+  experts stay in the file and the processor reads them from there. gemma 4 26B (10.6 GiB)
+  ran on an M3 Pro with 8.8 GiB free, at 15 tokens/s.
 - **llama.cpp** isn't in the list. Anvil itself names the one release it installs
   ([runtimes.json](crates/anvil-setup/src/first_run/runtimes.json)), so the list can't
   change which program runs.
 - **What suits your computer** is worked out on your computer. Anvil tries every size of every
-  model, from 8 bits to 2, with contexts from 32K down to 4K tokens, and keeps the combination
+  model, from 8 bits to less than 2, with contexts from 32K down to 4K tokens, and keeps the combination
   that's best and still quick in the memory you have free. Models your computer could never
   hold aren't shown. If a better one would fit with other programs closed, setup says how much
-  memory it lacks, and you can download it before you close them. A model file of your own gets the same treatment, in the size it has.
+  memory it lacks, and you can download it before you close them. On a Mac, **Free up memory…**
+  lists your open apps, asks the ones you choose to quit, then tests the model. A model file of
+  your own gets the same treatment, in the size it has.
 - **The speed** is an estimate, from your RAM's measured speed and the size of your graphics
   card. The test then measures it.
 

@@ -33,6 +33,7 @@ pub(super) enum Trial {
 const SAFE: Setting = Setting {
     ctx: rank::SMALLEST,
     compact: false,
+    apart: false,
 };
 
 /// RAM a model needs when nothing of it goes to the GPU.
@@ -44,17 +45,38 @@ fn ram_without_gpu(scan: &Assessment, model: &Local) -> u64 {
 
 /// What to try, the best first. Not several to keep the fastest: on an RTX 5060
 /// Ti they were within 6% of each other, and each has to load the model again.
-pub(super) fn trials(scan: &Assessment, model: &Local, purpose: Purpose) -> Vec<Trial> {
+pub(super) fn trials(
+    scan: &Assessment,
+    model: &Local,
+    purpose: Purpose,
+    ahead: Option<&Ahead>,
+) -> Vec<Trial> {
     let yours = model.settings.as_ref().and_then(|s| s.ctx_size).is_some();
     let shape = model.about.shape.as_ref();
-    let setting = scan.plan(model.bytes, shape, purpose).setting;
+    let mut setting = scan.plan(model.bytes, shape, purpose).setting;
+    // Room for guessing ahead is worth a smaller cache, but not a shorter one.
+    if let Some(ahead) = ahead {
+        let smaller = Setting {
+            compact: true,
+            ..setting
+        };
+        let fits =
+            |setting| scan.spare_ram() >= scan.ram_for(model.bytes + ahead.ram, shape, setting);
+        if !fits(setting) && fits(smaller) {
+            setting = smaller;
+        }
+    }
     let mut trials = Vec::new();
     if yours {
         trials.push(Trial::Yours);
     }
     trials.push(Trial::Automatic(setting));
-    if setting != SAFE {
-        trials.push(Trial::Automatic(SAFE));
+    let safe = Setting {
+        apart: setting.apart,
+        ..SAFE
+    };
+    if setting != safe {
+        trials.push(Trial::Automatic(safe));
     }
     if scan.spare_ram() >= ram_without_gpu(scan, model) {
         trials.push(Trial::CpuOnly {
@@ -76,6 +98,9 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         gpu_layers: None,
         cache_type_k: None,
         cache_type_v: None,
+        experts_in_file: None,
+        mtp_tokens: None,
+        mtp_file: None,
         temperature: None,
         top_p: None,
         reasoning_effort: None,
@@ -106,14 +131,74 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         Trial::Automatic(setting) => (Some(setting.ctx), None, Some(setting.compact)),
         Trial::CpuOnly { ctx } => (Some(ctx), Some(0), Some(false)),
     };
+    if trial != Trial::Yours {
+        let apart = matches!(trial, Trial::Automatic(Setting { apart: true, .. }));
+        profile.experts_in_file = apart.then_some(true);
+    }
     (profile.ctx_size, profile.gpu_layers) = (ctx, gpu_layers);
     if let Some(compact) = compact {
+        // Tried again once the model runs (`Ahead`).
+        (profile.mtp_tokens, profile.mtp_file) = (None, None);
         let kind = compact.then(|| "q8_0".to_owned());
         (profile.cache_type_k, profile.cache_type_v) = (kind.clone(), kind);
     }
     // Rounded up to a tenth, so the file is pleasant to read.
     profile.min_free_ram_gb = Some((ram_needed as f64 / GIB as f64 * 10.0).ceil() / 10.0);
     profile
+}
+
+/// Multi-token prediction: a few small layers guess the next tokens, and the
+/// model checks them all at once. The answers stay the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Ahead {
+    /// The file with those layers, if the model doesn't have them itself.
+    pub(super) file: Option<PathBuf>,
+    /// The memory that takes.
+    pub(super) ram: u64,
+}
+
+impl Ahead {
+    /// Tokens to guess. With gemma 4 12B on an M3 Pro, in tokens/s for a chat,
+    /// code and a story: 19, 19 and 19 without, 29, 33 and 27 with two, 31, 38
+    /// and 29 with three, 32, 40 and 29 with four. More guesses are more often
+    /// wrong, which costs other computers more. Three is llama.cpp's own choice.
+    const TOKENS: u32 = 3;
+    /// What it takes beside the file. Measured there: 40 MiB.
+    const BESIDE: u64 = GIB / 8;
+    /// Faster by less than this isn't worth the memory, and may be chance.
+    const WORTH: f64 = 1.1;
+
+    /// None if this model can't, or this llama.cpp.
+    pub(super) fn of(prepared: &install::Prepared) -> Option<Self> {
+        let built_in = prepared.model.about.shape.is_some_and(|shape| shape.mtp);
+        let file = prepared.mtp_file.clone().filter(|_| !built_in);
+        if !prepared.runtime.mtp || !(built_in || file.is_some()) {
+            return None;
+        }
+        let bytes = |file: &PathBuf| fs::metadata(file).map_or(0, |file| file.len());
+        Some(Self {
+            ram: file.as_ref().map_or(0, bytes) + Self::BESIDE,
+            file,
+        })
+    }
+
+    /// The same settings, guessing ahead.
+    pub(super) fn added_to(&self, config: &Config) -> Config {
+        let mut config = config.clone();
+        if let Some(profile) = config.profiles.get_mut(&config.profile) {
+            profile.mtp_tokens = Some(Self::TOKENS);
+            profile.mtp_file.clone_from(&self.file);
+            let more = self.ram as f64 / GIB as f64;
+            profile.min_free_ram_gb = profile
+                .min_free_ram_gb
+                .map(|gb| ((gb + more) * 10.0).ceil() / 10.0);
+        }
+        config
+    }
+
+    pub(super) fn worth_it(without: f64, with: f64) -> bool {
+        with >= Self::WORTH * without
+    }
 }
 
 /// A port for this Anvil's own server, so a test never closes a model someone
@@ -253,6 +338,26 @@ async fn exercise(config: &Config, purpose: Purpose, cancel: &CancellationToken)
     Ok(edit.response.stats)
 }
 
+/// How fast it writes a longer reply, in tokens per second. The answers in
+/// `exercise` are too short to tell. None if that can't be measured.
+async fn pace(config: &Config, purpose: Purpose, cancel: &CancellationToken) -> Option<f64> {
+    const TOKENS: u32 = 200;
+    let (_, profile) = config.profile(None).ok()?;
+    let question = match purpose {
+        Purpose::Chat => "Explain in a few short paragraphs how a refrigerator works.",
+        Purpose::Coding => {
+            "Write a Python class for a shopping cart: add and remove items, count them, and \
+             total their prices. Include type hints and docstrings."
+        }
+    };
+    let request = crate::conversation_request(profile, TOKENS, vec![Message::user(question)]);
+    let (client, request) = (client_for(profile).ok()?, request.ok()?);
+    let mut ignore = |_| {};
+    let reply = anvil_llm::Backend::chat(&client, &request, cancel, &mut ignore);
+    let reply = tokio::time::timeout(Duration::from_secs(120), reply).await;
+    reply.ok()?.ok()?.stats.tokens_per_second
+}
+
 /// The drive couldn't deliver the model in time. Other settings would read the
 /// same file again, and that's the last thing a struggling drive needs.
 #[derive(Debug, thiserror::Error)]
@@ -281,10 +386,12 @@ pub(super) fn answered(error: &anyhow::Error) -> bool {
 /// stall.
 const TIGHT: u64 = 12;
 
-/// Loads the model and tests it. Returns the settings that passed.
+/// Loads the model and tests it. Returns the settings that passed. `timed`:
+/// also measures its speed well enough to compare.
 async fn run(
     mut config: Config,
     purpose: Purpose,
+    timed: bool,
     cancel: &CancellationToken,
     status: &impl Fn(String),
 ) -> Result<(Config, Stats)> {
@@ -324,13 +431,17 @@ async fn run(
         let check = exercise(&config, purpose, cancel);
         let check = tokio::time::timeout(Duration::from_secs(90), check).await;
         match check.context("Model test timed out")? {
-            Ok(stats) => {
+            Ok(mut stats) => {
                 let mut sys = System::new()?;
                 sys.refresh_memory();
                 ensure!(
                     free_ram(&sys) >= (sys.total_memory() / TIGHT).max(GIB),
                     "Too little memory remained during the test"
                 );
+                if timed {
+                    status("Timing a longer reply".into());
+                    stats.tokens_per_second = pace(&config, purpose, cancel).await;
+                }
                 return Ok((config, stats));
             }
             Err(error) if answered(&error) && !cancel.is_cancelled() => wrong = error,
@@ -370,14 +481,15 @@ pub async fn download(
     let _lock = lock(&scan.root)?;
     ensure!(!cancel.is_cancelled(), "Setup cancelled");
     for look in [scan, &measured_again(scan).await?] {
-        if !matches!(look.obstacle(candidate), None | Some(Obstacle::Memory(_)))
+        let obstacle = look.obstacle(candidate);
+        if obstacle.is_some_and(|obstacle| obstacle.missing().is_none())
             && let Some(problem) = look.problem(candidate)
         {
             anyhow::bail!("{problem}");
         }
     }
     tokio::select! {
-        result = install::prepare(scan, candidate, cancel, &status) => Ok(result?.1.path),
+        result = install::prepare(scan, candidate, cancel, &status) => Ok(result?.model.path),
         () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
     }
 }
@@ -398,10 +510,12 @@ pub async fn configure(
             anyhow::bail!("{problem}");
         }
     }
-    let (runtime, model) = tokio::select! {
+    let prepared = tokio::select! {
         result = install::prepare(scan,candidate,cancel,&status) => result?,
         () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
     };
+    let ahead = Ahead::of(&prepared);
+    let install::Prepared { runtime, model, .. } = prepared;
     // A download can take an hour: measure again before loading.
     let now = measured_again(scan).await?;
     if let Some(problem) = now.problem(&Candidate::Existing(model.clone())) {
@@ -409,7 +523,7 @@ pub async fn configure(
     }
     let mut failure = String::new();
     let mut answers_wrong = false;
-    for trial in trials(&now, &model, purpose) {
+    for trial in trials(&now, &model, purpose, ahead.as_ref()) {
         if answers_wrong && matches!(trial, Trial::Automatic(_)) {
             continue;
         }
@@ -423,6 +537,12 @@ pub async fn configure(
         // Anvil checks this before every later load, as setup just did.
         let profile = profile(&model, trial, purpose, ram + now.reserve());
         let ctx = profile.ctx_size.unwrap_or_default();
+        // Your own settings may already have it, and then it isn't compared.
+        let ahead = ahead
+            .as_ref()
+            .filter(|_| !matches!(trial, Trial::CpuOnly { .. }) && profile.mtp_tokens.is_none());
+        let lacking = ahead.map_or(0, |ahead| (ram + ahead.ram).saturating_sub(now.spare_ram()));
+        let ahead = ahead.filter(|_| lacking == 0);
         let config = configuration(&scan.root, &runtime, profile, purpose)?;
         status(match trial {
             Trial::Yours => format!("Loading {} with your settings", model.name),
@@ -432,16 +552,45 @@ pub async fn configure(
             Trial::CpuOnly { .. } => format!("Loading {} without the GPU", model.name),
         });
         let result = tokio::select! {
-            result = run(config, purpose, cancel, &status) => result,
+            result = run(config, purpose, ahead.is_some(), cancel, &status) => result,
             () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
         };
         match result {
-            Ok((config, stats)) => {
+            Ok((mut config, mut stats)) => {
                 ensure!(!cancel.is_cancelled(), "Setup cancelled");
+                let mut compared = if lacking > 0 {
+                    let mib = lacking.div_ceil(1 << 20);
+                    format!(" · MTP could be faster, but needs {mib} MiB more free memory")
+                } else {
+                    String::new()
+                };
+                if let (Some(ahead), Some(without)) = (ahead, stats.tokens_per_second) {
+                    status(format!(
+                        "Trying {} with MTP, for faster replies",
+                        model.name
+                    ));
+                    let with = tokio::select! {
+                        result = run(ahead.added_to(&config), purpose, true, cancel, &status) => result,
+                        () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
+                    };
+                    // If it fails, the model still passed without it.
+                    match with {
+                        Ok((faster, with))
+                            if with
+                                .tokens_per_second
+                                .is_some_and(|with| Ahead::worth_it(without, with)) =>
+                        {
+                            (config, stats) = (faster, with);
+                            compared = format!(" with MTP, {without:.1} without");
+                        }
+                        Ok(_) => status("MTP isn't faster here".into()),
+                        Err(error) => status(format!("MTP doesn't work here: {error:#}")),
+                    }
+                }
                 let path = save(&scan.root, &config)?;
                 let speed = stats
                     .tokens_per_second
-                    .map(|s| format!(" · {s:.1} tokens/s"))
+                    .map(|s| format!(" · {s:.1} tokens/s{compared}"))
                     .unwrap_or_default();
                 let latency = stats
                     .time_to_first_token

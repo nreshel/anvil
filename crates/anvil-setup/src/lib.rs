@@ -263,6 +263,25 @@ pub fn server_command(
             .as_ref()
             .map(|path| path.display().to_string()),
     );
+    if profile.experts_in_file == Some(true) {
+        // Repacked for the processor, they'd be copied into memory after all.
+        args.extend(["--cpu-moe".into(), "--no-repack".into()]);
+    }
+    let mut add = |flag: &str, value: Option<String>| {
+        if let Some(value) = value {
+            args.push(flag.into());
+            args.push(value);
+        }
+    };
+    // If the file was deleted since, the model still runs, only slower.
+    let file = profile.mtp_file.as_ref();
+    if let Some(tokens) = profile.mtp_tokens
+        && file.is_none_or(|file| file.is_file())
+    {
+        add("--spec-type", Some("draft-mtp".into()));
+        add("--spec-draft-n-max", Some(tokens.to_string()));
+        add("--model-draft", file.map(|file| file.display().to_string()));
+    }
     args.extend(server.extra_args.split_whitespace().map(str::to_string));
     Ok((server.binary.clone(), args))
 }
@@ -342,6 +361,29 @@ cache_type_k = "q8_0"
         // Settings the profile leaves out aren't passed at all.
         assert!(!line.contains("--n-gpu-layers"), "{line}");
         assert!(line.ends_with("--metrics --no-webui"), "{line}");
+    }
+
+    #[test]
+    fn a_model_guesses_ahead_if_its_settings_say_so() {
+        let mut config = Config::from_toml(CONFIG, std::path::Path::new(".")).unwrap();
+        let line = |config: &Config| {
+            let (name, profile) = config.profile(None).unwrap();
+            server_command(config, name, profile).unwrap().1.join(" ")
+        };
+        assert!(!line(&config).contains("--spec-type"));
+        let ahead = "--spec-type draft-mtp --spec-draft-n-max 3";
+        config.profiles.get_mut("small").unwrap().mtp_tokens = Some(3);
+        assert!(line(&config).contains(ahead));
+        assert!(!line(&config).contains("--model-draft"));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        config.profiles.get_mut("small").unwrap().mtp_file = Some(file.path().into());
+        let with = format!("{ahead} --model-draft {}", file.path().display());
+        assert!(line(&config).contains(&with));
+        config.profiles.get_mut("small").unwrap().experts_in_file = Some(true);
+        assert!(line(&config).contains("--cpu-moe --no-repack"));
+        // Deleted since: the model runs without it.
+        drop(file);
+        assert!(!line(&config).contains("--spec-type"));
     }
 
     #[test]

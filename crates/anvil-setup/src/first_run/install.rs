@@ -172,6 +172,17 @@ async fn fetch(
 pub(super) struct Runtime {
     pub(super) path: PathBuf,
     pub(super) options: String,
+    /// True if it can use a model's layers that guess ahead.
+    pub(super) mtp: bool,
+}
+
+/// What a setup works with, all of it here and checked.
+#[derive(Debug)]
+pub(super) struct Prepared {
+    pub(super) runtime: Runtime,
+    pub(super) model: Local,
+    /// The file that guesses ahead for the model, if it's one of its own.
+    pub(super) mtp_file: Option<PathBuf>,
 }
 
 /// The options that keep a server's memory in check, of those it has.
@@ -230,6 +241,7 @@ async fn check(server: PathBuf) -> Result<Runtime> {
     Ok(Runtime {
         path: server,
         options: limits(&help),
+        mtp: help.contains("draft-mtp"),
     })
 }
 
@@ -262,7 +274,7 @@ pub(super) async fn prepare(
     candidate: &Candidate,
     cancel: &CancellationToken,
     status: &impl Fn(String),
-) -> Result<(Runtime, Local)> {
+) -> Result<Prepared> {
     let runtime = &scan.runtime;
     let bin = if let Some(installed) = scan.selected_runtime(candidate) {
         status(format!(
@@ -316,5 +328,21 @@ pub(super) async fn prepare(
             local
         }
     };
-    Ok((bin, local))
+    let mtp_file = match scan.mtp_to_get(candidate).filter(|_| bin.mtp) {
+        Some(asset) => match fetch(&scan.root.join("models"), asset, cancel, status).await {
+            Ok(path) => Some(path),
+            Err(error) if cancel.is_cancelled() => return Err(error),
+            // The model runs without it.
+            Err(error) => {
+                status(format!("Going on without {}: {error:#}", asset.name));
+                None
+            }
+        },
+        None => None,
+    };
+    Ok(Prepared {
+        runtime: bin,
+        model: local,
+        mtp_file,
+    })
 }

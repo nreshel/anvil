@@ -41,6 +41,8 @@ tempfile.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-app-kit.workspace = true
+libc.workspace = true
+sysinfo.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

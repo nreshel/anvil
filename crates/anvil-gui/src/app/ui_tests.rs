@@ -727,6 +727,9 @@ fn model_setup_opens_from_settings_and_can_be_skipped() {
     assert!(
         harness.query_by_label("Download and test").is_some()
             || harness.query_by_label("Test model").is_some()
+            // One that was downloaded, or could be, but needs memory first.
+            || harness.query_by_label("Free up memory…").is_some()
+            || harness.query_by_label("Download").is_some()
             // This may be a computer with very little memory.
             || harness.query_by_label_contains("enough memory").is_some()
     );

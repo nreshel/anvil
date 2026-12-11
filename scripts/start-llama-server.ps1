@@ -31,7 +31,7 @@ if ($p.backend -ne 'llama-server') {
 # Fail early, with a message that says which setting is wrong.
 if (-not (Test-Path -LiteralPath $s.binary)) { throw "[server].binary points to a missing file: $($s.binary)" }
 if (-not $p.model_path) { throw "[profiles.$($p.name)] needs model_path" }
-foreach ($key in 'model_path', 'chat_template_file') {
+foreach ($key in 'model_path', 'chat_template_file', 'mtp_file') {
     if ($p[$key] -and -not (Test-Path -LiteralPath $p[$key])) {
         throw "[profiles.$($p.name)].$key points to a file that does not exist: $($p[$key])"
     }
@@ -56,6 +56,11 @@ if ($p.ctx_size) { $argList += '--ctx-size', $p.ctx_size }
 if ($p.cache_type_k) { $argList += '--cache-type-k', $p.cache_type_k }
 if ($p.cache_type_v) { $argList += '--cache-type-v', $p.cache_type_v }
 if ($p.chat_template_file) { $argList += '--chat-template-file', $p.chat_template_file }
+if ($p.experts_in_file) { $argList += '--cpu-moe', '--no-repack' }
+if ($p.mtp_tokens) {
+    $argList += '--spec-type', 'draft-mtp', '--spec-draft-n-max', $p.mtp_tokens
+    if ($p.mtp_file) { $argList += '--model-draft', $p.mtp_file }
+}
 if ($s.extra_args) { $argList += ($s.extra_args -split '\s+' | Where-Object { $_ }) }
 
 # Show the exact command, so you can learn the flags and copy it if needed.

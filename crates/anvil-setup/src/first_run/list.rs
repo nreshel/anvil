@@ -18,9 +18,10 @@ use super::*;
 const URL: &str = "https://raw.githubusercontent.com/nreshel/anvil/model-list/models.json";
 /// Who may supply the files. The job has the same list.
 const PUBLISHERS: [&str; 3] = ["unsloth", "ggml-org", "bartowski"];
-/// The list is about 60 KB.
+/// The list is about 230 KB.
 const LARGEST_LIST: u64 = 2 << 20;
 const LARGEST_MODEL: u64 = 150 * GIB;
+const LARGEST_MTP: u64 = 8 * GIB;
 /// How long a downloaded list is used before asking for the next one.
 const FRESH: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -45,6 +46,8 @@ pub(super) struct Model {
     pub coding: Rating,
     /// The same model at several compressions.
     pub files: Vec<Files>,
+    /// A small file beside it that guesses the next few tokens, if it has one.
+    pub mtp: Option<Asset>,
 }
 
 #[derive(Clone)]
@@ -85,6 +88,11 @@ struct Entry {
     chat: Rating,
     coding: Rating,
     files: Vec<EntryFiles>,
+    /// The less usual compressions. Older versions of Anvil don't know them.
+    #[serde(default)]
+    more_files: Vec<EntryFiles>,
+    #[serde(default)]
+    mtp_file: Option<EntryPart>,
 }
 
 #[derive(Deserialize)]
@@ -179,9 +187,11 @@ impl List {
         let names = [local.about.name.as_deref(), Some(&local.name)];
         let names: Vec<_> = names.into_iter().flatten().map(same_name).collect();
         let listed = |model: &&Model| names.contains(&same_name(&model.name));
-        if let Some(model) = self.models.iter().find(listed)
-            && let Some(shape) = &mut local.about.shape
-        {
+        let Some(model) = self.models.iter().find(listed) else {
+            return;
+        };
+        local.mtp.clone_from(&model.mtp);
+        if let Some(shape) = &mut local.about.shape {
             shape.table_share = model.shape.table_share;
             shape.expert_share = model.shape.expert_share;
         }
@@ -233,27 +243,30 @@ fn checked(entry: Entry) -> Option<Model> {
         "https://huggingface.co/{}/resolve/{}",
         entry.repo, entry.revision
     );
+    let asset = |part: EntryPart| {
+        let name = part.path.rsplit('/').next()?.to_owned();
+        let ok = part.path.split('/').all(plain)
+            && name.ends_with(".gguf")
+            && hex(&part.sha256, 64)
+            && (1..=LARGEST_MODEL).contains(&part.bytes);
+        ok.then(|| Asset {
+            url: format!("{at}/{}", part.path),
+            name,
+            bytes: part.bytes,
+            sha256: part.sha256,
+        })
+    };
+    // Its quality must be known, or it could be taken for a good one.
+    let known = |files: &EntryFiles| rank::loss(&files.quant).is_some();
+    // Without it the model still runs. The name keeps it out of your models.
+    let mtp = entry.mtp_file.and_then(asset);
+    let mtp = mtp.filter(|file| is_mtp(&file.name) && file.bytes <= LARGEST_MTP);
     let files: Vec<_> = entry
         .files
         .into_iter()
+        .chain(entry.more_files.into_iter().filter(known))
         .filter_map(|files| {
-            let parts: Option<Vec<_>> = files
-                .parts
-                .into_iter()
-                .map(|part| {
-                    let name = part.path.rsplit('/').next()?.to_owned();
-                    let ok = part.path.split('/').all(plain)
-                        && name.ends_with(".gguf")
-                        && hex(&part.sha256, 64)
-                        && (1..=LARGEST_MODEL).contains(&part.bytes);
-                    ok.then(|| Asset {
-                        url: format!("{at}/{}", part.path),
-                        name,
-                        bytes: part.bytes,
-                        sha256: part.sha256,
-                    })
-                })
-                .collect();
+            let parts: Option<Vec<_>> = files.parts.into_iter().map(asset).collect();
             let parts = parts.filter(|parts| (1..=32).contains(&parts.len()))?;
             let bytes: u64 = parts.iter().map(|part| part.bytes).sum();
             (readable(&files.quant) && bytes <= LARGEST_MODEL).then_some(Files {
@@ -270,7 +283,13 @@ fn checked(entry: Entry) -> Option<Model> {
         chat: entry.chat,
         coding: entry.coding,
         files,
+        mtp,
     })
+}
+
+/// True for the name of a file that only guesses ahead for another one.
+pub(super) fn is_mtp(name: &str) -> bool {
+    name.to_lowercase().starts_with("mtp-")
 }
 
 /// One spelling for "Qwen3-30B-A3B-Instruct-2507-Q4_K_M" and "Qwen3 30B A3B
@@ -279,8 +298,10 @@ pub(super) fn same_name(name: &str) -> String {
     let name = name.rsplit('/').next().unwrap_or(name).to_lowercase();
     let compression = |word: &str| {
         let bits = word.strip_prefix('i').unwrap_or(word).strip_prefix('q');
-        matches!(word, "ud" | "gguf" | "mxfp4" | "bf16" | "f16" | "f32")
-            || bits.is_some_and(|bits| bits.len() == 1 && bits.as_bytes()[0].is_ascii_digit())
+        matches!(
+            word,
+            "ud" | "gguf" | "mxfp4" | "tq1" | "bf16" | "f16" | "f32"
+        ) || bits.is_some_and(|bits| bits.len() == 1 && bits.as_bytes()[0].is_ascii_digit())
     };
     let mut words = name.split(['-', '_', ' ', '(', ')', ':']);
     let mut same = words.next().unwrap_or_default().to_owned();
@@ -353,6 +374,36 @@ mod tests {
             )
         );
         assert_eq!(list.known.len(), 1);
+    }
+
+    #[test]
+    fn every_known_compression_counts_and_so_does_a_file_that_guesses_ahead() {
+        let part =
+            |path: &str| json!({"path": path, "bytes": 3000000000u64, "sha256": "c".repeat(64)});
+        let mut entry = entry();
+        entry["more_files"] = json!([
+            {"quant": "IQ2_M", "parts": [part("a-IQ2_M.gguf")]},
+            // How good is it? Taken for a usual one, it would win.
+            {"quant": "ZQ0_NEW", "parts": [part("a-ZQ0_NEW.gguf")]},
+        ]);
+        let one = |entry: &Value| list(json!([entry])).unwrap().models.remove(0);
+        assert!(one(&entry).mtp.is_none());
+        entry["mtp_file"] = part("MTP/mtp-Qwen3.5-9B-Q8_0.gguf");
+        let model = one(&entry);
+        let quants: Vec<_> = model.files.iter().map(|files| &files.quant).collect();
+        assert_eq!(quants, ["Q4_K_M", "IQ2_M"]);
+        assert!(
+            model
+                .mtp
+                .unwrap()
+                .url
+                .ends_with("/MTP/mtp-Qwen3.5-9B-Q8_0.gguf")
+        );
+        // A bad one costs only itself.
+        for path in ["mtp-../evil.gguf", "mtp-evil.exe", "another-model.gguf"] {
+            entry["mtp_file"] = part(path);
+            assert!(one(&entry).mtp.is_none(), "{path}");
+        }
     }
 
     #[test]

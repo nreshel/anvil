@@ -68,11 +68,24 @@ NOT_CHAT = re.compile(
     re.IGNORECASE,
 )
 
-# The compressions worth offering, the best quality first. Below 3 bits a
-# smaller model is the better use of the memory.
-# Each with the bits a weight takes, about.
+# The usual compressions, the best quality first, each with the bits a weight
+# takes, about. Every Anvil knows these.
 QUANTS = {
     "Q8_0": 8.5, "Q6_K": 6.6, "Q5_K_M": 5.7, "Q4_K_M": 4.9, "IQ4_XS": 4.3, "Q3_K_M": 3.9, "IQ3_XXS": 3.3, "Q2_K_M": 2.9,
+}  # fmt: skip
+# Every kind there is, the best quality first: the ones above by their exact
+# names, and all that lies between and below them. They go in a list of their
+# own (`more_files`), because an older Anvil doesn't know how much quality the
+# smallest ones lose, and would choose them too soon. Anvil has the same names
+# (`loss` in first_run/rank.rs).
+ALL_QUANTS = {
+    "Q8_0": 8.5, "Q6_K_XL": 6.9, "Q6_K_L": 6.8, "Q6_K_M": 6.7, "Q6_K": 6.6, "Q6_K_S": 6.4,
+    "Q5_K_XL": 5.9, "Q5_K_L": 5.8, "Q5_K_M": 5.7, "Q5_K_S": 5.5,
+    "Q4_K_XL": 5.0, "Q4_K_L": 5.0, "Q4_K_M": 4.9, "MXFP4_MOE": 4.8, "Q4_K_S": 4.6, "Q4_1": 5.0,
+    "Q4_0": 4.6, "IQ4_NL": 4.5, "IQ4_XS": 4.3,
+    "Q3_K_XL": 4.2, "Q3_K_L": 4.1, "Q3_K_M": 3.9, "IQ3_M": 3.8, "IQ3_S": 3.5, "Q3_K_S": 3.5, "IQ3_XS": 3.4,
+    "IQ3_XXS": 3.3, "Q2_K_XL": 3.1, "Q2_K_L": 3.0, "Q2_K": 2.9, "IQ2_M": 2.8, "IQ2_S": 2.6, "IQ2_XS": 2.4,
+    "IQ2_XXS": 2.2, "IQ1_M": 2.0, "IQ1_S": 1.8, "TQ1_0": 1.7,
 }  # fmt: skip
 # The most a Mac with 192 GB can hold. Anvil skips what its computer can't.
 LARGEST = 150 * 2**30
@@ -358,33 +371,60 @@ def license_of(model):
     return name.lower() if isinstance(name, str) else None
 
 
+def exact_quant_of(path):
+    """("Q4_K_XL", 1, 2) for part 1 of 2, from a file's path; None for other files."""
+    kinds = r"MXFP4(?:_MOE)?|TQ1_0|I?Q\d_(?:K_(?:XL|L|M|S)|K|0|1|NL|XXS|XS|M|S)"
+    found = re.search(rf"[-.]({kinds})(?:-(\d{{5}})-of-(\d{{5}}))?\.gguf$", path, re.IGNORECASE)
+    return (found[1].upper(), int(found[2] or 1), int(found[3] or 1)) if found else None
+
+
 def quant_of(path):
-    """("Q4_K_M", 1, 2) for part 1 of 2, from a file's path; None for other files."""
-    found = re.search(
-        r"[-.](MXFP4|I?Q\d_(?:K_(?:XL|L|M|S)|K|0|XXS|XS|M|S))(?:-(\d{5})-of-(\d{5}))?\.gguf$", path, re.IGNORECASE
-    )
-    if not found:
-        return None
-    # "XL" keeps the parts that matter most at a higher quality.
-    quant = re.sub(r"K_X?L$", "K_M", found[1].upper())
-    return quant, int(found[2] or 1), int(found[3] or 1)
+    """The same, as one of the usual kinds. "XL" keeps the parts that matter
+    most at a higher quality."""
+    found = exact_quant_of(path)
+    return found and (re.sub(r"K_X?L$", "K_M", found[0]), *found[1:])
+
+
+def sets_of(tree, kind_of):
+    """The model files by kind: {kind: {(file, how many parts): {number: part}}}."""
+    sets = {}
+    for item in tree:
+        found = kind_of(item["path"])
+        if not found or not digest_of(item) or is_mtp(item["path"]):
+            continue
+        quant, part, parts = found
+        whole = re.sub(r"-\d{5}-of-\d{5}", "", item["path"])
+        sets.setdefault(quant, {}).setdefault((whole, parts), {})[part] = part_of(item)
+    return sets
+
+
+def digest_of(item):
+    digest = (item.get("lfs") or {}).get("oid", "")
+    return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else None
+
+
+def part_of(item):
+    return {"path": item["path"], "bytes": item["size"], "sha256": digest_of(item)}
+
+
+def is_mtp(path):
+    return path.rsplit("/", 1)[-1].lower().startswith("mtp-")
+
+
+def mtp_file_of(tree):
+    """The small file some models have beside them that guesses the next few
+    tokens (multi-token prediction), so that replies come faster. Others have it
+    built in."""
+    found = [item for item in tree if is_mtp(item["path"]) and item["path"].endswith(".gguf") and digest_of(item)]
+    # The one a publisher puts beside the models is the one to use. Otherwise 8
+    # bits, or else the smallest.
+    found.sort(key=lambda item: ("/" in item["path"], "Q8_0" not in item["path"].upper(), item["size"]))
+    return part_of(found[0]) if found else None
 
 
 def files_of(tree, parameters):
     """The files to offer, one set per compression, the best quality first."""
-    sets = {}
-    for item in tree:
-        found = quant_of(item["path"])
-        digest = (item.get("lfs") or {}).get("oid", "")
-        if not found or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            continue
-        quant, part, parts = found
-        whole = re.sub(r"-\d{5}-of-\d{5}", "", item["path"])
-        sets.setdefault(quant, {}).setdefault((whole, parts), {})[part] = {
-            "path": item["path"],
-            "bytes": item["size"],
-            "sha256": digest,
-        }
+    sets = sets_of(tree, quant_of)
     files, smallest = [], math.inf
     # A model trained in 4 bits: its own format loses nothing.
     for quant in ["MXFP4"] if "MXFP4" in sets else QUANTS:
@@ -404,6 +444,26 @@ def files_of(tree, parameters):
             files.append({"quant": quant, "parts": parts})
             smallest = size
     return files
+
+
+def more_files_of(tree, parameters, files):
+    """Every other version of the model, the best quality first. Not those
+    that a better one is as small as."""
+    sets = sets_of(tree, exact_quant_of)
+    offered = {file["parts"][0]["path"]: size_of(file) for file in files}
+    more, smallest = [], math.inf
+    for quant, bits in ALL_QUANTS.items():
+        for (_, count), parts in sorted(sets.get(quant, {}).items(), key=lambda found: found[0]):
+            ordered = [parts[number] for number in sorted(parts)]
+            size = size_of({"parts": ordered})
+            # The smallest kinds keep some parts at a far higher quality, so
+            # only a file that's much too small is something else.
+            whole = len(parts) == count and size > 0.45 * parameters * bits / 8
+            if ordered[0]["path"] not in offered and whole and size <= LARGEST and size < smallest:
+                more.append({"quant": quant, "parts": ordered})
+            if whole:
+                smallest = min(smallest, size)
+    return more
 
 
 # The sizes of the number kinds in a GGUF header: u8 i8 u16 i16 u32 i32 f32
@@ -467,6 +527,7 @@ def shape_of(values, parameters):
     - `table_share`: how much of it are tables, of which a token reads a line.
       They stay in RAM at no cost.
     - `passes`: how often a token goes through the layers, where that isn't once.
+    - `mtp`: true if it has layers that guess the next few tokens.
     """
     kind = values["general.architecture"]
 
@@ -506,6 +567,8 @@ def shape_of(values, parameters):
         "cache_per_token": per_token,
         "cache_fixed": fixed,
     }
+    if get("nextn_predict_layers"):
+        shape["mtp"] = True
     if repeats > layers:
         shape["passes"] = round(repeats / layers, 2)
     experts, used = get("expert_count"), get("expert_used_count")
@@ -629,7 +692,10 @@ def describe(model, repo, scores, runnable):
             "judges": sorted({SHOWN_AS[judge] for judge in judges}),
             "ranked": ranked,
         }
-    return described | {"files": files}, None
+    described |= {"files": files, "more_files": more_files_of(tree, parameters, files)}
+    if not shape.get("mtp") and (mtp := mtp_file_of(tree)):
+        described["mtp_file"] = mtp
+    return described, None
 
 
 def build():
@@ -700,6 +766,12 @@ def problems(new, old):
         found.append("nothing for a small computer")
     if not any("Arena" in model["chat"]["judges"] for model in new["models"]):
         found.append("no model matched an Arena name")
+    # There have been several of each since this list began. None at all means
+    # that the files say it differently now, not that there are none.
+    if not any(model.get("expert_share") for model in new["models"]):
+        found.append("no mixture of experts")
+    if not any(model.get("mtp") or model.get("mtp_file") for model in new["models"]):
+        found.append("no model that guesses ahead (MTP)")
     return found
 
 
@@ -718,7 +790,11 @@ def main():
     with open(out, "w", encoding="utf-8", newline="\n") as file:
         json.dump(new, file, indent=1, ensure_ascii=False)
         file.write("\n")
-    print(f"{len(new['models'])} models written to {out}")
+    models = new["models"]
+    versions = sum(len(model["files"]) + len(model["more_files"]) for model in models)
+    experts = sum(bool(model.get("expert_share")) for model in models)
+    ahead = sum(bool(model.get("mtp") or model.get("mtp_file")) for model in models)
+    print(f"{len(models)} models in {versions} versions written to {out}: {experts} mixtures of experts, {ahead} with MTP")
 
 
 if __name__ == "__main__":
