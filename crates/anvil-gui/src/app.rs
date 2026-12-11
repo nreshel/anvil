@@ -270,11 +270,13 @@ impl App {
         let explicit_config = options.config.is_some();
         let project_file = Config::find(options.config.as_deref(), &cwd)
             .or_else(|error| {
-                std::env::current_exe()
+                let usual = std::env::current_exe()
                     .ok()
                     .map(|exe| exe.with_file_name("anvil.toml"))
-                    .filter(|path| path.is_file())
-                    .ok_or(error)
+                    .filter(|path| path.is_file());
+                #[cfg(target_os = "macos")]
+                let usual = usual.or_else(crate::macos::settings);
+                usual.ok_or(error)
             })
             .and_then(|path| Config::load(&path).map(|config| (config, path)));
         let project_config = project_file.as_ref().ok().cloned();
@@ -1283,7 +1285,7 @@ fn project_files(root: &Path, max: usize) -> Vec<String> {
         .collect()
 }
 
-/// Opens a file with the program the system uses for it.
+/// Opens a text file with the program the system uses for it.
 fn open_file(path: &Path) {
     let opened = if cfg!(windows) {
         std::process::Command::new("cmd")
@@ -1291,7 +1293,11 @@ fn open_file(path: &Path) {
             .arg(path)
             .spawn()
     } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(path).spawn()
+        // `-t`: in the text editor. A Mac has no program for .toml files.
+        std::process::Command::new("open")
+            .arg("-t")
+            .arg(path)
+            .spawn()
     } else {
         std::process::Command::new("xdg-open").arg(path).spawn()
     };

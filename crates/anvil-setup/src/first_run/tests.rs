@@ -52,7 +52,8 @@ fn fixture(dir: &Path) -> Assessment {
         available: 12 * GIB,
         vram: 8 * GIB,
         gpu_speed: gpu_speed(8 * GIB),
-        ram_speed: 60e9,
+        // On a Mac it's the GPU's memory too, and faster.
+        ram_speed: if UNIFIED { gpu_speed(8 * GIB) } else { 60e9 },
         disk: 25 * GIB,
         installed_runtime: None,
         installed_is_current: true,
@@ -251,12 +252,13 @@ fn the_estimate_matches_a_measured_computer() {
     let shape = model.about.shape.as_mut().unwrap();
     (shape.expert_share, shape.experts_used) = (0.914, 0.125);
     (shape.cache_per_token, shape.cache_fixed) = (24576, 15_728_640);
-    let outlook = scan.outlook(&Candidate::Existing(model), Purpose::Coding);
-    #[cfg(not(target_os = "macos"))]
-    {
-        assert_eq!(outlook.place, Place::Gpu);
-        assert!((80.0..100.0).contains(&outlook.speed), "{outlook:?}");
+    if UNIFIED {
+        // All memory is the GPU's there.
+        (scan.available, scan.ram_speed) = (15 * GIB, scan.gpu_speed);
     }
+    let outlook = scan.outlook(&Candidate::Existing(model), Purpose::Coding);
+    assert_eq!(outlook.place, Place::Gpu);
+    assert!((80.0..100.0).contains(&outlook.speed), "{outlook:?}");
     assert!(ram_speed() > 1e9);
 }
 
@@ -268,8 +270,12 @@ fn tables_stay_in_ram() {
     let mut model = local(dir.path(), "tables", 9.0);
     model.about.shape.as_mut().unwrap().table_share = 4.0 / 9.0;
     let candidate = Candidate::Existing(model);
+    if UNIFIED {
+        // Where the GPU's memory is RAM, all of it does.
+        assert!(scan.problem(&candidate).is_some());
+        return;
+    }
     assert_eq!(scan.problem(&candidate), None);
-    #[cfg(not(target_os = "macos"))]
     assert_eq!(scan.outlook(&candidate, Purpose::Chat).place, Place::Gpu);
     // But the tables need RAM, however large the card.
     (scan.vram, scan.available) = (24 * GIB, 7 * GIB);
@@ -641,6 +647,13 @@ fn setup_repairs_a_broken_settings_file_and_keeps_a_copy() {
     assert_eq!(config.agent.reply_max_tokens, 2048);
     assert_eq!(config.context.budget_tokens, 6144);
     assert!(config.route.is_none());
+    // A shell that finds your programs, also in an app opened from Finder.
+    let shell = match std::env::consts::OS {
+        "windows" => "powershell.exe",
+        "macos" => "/bin/zsh",
+        _ => "/bin/sh",
+    };
+    assert_eq!(config.tools.shell[0], shell);
     assert_eq!(save(root, &config).unwrap(), path);
     let copy = fs::read_to_string(root.join("anvil.unreadable.toml")).unwrap();
     assert_eq!(copy, "profile = 3");

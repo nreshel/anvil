@@ -45,11 +45,10 @@ pub fn shell_path(shell: &[String], path: &Path) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn each_shell_writes_a_path_its_own_way() {
         let path = Path::new(r"C:\Users\Rod\.anvil\plugins\teacher");

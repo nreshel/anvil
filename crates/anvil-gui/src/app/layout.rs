@@ -15,7 +15,7 @@ use anvil_setup::first_run::Purpose;
 
 use super::{App, Mode, complete, folder_name, mention, suggest};
 use crate::changes::{self, Request};
-use crate::palette::{Command, Palette};
+use crate::palette::{Command, Palette, keys};
 use crate::status::budget_meter;
 use crate::task::{Task, ago};
 use crate::theme;
@@ -235,9 +235,10 @@ impl App {
                 ui.add(Button::new(words))
             })
             .inner
-            .on_hover_text("Show or hide the side panel (Ctrl+B)");
+            .on_hover_text(format!("Show or hide the side panel ({})", keys('B')));
         widgets::name_widget(&toggle, egui::Role::Button, "Side panel");
-        if widgets::icon_button(ui, Icon::Search, "Every command (Ctrl+K)").clicked() {
+        let every = format!("Every command ({})", keys('K'));
+        if widgets::icon_button(ui, Icon::Search, &every).clicked() {
             self.palette = Some(Palette::default());
         }
         toggle.clicked().then_some(Command::TogglePanel)
@@ -277,8 +278,9 @@ impl App {
         });
         ui.add_space(12.0);
         let t = theme::of(ui);
+        let shortcut = Command::NewTask.shortcut().unwrap_or_default();
         let new_task = Button::new((widgets::atom(Icon::Plus, 14.0), "New chat"))
-            .shortcut_text(RichText::new("Ctrl N").size(11.0).color(t.text_3))
+            .shortcut_text(RichText::new(shortcut).size(11.0).color(t.text_3))
             .min_size(vec2(ui.available_width(), 36.0));
         if ui.add(new_task).clicked() {
             command = Some(Command::NewTask);
@@ -531,10 +533,8 @@ impl App {
                 cursor_to_end(ctx, &self.composer);
             }
             ui.add_space(20.0);
-            hints(
-                ui,
-                "@ pins a file  ·  Enter sends  ·  Shift+Enter for a new line  ·  Ctrl+K commands",
-            );
+            let text = "@ pins a file  ·  Enter sends  ·  Shift+Enter for a new line";
+            hints(ui, &format!("{text}  ·  {} commands", keys('K')));
         });
         let used = ui.cursor().top() - top;
         if (used - height).abs() > 1.0 {

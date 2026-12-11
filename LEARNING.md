@@ -2277,4 +2277,31 @@ the RAM Anvil keeps free covers it.
 | 142 | A model file you choose is tuned like the rest. Only its compression stays as it is. | Its header says how much memory the context takes. The list adds what it knows about that model. |
 | 143 | If Auto's choice was deleted, the other role's model does the task. A model you chose yourself gives an error. | The task used to stop. This is checked before anything is closed, so a missing model costs nothing. Tried with a name Ollama doesn't have: gpt-oss-20b loaded in 17 s and fixed the file. |
 | 144 | Look for Ollama's models in `manifests-v2` as well as `manifests`. | Ollama 0.40 records some models only in the new folder. Here four of six names were missing. Names that share one file still count as one model. |
+
+## Anvil on a Mac (2026-12-10)
+
+The Mac branch had the build script and settings for Ollama. Merged with everything since, this is
+what a Mac needed. It was found by reading Anvil's code and its libraries' code, not by running it.
+
+### Concepts
+
+- **"Available" memory isn't the same everywhere.** On Windows it's what a program can still get. On
+  a Mac, `sysinfo` adds up all memory except the system's own and what's compressed, so memory your
+  open apps are using counts too. Setup would have chosen models that are too large.
+- **An app opened from Finder doesn't know your PATH.** Terminal starts a *login shell*, which reads
+  the files where Homebrew and Rust add their folders. Finder doesn't, so `cargo` isn't found.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 145 | On a Mac, free memory is everything that isn't used, as in Activity Monitor. | See above. It's the careful figure: macOS can also compress what idle apps hold. |
+| 146 | Commands and the Terminal tab use a login shell there. | See above. |
+| 147 | The menu's Quit closes the window instead of ending the app. | It ended Anvil before it could ask about unsaved edits. Quit in the Dock still does: the window's library decides that. |
+| 148 | The Mac app writes its settings for Ollama only if Ollama has one of their models. | Otherwise model setup is more use than a file naming models you don't have. |
+
+## All models in one list (2026-12-10)
+
+| # | Decision | Why |
+|---|----------|-----|
 | 149 | Setup's models are added to those in your `anvil.toml`. They used to replace them. | After installing one model, the others were gone from the list, and nothing said why. Each added model keeps the server and the context limits it passed its test with, so there can be two llama-servers, each at its own address. Anvil still opens one model at a time. |

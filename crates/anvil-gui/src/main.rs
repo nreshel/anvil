@@ -13,6 +13,8 @@ mod code;
 mod demo;
 mod diff;
 mod editor;
+#[cfg(any(target_os = "macos", test))]
+mod macos;
 mod models;
 mod palette;
 mod status;
@@ -84,7 +86,11 @@ fn main() -> ExitCode {
     let started = eframe::run_native(
         "Anvil",
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, app, runtime)))),
+        Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            macos::quit_like_the_close_button();
+            Ok(Box::new(app::App::new(cc, app, runtime)))
+        }),
     );
     match started {
         Ok(()) => ExitCode::SUCCESS,

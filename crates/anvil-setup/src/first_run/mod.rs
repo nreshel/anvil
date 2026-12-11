@@ -7,6 +7,7 @@ mod rank;
 #[cfg(test)]
 mod tests;
 
+use crate::models::free_ram;
 use anvil_config::{BackendKind, Config, Profile};
 use anyhow::{Context, Result, ensure};
 pub use list::Rating;
@@ -426,7 +427,7 @@ impl Assessment {
         });
         let installed_runtime = find_runtime(config);
         let ours_is = ours.release.trim_start_matches('b').parse().ok();
-        let available = system.available_memory();
+        let available = free_ram(&system);
         Ok(Self {
             installed_is_current: installed_runtime
                 .as_deref()
@@ -468,7 +469,7 @@ impl Assessment {
     fn measured_again(mut self) -> Result<Self> {
         let mut system = System::new()?;
         system.refresh_memory();
-        self.available = system.available_memory();
+        self.available = free_ram(&system);
         self.vram = graphics().map_or(0, |gpu| gpu.free);
         self.disk = free_disk(&self.root)?;
         Ok(self)
