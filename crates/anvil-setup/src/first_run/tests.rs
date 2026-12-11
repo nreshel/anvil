@@ -598,10 +598,12 @@ fn a_models_own_settings_are_respected() {
     model.about.no_template = true;
     let problem = |model: &Local| scan.problem(&Candidate::Existing(model.clone()));
     assert!(problem(&model).unwrap().contains("template"));
+    assert!(Candidate::Existing(model.clone()).needs_another_copy());
     let mut yours = profile(&model, Trial::Yours, Purpose::Chat, GIB);
     yours.chat_template_file = Some("template.jinja".into());
     model.settings = Some(Box::new(yours));
     assert_eq!(problem(&model), None);
+    assert!(!Candidate::Existing(model).needs_another_copy());
 }
 
 #[test]

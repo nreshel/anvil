@@ -418,6 +418,7 @@ impl Setup {
             .show_ui(ui, |ui| {
                 for (i, candidate) in self.choices.iter().enumerate() {
                     let source = match (scan.problem(candidate), candidate.existing()) {
+                        _ if candidate.needs_another_copy() => "Needs another copy",
                         (Some(_), _) => "Doesn't fit now",
                         (None, true) => "On this computer",
                         (None, false) => "Download",

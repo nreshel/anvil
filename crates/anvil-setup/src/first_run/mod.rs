@@ -197,6 +197,12 @@ impl Candidate {
     pub fn existing(&self) -> bool {
         matches!(self, Self::Existing(_))
     }
+    /// True if the file has no chat template, and your settings don't name one.
+    /// More free memory wouldn't help then.
+    pub fn needs_another_copy(&self) -> bool {
+        matches!(self, Self::Existing(model) if model.about.no_template
+            && !model.settings.as_ref().is_some_and(|s| s.chat_template_file.is_some()))
+    }
 }
 
 #[derive(Clone)]
@@ -535,10 +541,7 @@ impl Assessment {
             }
     }
     pub fn problem(&self, c: &Candidate) -> Option<&'static str> {
-        if let Candidate::Existing(model) = c
-            && model.about.no_template
-            && !(model.settings.as_ref()).is_some_and(|s| s.chat_template_file.is_some())
-        {
+        if c.needs_another_copy() {
             return Some(
                 "This file has no chat template, so llama.cpp can't talk to it. Choose another \
                  copy or model.",
