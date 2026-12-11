@@ -386,12 +386,15 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 - **Chats** keeps the selected conversation and its pending sandbox when you stop and
   send a follow-up. Use **New chat** to start over. After a run, use the pencil or
   restore button below a message to rewind the chat and pending sandbox to just before
-  that message. Applied and direct project edits stay in place.
+  that message. Applied and direct project edits stay in place. What you type and don't
+  send stays with its chat (and New chat keeps its own). The trash button on a chat, or
+  **Delete this chat** in the palette, deletes it, and its sandbox's unapplied changes.
 - **Plugins** sits above Settings. Use **Add plugin** to review a folder or Git repository,
   or create a starter skill. Or ask for one in the chat, in Agent or Auto: the model writes
   the skill, you see all of it, and it's added and switched on for the project if you agree.
   It asks every time. The plug button in the composer switches plugins on for
-  the current project. Type `/` to see available commands and skills. A hook asks in
+  the current project. Chat follows their skills too; their tools, commands and hooks need
+  Ask, Agent or Auto. Type `/` to see available commands and skills. A hook asks in
   chat before its first run and again if its approved code changes. Use **Read script**
   to inspect it before deciding. A plugin can also bring tools: see
   [Tools from plugins](#tools-from-plugins-mcp).

@@ -22,6 +22,8 @@ use crate::{AgentEvent, Events};
 const ALWAYS: usize = 6000;
 pub(super) const SKILL: usize = 12_000;
 const OFFERS: usize = 2000;
+/// What Chat has room for, of all the plugins together.
+const CONVERSATION: usize = 16_000;
 /// After a skill that was read: small models look for a way to "run" it.
 const FOLLOW: &str = "\nThat's the whole skill: steps for you. Follow them yourself now, with the tools you \
      have; there's nothing to start or install.";
@@ -93,6 +95,63 @@ enum Part {
 }
 
 /// How the model is told about a skill: one line.
+/// What Chat (a conversation, with no tools) gets of the plugins that are on:
+/// what they add to every message, and their skills whole, since the model
+/// can't open files there. Their tools, hooks and commands need another mode.
+pub fn for_conversation(plugins: &[Plugin]) -> String {
+    let mut room = CONVERSATION;
+    let mut text = String::new();
+    let mut left_out = Vec::new();
+    let mut add = |part: String, name: &str, text: &mut String| {
+        if part.chars().count() <= room {
+            room -= part.chars().count();
+            text.push_str(&part);
+        } else {
+            left_out.push(name.to_string());
+        }
+    };
+    for plugin in plugins {
+        let name = &plugin.name;
+        if let Some(always) = &plugin.always {
+            let part = format!(
+                "\nFrom the plugin {name}, for every message:\n{}\n",
+                always.text.trim()
+            );
+            add(part, name, &mut text);
+        }
+        for skill in plugin.skills.iter().filter(|skill| skill.offered) {
+            let Some(body) = plugin
+                .inside(&skill.path)
+                .and_then(|path| text::read(&path))
+            else {
+                continue;
+            };
+            let body: String = text::split(&body).1.trim().chars().take(SKILL).collect();
+            let about = skill.description.trim();
+            let part = format!(
+                "\nThe skill {} from the plugin {name} ({about}). When the user's message fits it, \
+                 answer the way it says:\n{body}\n",
+                skill.name
+            );
+            add(part, &skill.name, &mut text);
+        }
+    }
+    if text.is_empty() && left_out.is_empty() {
+        return String::new();
+    }
+    let mut all = format!(
+        "\n\nPlugins the user turned on for this project. They are part of how you answer here \
+         in Chat too.\n{text}"
+    );
+    if !left_out.is_empty() {
+        all.push_str(&format!(
+            "\nToo long to use here: {}. They work in Ask, Agent and Auto.\n",
+            left_out.join(", ")
+        ));
+    }
+    all
+}
+
 pub(super) fn offer(plugin: &Plugin, skill: &Skill) -> String {
     let description: String = skill.description.chars().take(160).collect();
     format!(
@@ -204,8 +263,9 @@ impl Active {
         }
         if !offers.is_empty() {
             start.guidance.push_str(
-                "\nSkills you can use: if one fits the task, read its SKILL.md with read_file \
-                 first, then follow it.\n",
+                "\nSkills you can use, from plugins the user turned on: if one fits the task, \
+                 read its SKILL.md with read_file first, then follow it. Asked what you can do, \
+                 name them too.\n",
             );
             start.guidance.push_str(&offers);
         }

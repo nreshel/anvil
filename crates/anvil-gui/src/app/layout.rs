@@ -390,6 +390,7 @@ impl App {
             }
         }
         let mut select = None;
+        let mut delete = None;
         ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.0;
             for project in &projects {
@@ -419,15 +420,22 @@ impl App {
                     continue;
                 }
                 for (index, task) in self.tasks.iter().enumerate().rev() {
-                    if &task.project == project
-                        && task_row(ui, task, !self.plugins.open && self.current == Some(index))
-                    {
-                        select = Some(index);
+                    if &task.project != project {
+                        continue;
+                    }
+                    let selected = !self.plugins.open && self.current == Some(index);
+                    match task_row(ui, task, selected, super::drafts::can_delete(task)) {
+                        Some(RowClick::Open) => select = Some(index),
+                        Some(RowClick::Delete) => delete = Some(index),
+                        None => {}
                     }
                 }
                 ui.add_space(6.0);
             }
         });
+        if delete.is_some() {
+            self.deleting = delete;
+        }
         {
             if select.is_some() {
                 self.plugins.open = false;
@@ -442,7 +450,7 @@ impl App {
                         return;
                     }
                 }
-                self.clear_draft();
+                self.clear_notes();
                 self.current = Some(index);
                 self.panel_over = false;
             }
@@ -963,11 +971,33 @@ impl App {
 
 /// A task in the sidebar: its status, its title, and when it started. True
 /// if clicked.
-fn task_row(ui: &mut Ui, task: &Task, selected: bool) -> bool {
+/// What you clicked in a chat's row.
+enum RowClick {
+    Open,
+    Delete,
+}
+
+/// A chat in the list. Its trash button shows where the pointer is, or on
+/// the chat you're in, and not while it runs or applies.
+fn task_row(ui: &mut Ui, task: &Task, selected: bool, can_delete: bool) -> Option<RowClick> {
     let t = theme::of(ui);
     let status = task.status();
+    let mut delete = false;
     let (row, ()) = widgets::row(ui, selected, 56.0, &task.title, |ui| {
-        let rect = ui.max_rect();
+        let full = ui.max_rect();
+        let trash = (selected || ui.rect_contains_pointer(full)) && can_delete;
+        let mut rect = full;
+        if trash {
+            rect.max.x -= 30.0;
+            let place = egui::Rect::from_min_size(
+                egui::pos2(full.right() - 28.0, full.center().y - 14.0),
+                Vec2::splat(28.0),
+            );
+            let name = format!("Delete {}", task.title);
+            delete = widgets::at(ui, place, |ui| {
+                widgets::icon_button(ui, Icon::Trash, &name).clicked()
+            });
+        }
         let dot = egui::Rect::from_min_size(rect.min + vec2(0.0, 13.0), Vec2::splat(12.0));
         widgets::at(ui, dot, |ui| widgets::status_dot(ui, status));
         let mut line = |top: f32, height: f32, text: RichText| {
@@ -994,7 +1024,13 @@ fn task_row(ui: &mut Ui, task: &Task, selected: bool) -> bool {
         }
         line(30.0, 17.0, RichText::new(about).size(12.0).color(t.text_3));
     });
-    row.clicked()
+    if delete {
+        Some(RowClick::Delete)
+    } else if row.clicked() {
+        Some(RowClick::Open)
+    } else {
+        None
+    }
 }
 
 /// A line of shortcuts, small and centered.

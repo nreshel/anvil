@@ -41,7 +41,7 @@ pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
 pub use lookup::look_up;
 pub use plugins::{
     Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
-    Store, ToolServer, Unused, Wants, look_in_folder, look_in_git, servers_in,
+    Store, ToolServer, Unused, Wants, for_conversation, look_in_folder, look_in_git, servers_in,
 };
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;

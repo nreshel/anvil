@@ -96,7 +96,7 @@ pub fn looks_like_a_plugin(path: &str) -> bool {
 pub fn plugin_added(name: &str) -> String {
     format!(
         "The plugin {name} is in Anvil now, and on for this project. It works from the user's next \
-         message on, in Ask, Agent and Auto, not in Chat. The user finds it under Plugins, at the \
+         message on, in every mode. The user finds it under Plugins, at the \
          bottom left, and can change or remove it there."
     )
 }

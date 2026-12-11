@@ -6,6 +6,7 @@
 //! in. So a burst of 100 tokens becomes one repaint, not 100 (the plan's
 //! "batch token updates once per frame", for free).
 
+use crate::app::Draft;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
@@ -53,9 +54,14 @@ pub struct SavedChat {
     applied: bool,
     #[serde(default)]
     by_hand: Vec<String>,
+    /// What you typed here and didn't send.
+    #[serde(default)]
+    draft: Draft,
 }
 
 pub struct Task {
+    /// What you typed in this chat and haven't sent, while another is shown.
+    pub draft: Draft,
     pub turns: Vec<Turn>,
     pub title: String,
     pub project: PathBuf,
@@ -142,6 +148,7 @@ impl Task {
             by_hand: Vec::new(),
             reads_only: false,
             view: Default::default(),
+            draft: Draft::default(),
         }
     }
 
@@ -167,6 +174,7 @@ impl Task {
             turns: vec![],
             applied: false,
             by_hand: vec![],
+            draft: Draft::default(),
         });
         task.sandbox = Some(sandbox);
         task.earlier = true;
@@ -197,6 +205,7 @@ impl Task {
             error: self.thread.error.clone(),
             applied: self.applied,
             by_hand: self.by_hand.clone(),
+            draft: self.draft.clone(),
         }
     }
 
@@ -248,6 +257,7 @@ impl Task {
             by_hand: saved.by_hand,
             reads_only: false,
             view: Default::default(),
+            draft: saved.draft,
         }
     }
 

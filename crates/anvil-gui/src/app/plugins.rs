@@ -463,7 +463,7 @@ impl App {
                                 self.open_project(project);
                             }
                             if self.current != Some(i) {
-                                self.clear_draft();
+                                self.clear_notes();
                             }
                             self.current = Some(i);
                             self.plugins.open = false;

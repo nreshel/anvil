@@ -6,6 +6,7 @@ use crate::widgets::Icon;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     NewTask,
+    DeleteChat,
     Stop,
     TogglePanel,
     ShowChanges,
@@ -29,6 +30,7 @@ pub enum Command {
 
 pub const COMMANDS: &[(Command, &str)] = &[
     (Command::NewTask, "New chat"),
+    (Command::DeleteChat, "Delete this chat"),
     (Command::Stop, "Stop the agent"),
     (Command::TogglePanel, "Show or hide the side panel"),
     (Command::ShowChanges, "Show the changes"),
@@ -61,7 +63,7 @@ impl Command {
     pub fn group(self) -> &'static str {
         use Command::*;
         match self {
-            NewTask | Stop => "Task",
+            NewTask | DeleteChat | Stop => "Task",
             TogglePanel | ShowChanges | ShowFiles | ShowTerminal | ShowSetup => "Side panel",
             GoToFile | SaveFile => "Files",
             Apply | Discard | UndoApply => "Changes",
@@ -83,7 +85,7 @@ impl Command {
             SaveFile => Icon::File,
             ShowTerminal => Icon::Terminal,
             ShowSetup => Icon::Sliders,
-            Discard => Icon::Trash,
+            Discard | DeleteChat => Icon::Trash,
             UndoApply => Icon::Undo,
             LoadModel => Icon::Server,
             ModeAsk => Icon::Search,

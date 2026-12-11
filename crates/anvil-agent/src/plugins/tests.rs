@@ -717,3 +717,31 @@ fn a_tool_server_is_ready_to_connect_and_asks_again_when_it_changes() {
     assert_eq!(now(&plugin), Standing::Allowed);
     assert_eq!(now(&changed), Standing::Changed);
 }
+
+/// Chat can't open files: the skills of the plugins that are on come whole.
+#[test]
+fn chat_gets_the_skills_of_the_plugins_that_are_on() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let steps = "# Japanese\n\n1. Translate the message.\n2. Ask a quiz question.";
+    let tutor = store
+        .add("Learn Japanese", "A Japanese tutor.", steps)
+        .unwrap();
+    let text = super::for_conversation(std::slice::from_ref(&tutor));
+    assert!(text.contains("Plugins the user turned on"), "{text}");
+    assert!(text.contains("The skill learn-japanese"), "{text}");
+    assert!(text.contains("A Japanese tutor."), "{text}");
+    assert!(text.contains("2. Ask a quiz question."), "{text}");
+    assert!(!text.contains("name:"), "no frontmatter: {text}");
+    assert_eq!(super::for_conversation(&[]), "");
+
+    // Past the room, a skill is named and left out, not cut.
+    let long = "Say it again. ".repeat(650);
+    let one = store.add("Big one", "Long.", &long).unwrap();
+    let two = store.add("Big two", "Long.", &long).unwrap();
+    let text = super::for_conversation(&[tutor, one, two]);
+    assert!(text.contains("2. Ask a quiz question."), "{text}");
+    assert!(text.contains("The skill big-one"), "{text}");
+    assert!(!text.contains("The skill big-two"), "{text}");
+    assert!(text.contains("Too long to use here: big-two."), "{text}");
+}

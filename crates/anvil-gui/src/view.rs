@@ -75,10 +75,14 @@ pub fn show(
 ) -> Option<Click> {
     let mut click = None;
     let edited = edited(thread);
+    let selecting = selecting(ui.ctx());
     ScrollArea::vertical()
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show_viewport(ui, |ui, viewport| {
+            if selecting {
+                scroll_while_selecting(ui);
+            }
             column(ui, COLUMN, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let width = ui.available_width();
@@ -95,11 +99,23 @@ pub fn show(
                     let height = view.heights[index];
                     let visible = height == 0.0
                         || (y + height >= viewport.min.y - MARGIN && y <= viewport.max.y + MARGIN);
-                    if visible {
+                    // While you select text, the messages out of sight are
+                    // there too, unseen: egui forgets a selection whose start
+                    // it no longer sees, and copies only what it laid out.
+                    let unseen = selecting
+                        && height > 0.0
+                        && (y + height < viewport.min.y || y > viewport.max.y);
+                    if visible || unseen {
                         let top = ui.cursor().top();
+                        let first_shape = unseen.then(|| next_shape(ui));
                         // `push_id`: widgets inside (cards you opened) keep
                         // their state per item, even as items are added.
                         ui.push_id(index, |ui| {
+                            if unseen {
+                                // Nothing out of sight can be clicked.
+                                ui.disable();
+                                ui.set_clip_rect(ui.clip_rect().expand2(vec2(0.0, 1e6)));
+                            }
                             let place = Place {
                                 first: !before.is_some_and(in_list),
                                 last: !after.is_some_and(in_list),
@@ -146,10 +162,16 @@ pub fn show(
                                 });
                             }
                         });
+                        if let Some(first) = first_shape {
+                            hide_shapes(ui, first);
+                        }
                         ui.add_space(gap(item, after));
                         view.heights[index] = (ui.cursor().top() - top).max(1.0);
                     } else {
-                        ui.add_space(height);
+                        // A scope all the same: egui names widgets by their
+                        // place among their siblings, and a selection holds
+                        // on to those names.
+                        ui.push_id(index, |ui| ui.add_space(height));
                     }
                     y += view.heights[index];
                 }
@@ -157,6 +179,60 @@ pub fn show(
             });
         });
     click
+}
+
+/// Whether you're selecting text (or have some selected).
+pub(crate) fn selecting(ctx: &egui::Context) -> bool {
+    ctx.with_plugin(|state: &mut egui::text_selection::LabelSelectionState| state.has_selection())
+        .unwrap_or(false)
+}
+
+/// Where the next shape painted in this layer goes.
+fn next_shape(ui: &Ui) -> egui::layers::ShapeIdx {
+    let layer = ui.layer_id();
+    ui.ctx()
+        .graphics_mut(|layers| layers.entry(layer).next_idx())
+}
+
+/// Hides what was painted since `first`: laid out, but out of sight.
+fn hide_shapes(ui: &Ui, first: egui::layers::ShapeIdx) {
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|layers| {
+        let list = layers.entry(layer);
+        for index in first.0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |shape| {
+                shape.clip_rect = Rect::NOTHING;
+            });
+        }
+    });
+}
+
+/// Dragging a selection past the top or bottom of the thread scrolls it,
+/// faster the farther you go.
+fn scroll_while_selecting(ui: &Ui) {
+    let shown = ui.clip_rect();
+    let (pos, dragging, dt) = ui.input(|input| {
+        let pointer = &input.pointer;
+        let started_here = pointer.press_origin().is_some_and(|at| shown.contains(at));
+        (
+            pointer.interact_pos(),
+            pointer.primary_down() && started_here,
+            input.stable_dt.min(0.1),
+        )
+    });
+    let Some(pos) = pos.filter(|_| dragging) else {
+        return;
+    };
+    let past = if pos.y < shown.top() {
+        shown.top() - pos.y
+    } else if pos.y > shown.bottom() {
+        shown.bottom() - pos.y
+    } else {
+        return;
+    };
+    let speed = (past.abs() * 12.0).clamp(240.0, 2400.0);
+    ui.scroll_with_delta(vec2(0.0, past.signum() * speed * dt));
+    ui.ctx().request_repaint();
 }
 
 /// True if one of the agent's edits went through.

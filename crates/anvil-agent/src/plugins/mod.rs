@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 
 pub use pasted::servers_in;
 pub(crate) use run::Active;
-pub use run::{HookRequest, Wants};
+pub use run::{HookRequest, Wants, for_conversation};
 pub use servers::ToolServer;
 pub use store::{Found, Origin, PluginError, Store, look_in_folder, look_in_git};
 pub(crate) use text::slug;

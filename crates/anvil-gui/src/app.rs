@@ -9,7 +9,9 @@
 //! `layout` (the window's parts), `workspace` (the side panel), `files` (its
 //! Files and Setup tabs) and `dialogs` (Ctrl+K, Settings, questions).
 
+pub use drafts::Draft;
 mod dialogs;
+mod drafts;
 mod files;
 mod layout;
 mod model_setup;
@@ -232,6 +234,12 @@ pub struct App {
     prefs: Prefs,
     tasks: Vec<Task>,
     current: Option<usize>,
+    /// The chat whose draft the composer holds (None: New chat's).
+    shown: Option<usize>,
+    /// New chat's draft, while a chat is shown.
+    new_draft: Draft,
+    /// The chat you asked to delete, until you confirm.
+    deleting: Option<usize>,
     /// The window has no room for the chat and the side panel next to each
     /// other: it shows one of them, the panel if `panel_over`.
     narrow: bool,
@@ -368,6 +376,9 @@ impl App {
                     .collect()
             },
             current: None,
+            shown: None,
+            new_draft: Draft::default(),
+            deleting: None,
             narrow: false,
             panel_over: false,
             composer: String::new(),
@@ -434,6 +445,17 @@ impl App {
                         .is_some_and(|task| Some(&task.project) == app.prefs.project.as_ref())
                 });
         }
+        if !app.demo {
+            let saved = cc
+                .storage
+                .and_then(|storage| eframe::get_value(storage, "new-draft-v1"));
+            app.new_draft = saved.unwrap_or_default();
+            // The composer starts with the shown chat's draft.
+            app.shown = None;
+            app.composer = app.new_draft.text.clone();
+            app.attachments = app.new_draft.files.clone();
+            app.sync_drafts(&cc.egui_ctx);
+        }
         if let Some(problem) = problem {
             app.error = Some(format!("{:#}", anyhow::Error::from(problem)));
         }
@@ -450,7 +472,11 @@ impl App {
         }
         if self.prefs.project.as_ref() != Some(&path) {
             self.leave_chat();
-            self.clear_draft();
+            self.clear_notes();
+            // New chat keeps what you typed, but files from the other project
+            // don't come along.
+            self.switch_draft();
+            self.attachments.clear();
             self.workspace.close_terminal();
         }
         self.prefs.projects.retain(|known| known != &path);
@@ -559,6 +585,11 @@ impl App {
     fn clear_draft(&mut self) {
         self.composer.clear();
         self.attachments.clear();
+        self.clear_notes();
+    }
+
+    /// Forgets what was about the chat you were in. Its draft stays with it.
+    fn clear_notes(&mut self) {
         self.restore = None;
         self.after = None;
         self.error = None;
@@ -771,6 +802,19 @@ impl App {
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
+            let plugins = if enabled.is_empty() {
+                Vec::new()
+            } else {
+                tokio::task::spawn_blocking(move || {
+                    store
+                        .into_iter()
+                        .flat_map(|s| s.list())
+                        .filter(|p| enabled.contains(&p.name))
+                        .collect()
+                })
+                .await
+                .map_err(|error| AgentError::Model(error.to_string()))?
+            };
             if prefs.mode == Mode::Chat {
                 let mut prompt = String::new();
                 if !context.is_empty() {
@@ -789,6 +833,11 @@ impl App {
                     vec![anvil_llm::Message::user(prompt)],
                 )
                 .map_err(failed)?;
+                if let Some(system) = request.messages.first_mut() {
+                    system
+                        .content
+                        .push_str(&anvil_agent::for_conversation(&plugins));
+                }
                 request.sampling = settings.sampling.clone();
                 let ready = match prefs.web.search() {
                     Some(web) => {
@@ -834,19 +883,6 @@ impl App {
                 let _ = events.send(AgentEvent::Done(outcome.clone()));
                 return Ok(outcome);
             }
-            let plugins = if enabled.is_empty() {
-                Vec::new()
-            } else {
-                tokio::task::spawn_blocking(move || {
-                    store
-                        .into_iter()
-                        .flat_map(|s| s.list())
-                        .filter(|p| enabled.contains(&p.name))
-                        .collect()
-                })
-                .await
-                .map_err(|error| AgentError::Model(error.to_string()))?
-            };
             let mut agent = Agent::new(client, toolbox, settings)
                 .with_context(context, attached.text)
                 .with_rule_grants(prefs.mode == Mode::Auto)
@@ -871,8 +907,9 @@ impl App {
         match command {
             Command::NewTask => {
                 self.leave_chat();
-                self.clear_draft();
+                self.clear_notes();
             }
+            Command::DeleteChat => self.deleting = self.current,
             Command::Stop => {
                 if let Some(task) = self.current_task() {
                     task.stop();
@@ -1218,6 +1255,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
         }
         self.poll();
+        self.sync_drafts(&ctx);
         self.go_on(&ctx);
         self.closing(&ctx);
         let soon = |task: &Task| task.stopping() || task.review.unsettled();
@@ -1232,6 +1270,7 @@ impl eframe::App for App {
         self.palette(&ctx);
         self.settings(&ctx);
         self.restore_dialog(&ctx);
+        self.delete_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);
@@ -1248,6 +1287,8 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if !self.demo {
+            self.stash_draft();
+            eframe::set_value(storage, "new-draft-v1", &self.new_draft);
             let chats: Vec<_> = self.tasks.iter().map(Task::saved).collect();
             eframe::set_value(storage, "chats-v1", &chats);
             eframe::set_value(storage, "selected-v1", &self.current.unwrap_or(usize::MAX));
