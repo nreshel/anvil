@@ -84,6 +84,7 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         structured_output: StructuredOutput::Schema,
         min_free_ram_gb: None,
         load_timeout_secs: None,
+        from_setup: false,
     });
     profile.model.clone_from(&model.name);
     profile.model_path = Some(model.path.clone());

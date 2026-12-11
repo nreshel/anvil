@@ -2174,7 +2174,7 @@ README ("Set up a model") says what you see; this is how it decides.
 | 118 | Settings you wrote for a model are tried before computed ones. | gpt-oss-20b keeps its 128K context and 8-bit cache. |
 | 119 | Stop after one load that takes too long. | Other settings read the same file again. On a stalling drive that made it three times. |
 | 120 | The server's port comes from 18080 to 18179. | A port the system picks is from the range it lends to every program, so it can be taken the next time. |
-| 121 | Setup opens by itself only without a usable model. | Saving its profile switches Anvil away from your `anvil.toml`, so it shouldn't offer that unasked. |
+| 121 | Setup opens by itself only without a usable model. | Whoever has one didn't ask for another. |
 | 122 | General chat is its own mode, without tools. | In Ask mode a 1.5B model looked for answers in the project's files. |
 | 123 | `Anvil.exe` contains the C runtime. | A new PC may not have it, and then Anvil can't start to say so. llama.cpp needs it too: setup checks and links to it. |
 | 124 | Unit tests use addresses that can't exist. | A mistake in one made it download a model for real. |
@@ -2277,3 +2277,4 @@ the RAM Anvil keeps free covers it.
 | 142 | A model file you choose is tuned like the rest. Only its compression stays as it is. | Its header says how much memory the context takes. The list adds what it knows about that model. |
 | 143 | If Auto's choice was deleted, the other role's model does the task. A model you chose yourself gives an error. | The task used to stop. This is checked before anything is closed, so a missing model costs nothing. Tried with a name Ollama doesn't have: gpt-oss-20b loaded in 17 s and fixed the file. |
 | 144 | Look for Ollama's models in `manifests-v2` as well as `manifests`. | Ollama 0.40 records some models only in the new folder. Here four of six names were missing. Names that share one file still count as one model. |
+| 149 | Setup's models are added to those in your `anvil.toml`. They used to replace them. | After installing one model, the others were gone from the list, and nothing said why. Each added model keeps the server and the context limits it passed its test with, so there can be two llama-servers, each at its own address. Anvil still opens one model at a time. |

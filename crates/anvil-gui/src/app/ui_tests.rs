@@ -731,7 +731,6 @@ fn model_setup_opens_from_settings_and_can_be_skipped() {
     harness.get_by_label("Skip for now").click();
     frames(&mut harness, 3);
     assert!(harness.state().prefs.setup_seen);
-    assert!(!harness.state().prefs.use_setup_models);
     harness.state_mut().settings_open = true;
     frames(&mut harness, 3);
     harness.get_by_label("Set up a model…").click();
@@ -810,7 +809,7 @@ fn installs_a_chat_model_through_the_wizard_and_reopens_the_profile() {
         .unwrap_or_else(|| h.get_by_label("Test model"));
     button.click();
     let started = Instant::now();
-    while !h.state().prefs.use_setup_models {
+    while h.query_by_label("Done").is_none() {
         assert!(
             started.elapsed() < Duration::from_secs(420),
             "model setup did not finish"
@@ -839,10 +838,10 @@ fn installs_a_chat_model_through_the_wizard_and_reopens_the_profile() {
         App::new(cc, options(), tokio::runtime::Runtime::new().unwrap())
     });
     assert!(restored.state().model_setup.is_none());
-    assert_eq!(
-        restored.state().config.as_ref().unwrap().1,
-        home.join("anvil.toml")
-    );
+    // Beside the models of this repository's anvil.toml.
+    let (config, _) = restored.state().config.as_ref().unwrap();
+    assert!(config.profiles["local-chat"].from_setup);
+    assert!(config.profiles.contains_key("gpt-oss-20b"));
     let route = restored.state().roles().unwrap();
     assert_eq!(route.everyday, "local-chat");
     assert_eq!(restored.state().next_profile().unwrap(), route.everyday);
