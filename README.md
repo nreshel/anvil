@@ -12,8 +12,9 @@ app, with llama.cpp's `llama-server` or Ollama running the model.
 - **One window for the work:** chats you can rewind, attachments, a file editor, a terminal,
   and plugins with skills, commands and hooks.
 
-**Status:** a learning project, built and tested on Windows. It's written for macOS too, but hasn't
-been tried on a Mac yet. [LEARNING.md](LEARNING.md) has what we learned and decided.
+**Status:** a learning project, built and used on Windows. On macOS it builds, opens, sets up a model
+and passes its tests on GitHub's Macs (Apple silicon), but nobody has worked with it there yet.
+[LEARNING.md](LEARNING.md) has what we learned and decided.
 
 ## See it work
 

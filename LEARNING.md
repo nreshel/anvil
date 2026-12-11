@@ -2281,7 +2281,12 @@ the RAM Anvil keeps free covers it.
 ## Anvil on a Mac (2026-12-10)
 
 The Mac branch had the build script and settings for Ollama. Merged with everything since, this is
-what a Mac needed. It was found by reading Anvil's code and its libraries' code, not by running it.
+what a Mac needed. Most of it was found by reading Anvil's code and its libraries' code. Then one of
+GitHub's Macs (a virtual M1 with 7 GB) built Anvil, ran its tests and opened it
+(`.github/workflows/mac.yml`). That found what reading hadn't: setup had no model to offer there, and
+showed an empty list without saying why. Now it downloads llama.cpp and Qwen3.5 0.8B there, and the
+model passes both tests. The virtual GPU wrote only 3.5 tokens/s, so a chat reply took too long and
+setup moved that model to the processor by itself: 40 tokens/s. A real Mac's GPU is still unmeasured.
 
 ### Concepts
 
@@ -2299,3 +2304,4 @@ what a Mac needed. It was found by reading Anvil's code and its libraries' code,
 | 146 | Commands and the Terminal tab use a login shell there. | See above. |
 | 147 | The menu's Quit closes the window instead of ending the app. | It ended Anvil before it could ask about unsaved edits. Quit in the Dock still does: the window's library decides that. |
 | 148 | The Mac app writes its settings for Ollama only if Ollama has one of their models. | Otherwise model setup is more use than a file naming models you don't have. |
+| 150 | On Apple's chips, setup keeps 1.25 GiB beside the model and its context, not 2.25. | The larger figure is mostly what Windows needs to serve a graphics card. Measured on the M1 with two small models: 0.6 GiB, and up to half a GiB more for earlier conversations. |
