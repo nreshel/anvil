@@ -35,11 +35,15 @@ install -m 755 "$binary" "$contents/MacOS/Anvil"
 cp crates/anvil-gui/fonts/*.txt "$resources/"
 ln -s /Applications "$stage/Applications"
 
+# Mac icons have a margin: the shape fills 824 of 1024 pixels.
+picture="$work/Anvil.png"
+sips -z 824 824 scripts/packaging/Anvil.png --out "$picture" >/dev/null
+sips --padToHeightWidth 1024 1024 "$picture" >/dev/null
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" scripts/packaging/Anvil.png \
+    sips -z "$size" "$size" "$picture" \
         --out "$icons/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
-    sips -z "$double" "$double" scripts/packaging/Anvil.png \
+    sips -z "$double" "$double" "$picture" \
         --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$resources/Anvil.icns"
