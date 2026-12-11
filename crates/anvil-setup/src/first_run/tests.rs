@@ -169,7 +169,6 @@ fn of_two_models_about_as_good_the_faster_one_wins() {
 /// The list that comes with Anvil, on computers people have. It changes with
 /// every release, so this holds it to what must stay true.
 #[test]
-#[cfg(not(target_os = "macos"))]
 fn ordinary_computers_get_a_usable_first_choice() {
     let dir = tempfile::tempdir().unwrap();
     let runtimes: Runtimes = serde_json::from_str(include_str!("runtimes.json")).unwrap();
@@ -177,18 +176,31 @@ fn ordinary_computers_get_a_usable_first_choice() {
     scan.list = list::current(dir.path(), false, &runtimes.architectures).unwrap();
     scan.disk = 100 * GIB;
     // RAM and graphics memory in GiB, and RAM speed in GB/s.
-    for (ram, vram, speed) in [
-        (8, 0, 20.0),
-        (16, 0, 35.0),
-        (16, 4, 35.0),
-        (16, 8, 50.0),
-        (32, 0, 75.0),
-        (32, 12, 75.0),
-        (32, 16, 75.0),
-        (64, 24, 80.0),
-        (128, 32, 80.0),
-    ] {
-        (scan.ram, scan.available) = (ram * GIB, ram * GIB * 65 / 100);
+    let computers: &[(u64, u64, f64)] = if UNIFIED {
+        &[
+            (8, 0, 60.0),
+            (16, 0, 100.0),
+            (24, 0, 120.0),
+            (36, 0, 150.0),
+            (64, 0, 400.0),
+        ]
+    } else {
+        &[
+            (8, 0, 20.0),
+            (16, 0, 35.0),
+            (16, 4, 35.0),
+            (16, 8, 50.0),
+            (32, 0, 75.0),
+            (32, 12, 75.0),
+            (32, 16, 75.0),
+            (64, 24, 80.0),
+            (128, 32, 80.0),
+        ]
+    };
+    for &(ram, vram, speed) in computers {
+        // macOS itself leaves about half of 8 GB.
+        let free = if UNIFIED { 50 } else { 65 };
+        (scan.ram, scan.available) = (ram * GIB, ram * GIB * free / 100);
         (scan.vram, scan.gpu_speed) = (vram * GIB * 9 / 10, gpu_speed(vram * GIB));
         scan.ram_speed = speed * 1e9;
         for purpose in [Purpose::Chat, Purpose::Coding] {

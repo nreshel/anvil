@@ -14,8 +14,10 @@ use super::*;
 const WORKSPACE: u64 = GIB / 2;
 /// RAM llama-server takes for itself, whatever the model: most of it for the
 /// graphics card, and what `install::limits` lets it remember. Measured: 1.6 to
-/// 1.7 GiB with granite 4.2 3b on the card, divided, and in RAM.
-pub(super) const OVERHEAD: u64 = 7 * GIB / 4;
+/// 1.7 GiB with granite 4.2 3b on the card, divided, and in RAM. Apple's chips
+/// have no card to serve: with `WORKSPACE`, 0.6 GiB there (Qwen3.5 0.8B and
+/// granite 4.2 3b), and half a GiB of earlier conversations once there are some.
+pub(super) const OVERHEAD: u64 = if UNIFIED { 3 * GIB / 4 } else { 7 * GIB / 4 };
 /// Contexts to try. Without a GPU, reading a longer prompt than `USEFUL` would
 /// take minutes.
 const CONTEXTS: [u32; 4] = [32768, 16384, USEFUL, SMALLEST];
