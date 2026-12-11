@@ -40,7 +40,7 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
       - name: Check the code
         if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
       - name: Open the app and quit it
         if: ${{ !cancelled() }}
         run: |
@@ -65,6 +65,9 @@ jobs:
           fi
           # Through the window's close button, which asks about unsaved edits.
           grep "CloseRequested" "$out/anvil.log"
+      - name: Measure (temporary)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/mac-measure.py "$RUNNER_TEMP/measure"
       - name: Set up a model
         if: ${{ !cancelled() }}
         run: cargo test -p anvil-setup --test first_run --locked -- --ignored --nocapture

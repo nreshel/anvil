@@ -52,7 +52,8 @@ fn fixture(dir: &Path) -> Assessment {
         available: 12 * GIB,
         vram: 8 * GIB,
         gpu_speed: gpu_speed(8 * GIB),
-        ram_speed: 60e9,
+        // On a Mac it's the GPU's memory too, and faster.
+        ram_speed: if UNIFIED { gpu_speed(8 * GIB) } else { 60e9 },
         disk: 25 * GIB,
         installed_runtime: None,
         installed_is_current: true,
@@ -251,12 +252,13 @@ fn the_estimate_matches_a_measured_computer() {
     let shape = model.about.shape.as_mut().unwrap();
     (shape.expert_share, shape.experts_used) = (0.914, 0.125);
     (shape.cache_per_token, shape.cache_fixed) = (24576, 15_728_640);
-    let outlook = scan.outlook(&Candidate::Existing(model), Purpose::Coding);
-    #[cfg(not(target_os = "macos"))]
-    {
-        assert_eq!(outlook.place, Place::Gpu);
-        assert!((80.0..100.0).contains(&outlook.speed), "{outlook:?}");
+    if UNIFIED {
+        // All memory is the GPU's there.
+        (scan.available, scan.ram_speed) = (15 * GIB, scan.gpu_speed);
     }
+    let outlook = scan.outlook(&Candidate::Existing(model), Purpose::Coding);
+    assert_eq!(outlook.place, Place::Gpu);
+    assert!((80.0..100.0).contains(&outlook.speed), "{outlook:?}");
     assert!(ram_speed() > 1e9);
 }
 
@@ -268,8 +270,12 @@ fn tables_stay_in_ram() {
     let mut model = local(dir.path(), "tables", 9.0);
     model.about.shape.as_mut().unwrap().table_share = 4.0 / 9.0;
     let candidate = Candidate::Existing(model);
+    if UNIFIED {
+        // Where the GPU's memory is RAM, all of it does.
+        assert!(scan.problem(&candidate).is_some());
+        return;
+    }
     assert_eq!(scan.problem(&candidate), None);
-    #[cfg(not(target_os = "macos"))]
     assert_eq!(scan.outlook(&candidate, Purpose::Chat).place, Place::Gpu);
     // But the tables need RAM, however large the card.
     (scan.vram, scan.available) = (24 * GIB, 7 * GIB);

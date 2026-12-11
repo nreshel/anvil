@@ -727,6 +727,8 @@ fn model_setup_opens_from_settings_and_can_be_skipped() {
     assert!(
         harness.query_by_label("Download and test").is_some()
             || harness.query_by_label("Test model").is_some()
+            // This may be a computer with very little memory.
+            || harness.query_by_label_contains("enough memory").is_some()
     );
     harness.get_by_label("Skip for now").click();
     frames(&mut harness, 3);

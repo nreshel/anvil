@@ -224,6 +224,9 @@ impl App {
 /// Where the scores come from. Its license asks for this credit.
 const ARENA: &str = "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset";
 
+const NOTHING_FITS: &str = "This computer doesn't have enough memory for the models Anvil knows. \
+                            You can still try a small model file of your own.";
+
 #[derive(PartialEq)]
 enum Choice {
     Test,
@@ -381,14 +384,20 @@ impl Setup {
     }
 
     fn model_choices(&mut self, ui: &mut egui::Ui, scan: &Assessment) {
-        ui.label(format!("{}  ·  {}", scan.cpu, scan.gpu));
+        // Apple's chips are both.
+        let one_chip = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        if one_chip {
+            ui.label(&scan.cpu);
+        } else {
+            ui.label(format!("{}  ·  {}", scan.cpu, scan.gpu));
+        }
         ui.weak(format!(
             "{} RAM available of {}  ·  {} free on disk",
             size(scan.available),
             size(scan.ram),
             size(scan.disk)
         ));
-        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        if one_chip {
             ui.weak("CPU and GPU share unified memory");
         } else if scan.vram > 0 {
             ui.weak(format!("{} graphics memory available", size(scan.vram)));
@@ -474,6 +483,9 @@ impl Setup {
                     size(*missing)
                 ));
             }
+        }
+        if self.choices.is_empty() {
+            ui.label(NOTHING_FITS);
         }
         if ui.link("Choose a GGUF file…").clicked()
             && let Some(path) = rfd::FileDialog::new()
