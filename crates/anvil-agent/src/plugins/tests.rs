@@ -344,6 +344,54 @@ fn a_new_plugin_starts_with_one_skill() {
     ));
 }
 
+#[test]
+fn a_skill_the_model_wrote_becomes_a_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let about = "Teaches Japanese: words, grammar and quizzes.";
+    let steps = "# Japanese\n\n1. Ask what they know.\n---\n2. Teach five words.";
+    let plugin = store.add("Learn Japanese", about, steps).unwrap();
+    assert_eq!(
+        (plugin.name.as_str(), plugin.problem),
+        ("learn-japanese", None)
+    );
+    assert_eq!(plugin.description, about);
+    let skill = &plugin.skills[0];
+    assert_eq!(
+        (skill.name.as_str(), skill.description.as_str()),
+        ("learn-japanese", about)
+    );
+    assert!(skill.offered && skill.typed);
+    let file = std::fs::read_to_string(plugin.dir.join(&skill.path)).unwrap();
+    assert_eq!(super::body(&file), steps);
+
+    let long = "x".repeat(12_001);
+    for (name, about, steps, error) in [
+        (
+            "learn japanese",
+            about,
+            steps,
+            PluginError::Taken("learn-japanese".into()),
+        ),
+        ("??", about, steps, PluginError::Name),
+        (
+            "new",
+            about,
+            long.as_str(),
+            PluginError::TooLong("skill", 12_000),
+        ),
+        (
+            "new",
+            &long[..501],
+            steps,
+            PluginError::TooLong("description", 500),
+        ),
+    ] {
+        assert_eq!(store.add(name, about, steps).unwrap_err(), error);
+    }
+    assert_eq!(store.list().len(), 1);
+}
+
 fn git(root: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .args(["-c", "user.name=anvil", "-c", "user.email=anvil@localhost"])

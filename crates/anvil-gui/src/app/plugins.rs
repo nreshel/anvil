@@ -267,7 +267,7 @@ impl App {
     }
 
     /// A plugin that was just added: on in `project`, and its page open.
-    fn use_plugin(&mut self, name: &str, project: Option<PathBuf>) {
+    pub(super) fn use_plugin(&mut self, name: &str, project: Option<PathBuf>) {
         if let Some(project) = project {
             let enabled = &mut self.prefs.plugins.enabled;
             enabled.entry(project).or_default().insert(name.into());

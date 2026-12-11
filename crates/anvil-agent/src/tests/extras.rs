@@ -384,3 +384,135 @@ async fn a_conversation_looks_things_up_before_it_answers() {
     let ready = crate::look_up(&backend, web, &settings, request, &events, &cancel);
     assert_eq!(ready.await.unwrap().unwrap().messages[1].content, "Hi");
 }
+
+/// A plugin as the model sends it, with a head on the skill as in a file.
+const NEW_PLUGIN: &str = r##"{"tool": "add_plugin", "name": "Learn Japanese",
+    "description": "Teaches\nJapanese.",
+    "instructions": "---\nname: x\n---\n\n# Japanese\n\nTeach five words."}"##;
+
+/// Runs `task` with a place for new plugins, in `home`.
+async fn play_adding(
+    home: &Path,
+    task: &str,
+    approval: Approval,
+    approve: bool,
+    replies: Vec<ChatResponse>,
+) -> Run {
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(replies);
+    let settings = Settings {
+        approval,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_store(Some(crate::Store::at(home)));
+    let answers = Answers {
+        approve,
+        ..Answers::default()
+    };
+    listen(agent, task, requests, answers).await
+}
+
+#[tokio::test]
+async fn the_model_adds_a_plugin_once_you_agree() {
+    // Even when nothing else asks.
+    for approval in [Approval::Ask, Approval::Auto, Approval::Full] {
+        let home = tempfile::tempdir().unwrap();
+        let task = "Add a Plugin to yourself for learning Japanese";
+        let replies = || vec![says(PLAN), says(NEW_PLUGIN), says(DONE)];
+        let run = play_adding(home.path(), task, approval, false, replies()).await;
+        assert_eq!(run.log[2], "approval add_plugin");
+        assert!(
+            run.told(2).starts_with("The user said no"),
+            "{}",
+            run.told(2)
+        );
+        let store = crate::Store::at(home.path());
+        assert!(store.list().is_empty());
+
+        let run = play_adding(home.path(), task, approval, true, replies()).await;
+        assert_eq!(
+            run.log[1..4],
+            [
+                "step 1 add_plugin",
+                "approval add_plugin",
+                "result add_plugin ok"
+            ]
+        );
+        assert!(offered(&run, 1).contains(&"add_plugin".to_string()));
+        assert!(
+            run.requests[0].messages[0]
+                .content
+                .contains("use add_plugin")
+        );
+        let told = run.told(2);
+        assert!(
+            told.contains("The plugin learn-japanese is in Anvil now"),
+            "{told}"
+        );
+        let plugin = store.list().remove(0);
+        let skill = std::fs::read_to_string(plugin.dir.join(&plugin.skills[0].path)).unwrap();
+        assert_eq!(
+            skill,
+            "---\nname: learn-japanese\ndescription: Teaches Japanese.\n---\n\n# Japanese\n\nTeach \
+             five words.\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn you_are_only_asked_about_a_plugin_that_can_be_added() {
+    let home = tempfile::tempdir().unwrap();
+    crate::Store::at(home.path())
+        .create("Learn Japanese")
+        .unwrap();
+    let empty = r#"{"tool": "add_plugin", "name": "x", "description": "x", "instructions": " "}"#;
+    let replies = vec![says(PLAN), says(NEW_PLUGIN), says(empty), says(DONE)];
+    let run = play_adding(home.path(), "Add a plugin", Approval::Auto, true, replies).await;
+    assert!(
+        !run.log.contains(&"approval add_plugin".to_string()),
+        "{:?}",
+        run.log
+    );
+    assert!(
+        run.told(2).contains("learn-japanese is installed already"),
+        "{}",
+        run.told(2)
+    );
+    assert!(
+        run.told(3).contains("instructions must not be empty"),
+        "{}",
+        run.told(3)
+    );
+}
+
+#[tokio::test]
+async fn adding_plugins_is_only_offered_where_it_makes_sense() {
+    let home = tempfile::tempdir().unwrap();
+    let replies = || vec![says(PLAN), says(NEW_PLUGIN), says(DONE)];
+    // Another task never hears of it.
+    let run = play_adding(home.path(), "Fix the bug", Approval::Auto, true, replies()).await;
+    assert!(!offered(&run, 1).contains(&"add_plugin".to_string()));
+    assert!(!run.requests[0].messages[0].content.contains("plugin"));
+    assert!(
+        run.told(2).contains("unknown variant `add_plugin`"),
+        "{}",
+        run.told(2)
+    );
+    // One that may only read says how you can get it.
+    let run = play_adding(
+        home.path(),
+        "Add a plugin",
+        Approval::ReadOnly,
+        true,
+        replies(),
+    )
+    .await;
+    assert!(!offered(&run, 1).contains(&"add_plugin".to_string()));
+    assert!(
+        run.requests[0].messages[0]
+            .content
+            .contains("choose Agent or Auto")
+    );
+    assert!(crate::Store::at(home.path()).list().is_empty());
+}

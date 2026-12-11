@@ -999,7 +999,8 @@ async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
         };
         listen(agent, "/fix a.txt", requests, answers)
     };
-    let read = r#"{"tool": "read_file", "path": "@docs/skills/tips/SKILL.md"}"#;
+    // Without the `@`, as small models write it.
+    let read = r#"{"tool": "read_file", "path": "docs/skills/tips/SKILL.md"}"#;
     let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
     let write = r#"{"tool": "edit", "path": "docs.txt", "search": "", "replace": "Docs."}"#;
 
@@ -1033,6 +1034,9 @@ async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
     // The folder in the skill's text is filled in, with a path that works.
     assert!(!run.told(2).contains("CLAUDE_SKILL_DIR"));
     assert!(run.told(2).contains("more.md too."));
+    // It's for the model to follow; and it has no files to look for.
+    assert!(run.told(2).contains("Follow them yourself now"));
+    assert!(!run.told(2).contains("Files it names"), "{}", run.told(2));
     assert!(run.told(3).contains("a.txt was changed again"));
     assert!(run.told(4).contains("Write docs.txt"));
     let text = std::fs::read_to_string(project.join("a.txt")).unwrap();

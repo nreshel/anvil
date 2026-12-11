@@ -67,6 +67,26 @@ pub const LOOK_UP_MORE: &str =
 pub const LOOKED_UP: &str = "Now answer the user's message in plain words, not JSON. Use what you \
      found, and give the addresses it came from.";
 
+/// Added to the system prompt when the task is about plugins.
+pub const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you run in: skills, which \
+     are how-tos that you read when a task needs them. If the user wants one in Anvil, or in you, \
+     use add_plugin and write the whole skill yourself, as orders to yourself (\"Ask the user \
+     ...\"), not as a text about the plugin. Never make it as a file in the project: Anvil doesn't \
+     look there. If the project has the skill as a file already, read that and pass on what it \
+     says. A plugin for another program is ordinary work in the project.";
+/// The same, in a task that may not change anything.
+pub const NO_PLUGIN: &str = "\n- You can't add a plugin to Anvil in this mode. If the user wants that, \
+     tell them to choose Agent or Auto below the message box and ask again.";
+
+/// What the model hears once a plugin is in.
+pub fn plugin_added(name: &str) -> String {
+    format!(
+        "The plugin {name} is in Anvil now, and on for this project. It works from the user's next \
+         message on, in Ask, Agent and Auto, not in Chat. The user finds it under Plugins, at the \
+         bottom left, and can change or remove it there."
+    )
+}
+
 /// Added to the system prompt when plugins bring tools.
 pub fn extra_tools(names: &[&str]) -> String {
     format!(

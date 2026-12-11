@@ -84,11 +84,13 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last two aren't in this type's schema, and serde never reads
-    // one. A run offers them only if you switched them on; then the agent adds
-    // their schemas and reads them itself.
+    // `skip`: the last three aren't in this type's schema, and serde never reads
+    // one. A run offers them only if you switched them on (or ask for a plugin);
+    // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
     Web(WebCall),
+    #[serde(skip)]
+    Plugin(PluginCall),
     #[serde(skip)]
     Extra(ExtraCall),
 }
@@ -113,6 +115,7 @@ impl Serialize for ToolCall {
             } => json!({"path": path, "search": search, "replace": replace}),
             Self::RunCommand { command } => json!({"command": command}),
             Self::Web(call) => return call.serialize(serializer),
+            Self::Plugin(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
         };
         let mut call = Map::new();
@@ -148,6 +151,24 @@ pub enum WebCall {
     },
 }
 
+/// Changing Anvil itself, if the task is about plugins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PluginCall {
+    /// Add a plugin with one skill to Anvil, the app you run in. The user sees
+    /// all of it and decides.
+    AddPlugin {
+        /// A short name, like "spanish-practice".
+        name: String,
+        /// What the skill is for and when to use it, in one sentence. You pick
+        /// skills by this later.
+        description: String,
+        /// The whole skill, in Markdown: orders to yourself for when it's used,
+        /// like "Translate what the user writes", step by step.
+        instructions: String,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -175,6 +196,7 @@ impl ToolCall {
             Self::RunCommand { .. } => "run_command",
             Self::Web(WebCall::WebSearch { .. }) => "web_search",
             Self::Web(WebCall::WebRead { .. }) => "web_read",
+            Self::Plugin(PluginCall::AddPlugin { .. }) => "add_plugin",
             Self::Extra(call) => &call.name,
         }
     }
@@ -247,6 +269,15 @@ impl ToolCall {
             Self::RunCommand { command } => require_text("command", command),
             Self::Web(WebCall::WebSearch { query }) => require_text("query", query),
             Self::Web(WebCall::WebRead { url, .. }) => require_text("url", url),
+            Self::Plugin(PluginCall::AddPlugin {
+                name,
+                description,
+                instructions,
+            }) => {
+                require_text("name", name)?;
+                require_text("description", description)?;
+                require_text("instructions", instructions)
+            }
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
         }

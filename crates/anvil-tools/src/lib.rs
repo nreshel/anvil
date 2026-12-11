@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-pub use call::{ExtraCall, ToolCall, WebCall};
+pub use call::{ExtraCall, PluginCall, ToolCall, WebCall};
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;
 pub use list::project_files;
@@ -111,6 +111,13 @@ impl Toolbox {
         self.root.dir()
     }
 
+    /// The file `read_file` shows for `path`, as the model sees it:
+    /// "src/main.rs", or "@name/..." for a plugin's.
+    pub fn shown(&self, path: &str) -> String {
+        let found = self.root.resolve_to_read(path);
+        found.map_or_else(|_| path.to_string(), |path| path.shown)
+    }
+
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -173,10 +180,9 @@ impl Toolbox {
                 command::run_command(root, settings, command, cancel).await
             }
             // These don't work in the project folder; the agent runs them.
-            ToolCall::Web(_) | ToolCall::Extra(_) => Err(ToolError::Rejected(format!(
-                "{} isn't available here",
-                call.name()
-            ))),
+            ToolCall::Web(_) | ToolCall::Plugin(_) | ToolCall::Extra(_) => Err(
+                ToolError::Rejected(format!("{} isn't available here", call.name())),
+            ),
         }
     }
 }

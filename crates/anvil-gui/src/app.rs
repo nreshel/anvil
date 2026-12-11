@@ -734,6 +734,7 @@ impl App {
             .cloned()
             .unwrap_or_default();
         let store = self.plugins.store.clone();
+        let new_plugins = store.clone();
         let source = project.clone();
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
@@ -851,7 +852,8 @@ impl App {
                 .with_rule_grants(prefs.mode == Mode::Auto)
                 .with_project(&source)
                 .with_web(prefs.web.search())
-                .with_plugins(plugins, prefs.plugins.choices);
+                .with_plugins(plugins, prefs.plugins.choices)
+                .with_store(new_plugins);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -1130,8 +1132,11 @@ impl App {
             tools: self.prefs.plugins.tools.clone(),
         };
         let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
+        let mut added = Vec::new();
         for (index, task) in self.tasks.iter_mut().enumerate() {
             task.poll(&always, &self.handle);
+            let new = task.thread.plugins.drain(..);
+            added.extend(new.map(|name| (name, task.project.clone())));
             let finished = task.review.poll();
             match finished {
                 Some(Finished::Loaded) => {
@@ -1188,6 +1193,9 @@ impl App {
                     "git ignores {files}, so this edit stays in the sandbox: applying won't bring it to your project."
                 ));
             }
+        }
+        for (name, project) in added {
+            self.use_plugin(&name, Some(project));
         }
         for desk in &mut self.workspace.desks {
             desk.stale |= read.contains(&desk.root);

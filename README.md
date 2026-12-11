@@ -388,7 +388,9 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   restore button below a message to rewind the chat and pending sandbox to just before
   that message. Applied and direct project edits stay in place.
 - **Plugins** sits above Settings. Use **Add plugin** to review a folder or Git repository,
-  or create a starter skill. The plug button in the composer switches plugins on for
+  or create a starter skill. Or ask for one in the chat, in Agent or Auto: the model writes
+  the skill, you see all of it, and it's added and switched on for the project if you agree.
+  It asks every time. The plug button in the composer switches plugins on for
   the current project. Type `/` to see available commands and skills. A hook asks in
   chat before its first run and again if its approved code changes. Use **Read script**
   to inspect it before deciding. A plugin can also bring tools: see

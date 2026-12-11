@@ -15,7 +15,7 @@ pub(crate) fn read_file(
     start_line: Option<u32>,
     end_line: Option<u32>,
 ) -> Result<ToolOutput, ToolError> {
-    let path = root.resolve(path)?;
+    let path = root.resolve_to_read(path)?;
     let bytes = read_bytes(root, &path)?;
     // Not valid UTF-8? Show it anyway, with � for the bad bytes: reading is
     // harmless. (edit is stricter: it refuses, so it can't corrupt the file.)

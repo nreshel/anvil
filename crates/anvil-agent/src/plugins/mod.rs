@@ -34,6 +34,7 @@ pub(crate) use run::Active;
 pub use run::{HookRequest, Wants};
 pub use servers::ToolServer;
 pub use store::{Found, Origin, PluginError, Store, look_in_folder, look_in_git};
+pub(crate) use text::slug;
 
 /// The most files a plugin may have, and the most they may hold together.
 pub(crate) const MAX_FILES: usize = 2000;
@@ -247,9 +248,15 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Search { .. } => SEARCH,
         ToolCall::Web(WebCall::WebSearch { .. }) => WEB_SEARCH,
         ToolCall::Web(WebCall::WebRead { .. }) => WEB_READ,
+        ToolCall::Plugin(_) => &["add_plugin"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],
     }
+}
+
+/// A skill's text without the head its file starts with.
+pub(crate) fn body(skill: &str) -> &str {
+    text::split(skill.trim()).1.trim()
 }
 
 impl Plugin {

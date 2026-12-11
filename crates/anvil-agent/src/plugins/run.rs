@@ -20,8 +20,11 @@ use crate::{AgentEvent, Events};
 /// Characters of standing instructions from all plugins together, of one
 /// skill, and of the list the model picks skills from.
 const ALWAYS: usize = 6000;
-const SKILL: usize = 12_000;
+pub(super) const SKILL: usize = 12_000;
 const OFFERS: usize = 2000;
+/// After a skill that was read: small models look for a way to "run" it.
+const FOLLOW: &str = "\nThat's the whole skill: steps for you. Follow them yourself now, with the tools you \
+     have; there's nothing to start or install.";
 /// Characters of one hook's output that reach the model.
 const FEEDBACK: usize = 3000;
 
@@ -222,7 +225,7 @@ impl Active {
         let body: String = body.chars().take(SKILL).collect();
         let body = fill(&body, plugin, &skill.path, toolbox);
         Some(format!(
-            "\nThe skill {}, to follow for this task. {}\n{body}\n",
+            "\nThe skill {}, to follow for this task.{}\n{body}\n",
             skill.name,
             place(plugin, &skill.path, toolbox)
         ))
@@ -241,7 +244,8 @@ impl Active {
         };
         *shown = fill(shown, plugin, file, toolbox);
         if file.ends_with("SKILL.md") {
-            shown.push_str(&format!("\n{}", place(plugin, file, toolbox)));
+            shown.push_str(&place(plugin, file, toolbox));
+            shown.push_str(FOLLOW);
         }
     }
 
@@ -509,11 +513,17 @@ fn implied(task: &str, name: &str) -> bool {
 }
 
 /// Where a skill's own files are, for read_file and for commands.
+///
+/// Nothing if the skill has no other files: then it only sends a small model
+/// looking for some.
 fn place(plugin: &Plugin, path: &str, toolbox: &Toolbox) -> String {
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    if text::children(&plugin.dir.join(folder)).len() < 2 {
+        return String::new();
+    }
     let slash = if folder.is_empty() { "" } else { "/" };
     format!(
-        "Files it names are in @{}{slash}{folder} (read_file); in a command line, that folder \
+        "\nFiles it names are in @{}{slash}{folder} (read_file); in a command line, that folder \
          is {}",
         plugin.name,
         shell_path(&toolbox.settings().shell, &plugin.dir.join(folder))
@@ -579,6 +589,7 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
             ),
             ToolCall::Web(WebCall::WebSearch { query }) => ("WebSearch", json!({"query": query})),
             ToolCall::Web(WebCall::WebRead { url, .. }) => ("WebFetch", json!({"url": url})),
+            ToolCall::Plugin(call) => ("add_plugin", json!(call)),
             ToolCall::Extra(call) => {
                 extra = format!("mcp__{}", call.name);
                 (extra.as_str(), json!(call.arguments))

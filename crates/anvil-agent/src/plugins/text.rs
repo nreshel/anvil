@@ -32,7 +32,7 @@ pub(super) fn children(dir: &Path) -> Vec<PathBuf> {
 /// A name a plugin can have: up to 64 small letters, digits, `.` and `-`.
 /// Others are turned into one ("My Plugin" is "my-plugin"); None if nothing
 /// is left, or Windows keeps the name for itself ("con").
-pub(super) fn slug(name: &str) -> Option<String> {
+pub(crate) fn slug(name: &str) -> Option<String> {
     let mut slug = String::new();
     for c in name.trim().to_lowercase().chars() {
         let c = if c.is_ascii_alphanumeric() || c == '.' {

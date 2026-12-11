@@ -170,6 +170,21 @@ impl ProjectRoot {
         Ok(ProjectPath { full, shown })
     }
 
+    /// [`Self::resolve`], for reading: small models leave out the `@` of a
+    /// plugin's file. If the project has no such file, they mean the plugin's.
+    pub(crate) fn resolve_to_read(&self, given: &str) -> Result<ProjectPath, ToolError> {
+        let path = self.resolve(given)?;
+        if path.full.exists() {
+            return Ok(path);
+        }
+        let plugins = self.resolve(&format!("@{}", path.shown));
+        let plugins = plugins.ok().filter(|path| {
+            let in_one = self.folders.iter().any(|f| path.full.starts_with(&f.dir));
+            in_one && path.full.exists()
+        });
+        Ok(plugins.unwrap_or(path))
+    }
+
     /// How the model sees a path that a tool found on disk (search results).
     pub fn shown_for(&self, full: &Path) -> String {
         for folder in &self.folders {
@@ -490,6 +505,17 @@ mod tests {
             assert_eq!(path.full, full, "{given}");
         }
         assert_eq!(tools.root.resolve("@teacher").unwrap().shown, "@teacher");
+        // Without the `@`: only to read, and only if the project has no such file.
+        let short = "teacher/skills/tips.md";
+        assert_eq!(tools.shown(short), "@teacher/skills/tips.md");
+        assert_eq!(
+            tools.shown("teacher/skills/other.md"),
+            "teacher/skills/other.md"
+        );
+        assert_eq!(tools.root.resolve(short).unwrap().shown, short);
+        std::fs::create_dir_all(fx.dir.path().join("teacher/skills")).unwrap();
+        std::fs::write(fx.dir.path().join(short), "mine").unwrap();
+        assert_eq!(tools.shown(short), short);
         assert_eq!(
             tools.root.resolve("@teachers/x").unwrap().full,
             fx.dir.path().join("@teachers").join("x")

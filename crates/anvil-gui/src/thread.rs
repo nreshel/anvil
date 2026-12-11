@@ -11,7 +11,7 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{ExtraCall, ToolCall, WebCall};
+use anvil_tools::{ExtraCall, PluginCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -76,6 +76,8 @@ pub enum About {
     },
     /// A web page, at an address nobody mentioned.
     Page,
+    /// A new plugin for Anvil. What's asked about is its whole skill.
+    Plugin { name: String, description: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +143,8 @@ pub struct Thread {
     pub budget: Budget,
     /// Files the sandbox saved changes to, in the order first seen.
     pub changed: Vec<String>,
+    /// Plugins the model added that still have to be switched on.
+    pub plugins: Vec<String>,
     /// Set by a new snapshot: the Changes panel should reload.
     pub changes_stale: bool,
     pub outcome: Option<Outcome>,
@@ -328,6 +332,17 @@ impl Thread {
                         },
                     ),
                     ToolCall::Web(WebCall::WebRead { url, .. }) => (url.clone(), About::Page),
+                    ToolCall::Plugin(PluginCall::AddPlugin {
+                        name,
+                        description,
+                        instructions,
+                    }) => (
+                        instructions.clone(),
+                        About::Plugin {
+                            name: name.clone(),
+                            description: description.clone(),
+                        },
+                    ),
                     _ => (describe_call(&call), About::Project),
                 };
                 let command = match call {
@@ -348,6 +363,11 @@ impl Thread {
                     && !self.changed.contains(path)
                 {
                     self.changed.push(path.clone());
+                }
+                if let ToolCall::Plugin(PluginCall::AddPlugin { name, .. }) = &call
+                    && result.is_ok()
+                {
+                    self.plugins.push(name.clone());
                 }
                 if let Some(card) = self.running_card() {
                     match result {

@@ -30,7 +30,7 @@ use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
-use crate::plugins::{Choice, Moment, Plugin};
+use crate::plugins::{Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
 
@@ -41,7 +41,7 @@ pub enum Approval {
     Ask,
     /// Edits and the verify command run on their own; other commands ask.
     Auto,
-    /// Nothing asks.
+    /// Nothing asks, except adding a plugin.
     Full,
     /// Nothing changes: edits and commands are refused without asking, and
     /// the model is told it can only read and answer (the window's Ask mode).
@@ -140,6 +140,7 @@ pub struct Agent<B> {
     plugins: Vec<Plugin>,
     choices: BTreeMap<String, Choice>,
     web: Option<Web>,
+    store: Option<Store>,
     /// Web search and the plugins' tools, once the run has started.
     extras: Extras,
 }
@@ -204,6 +205,7 @@ impl<B: Backend> Agent<B> {
             plugins: Vec::new(),
             choices: BTreeMap::new(),
             web: None,
+            store: None,
             extras: Extras::default(),
         }
     }
@@ -211,6 +213,14 @@ impl<B: Backend> Agent<B> {
     /// Lets the model search the web and read pages.
     pub fn with_web(mut self, web: Option<Web>) -> Self {
         self.web = web;
+        self
+    }
+
+    /// Lets the model add a plugin to `store` when the task is about plugins.
+    /// It always asks first. Switching the new one on is up to the caller,
+    /// which hears of it as a tool's result.
+    pub fn with_store(mut self, store: Option<Store>) -> Self {
+        self.store = store;
         self
     }
 
@@ -307,6 +317,9 @@ impl<B: Backend> Agent<B> {
             cancel,
         )
         .await;
+        let texts = [asked.as_str(), &self.conversation];
+        self.extras
+            .offer_plugins(self.store.take(), &texts, !writable);
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
         }
@@ -666,8 +679,9 @@ impl<B: Backend> Agent<B> {
                 ));
                 continue;
             }
+            let impossible = self.extras.wont_add(&call);
             let decision = self.rule(&call);
-            if decision.is_none() && self.needs_approval(&call) {
+            if impossible.is_none() && decision.is_none() && self.needs_approval(&call) {
                 let asked = call.clone();
                 let allowed = self
                     .confirm(events, |answer| AgentEvent::ApprovalNeeded {
@@ -686,7 +700,10 @@ impl<B: Backend> Agent<B> {
                 }
             }
 
-            let result = self.execute(&call, events, cancel).await;
+            let result = match impossible {
+                Some(why) => Err(why),
+                None => self.execute(&call, events, cancel).await,
+            };
             if matches!(result, Err(ToolError::Cancelled)) {
                 return Ok(Outcome::Cancelled);
             }
@@ -1073,8 +1090,9 @@ impl<B: Backend> Agent<B> {
             None => self.toolbox.run(call, cancel).await?,
         };
         if let ToolCall::ReadFile { path, .. } = call {
+            let path = self.toolbox.shown(path);
             self.project
-                .after_reading(path, &mut output.text, &self.toolbox);
+                .after_reading(&path, &mut output.text, &self.toolbox);
         }
         if hooks {
             let edited = match call {
@@ -1139,6 +1157,8 @@ impl<B: Backend> Agent<B> {
             (_, ToolCall::ReadFile { .. } | ToolCall::Search { .. } | ToolCall::ListDir { .. }) => {
                 false
             }
+            // It changes what the model is told from now on, in other tasks too.
+            (_, ToolCall::Plugin(_)) => true,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.

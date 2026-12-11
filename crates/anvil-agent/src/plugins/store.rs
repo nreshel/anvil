@@ -85,6 +85,8 @@ pub enum PluginError {
     Name,
     #[error("It's too big for a plugin (the limit is {MAX_FILES} files and 20 MB).")]
     TooBig,
+    #[error("The {0} is too long: {1} characters at most.")]
+    TooLong(&'static str, usize),
     #[error("That can't be used: {0}.")]
     Pasted(String),
     #[error("{0} isn't installed.")]
@@ -553,6 +555,39 @@ impl Store {
         );
         let files = [(format!("skills/{slug}/SKILL.md"), skill)];
         self.make(&slug, "What it's for, in one line.", &files)
+    }
+
+    /// Makes a plugin with this skill in it: what the model wrote and you
+    /// approved.
+    pub fn add(&self, name: &str, description: &str, instructions: &str) -> Result<Plugin> {
+        self.can_add(name, description, instructions)?;
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        let skill = format!(
+            "---\nname: {slug}\ndescription: {description}\n---\n\n{}\n",
+            instructions.trim()
+        );
+        let files = [(format!("skills/{slug}/SKILL.md"), skill)];
+        self.make(&slug, description, &files)
+    }
+
+    /// Why [`Store::add`] would say no, before you're asked about it.
+    pub(crate) fn can_add(&self, name: &str, about: &str, instructions: &str) -> Result<()> {
+        // The model picks skills by their descriptions, and reads all of them
+        // each time.
+        const ABOUT: usize = 500;
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        if self.has(&slug) {
+            return Err(PluginError::Taken(slug));
+        }
+        for (what, text, most) in [
+            ("description", about, ABOUT),
+            ("skill", instructions, super::run::SKILL),
+        ] {
+            if text.chars().count() > most {
+                return Err(PluginError::TooLong(what, most));
+            }
+        }
+        Ok(())
     }
 
     /// Makes a plugin that brings these tool servers, see [`super::servers_in`].

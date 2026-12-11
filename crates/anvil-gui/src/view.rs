@@ -224,6 +224,7 @@ fn draw(
         } => {
             let short = match about {
                 About::Tool { title, .. } => title,
+                About::Plugin { name, .. } => name,
                 _ => command.as_ref().unwrap_or(what),
             };
             let (asked, what) = (what, short);
@@ -232,6 +233,10 @@ fn draw(
                     ask_frame(ui, |ui| outside(ui, asked, about))
                 }
                 None if waiting => ask_frame(ui, |ui| approval(ui, what, command.is_some())),
+                Some(true) if matches!(about, About::Plugin { .. }) => {
+                    let text = format!("You added the plugin `{what}`");
+                    answered(ui, Icon::Check, t.good, &text)
+                }
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
             };
@@ -699,6 +704,8 @@ fn headline(card: &Card) -> Headline {
             ("web_search", _, true) => "Couldn't search the web for",
             ("web_read", _, false) => "Opening",
             ("web_read", _, true) => "Couldn't open",
+            ("add_plugin", _, false) => "Adding plugin",
+            ("add_plugin", _, true) => "Couldn't add plugin",
             // A plugin's tool.
             (_, _, false) => "Using",
             (_, _, true) => "Couldn't use",
@@ -726,6 +733,7 @@ fn wanted(tool: &str) -> &'static str {
         "run_command" => "Wants to run",
         "edit" => "Wants to edit",
         "web_read" => "Wants to open",
+        "add_plugin" => "Wants to add plugin",
         _ => "Wants to use",
     }
 }
@@ -803,7 +811,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
-        "hook" => Icon::Plug,
+        "hook" | "add_plugin" => Icon::Plug,
         // "github__create_issue"
         tool if tool.contains("__") => Icon::Plug,
         _ => Icon::Bullet,
@@ -1027,7 +1035,8 @@ fn approval(ui: &mut Ui, what: &str, is_command: bool) -> Option<Click> {
     click
 }
 
-/// May the model use a plugin's tool, or open a page nobody mentioned?
+/// May the model use a plugin's tool, open a page nobody mentioned, or add a
+/// plugin?
 fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     let t = theme::of(ui);
     let mut click = None;
@@ -1040,6 +1049,12 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             } else {
                 "It's given this:"
             },
+        ),
+        About::Plugin { name, .. } => (
+            Icon::Plug,
+            format!("Add the plugin {name} to Anvil?"),
+            "From your next message on, the model follows this when it fits, in this project. Check \
+             that you want it to do what it says. Anvil always asks before it adds one.",
         ),
         _ => (
             Icon::Globe,
@@ -1054,6 +1069,10 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     });
     ui.add_space(6.0);
     ui.add(Label::new(RichText::new(note).size(13.0).color(t.text_2)).wrap());
+    if let About::Plugin { description, .. } = about {
+        ui.add_space(8.0);
+        ui.add(Label::new(theme::semibold(description).size(13.0)).wrap());
+    }
     if !what.is_empty() {
         ui.add_space(8.0);
         ScrollArea::vertical()
@@ -1063,7 +1082,11 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        if widgets::primary_button(ui, "Allow once").clicked() {
+        let yes = match about {
+            About::Plugin { .. } => "Add plugin",
+            _ => "Allow once",
+        };
+        if widgets::primary_button(ui, yes).clicked() {
             click = Some(Click::Decide(true));
         }
         if let About::Tool { key, .. } = about

@@ -359,3 +359,70 @@ fn a_plugins_tool_asks_until_you_say_always() {
     frames(&mut h, 3);
     assert!(h.state().prefs.plugins.tools.is_empty());
 }
+
+/// The model writes a plugin: you see all of it, and it's on once you agree.
+#[test]
+fn a_plugin_the_model_wrote_is_shown_added_and_switched_on() {
+    use anvil_tools::{PluginCall, ToolCall, ToolOutput};
+
+    for (button, added) in [("Add plugin", true), ("Deny", false)] {
+        let project = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::at(home.path());
+        let mut h = demo(project.path());
+        h.state_mut().plugins = Manager::new(Some(store.clone()));
+        // "Always allow" has nothing to say about this one.
+        let always = "add_plugin japanese-tutor";
+        h.state_mut().prefs.always.push(always.into());
+        let run = |events: anvil_agent::Events, _| async move {
+            let send = |event| events.send(event).unwrap();
+            let (name, description) = ("japanese-tutor", "Teaches Japanese, a few words a day.");
+            let instructions = "# Japanese tutor\n\n1. Ask what the user knows already.\n2. Teach \
+                                five words, each with an example.\n3. Quiz them on yesterday's \
+                                words.\n\nKeep it short, and never use romaji after week one.";
+            let call = ToolCall::Plugin(PluginCall::AddPlugin {
+                name: name.into(),
+                description: description.into(),
+                instructions: instructions.into(),
+            });
+            let action = anvil_agent::Action::Tool(call.clone());
+            send(AgentEvent::Step { number: 1, action });
+            let (answer, response) = oneshot::channel();
+            let asked = call.clone();
+            send(AgentEvent::ApprovalNeeded {
+                call: asked,
+                answer,
+            });
+            if response.await.unwrap() {
+                store.add(name, description, instructions).unwrap();
+                let result = Ok(ToolOutput {
+                    summary: format!("Added plugin {name}"),
+                    text: "It's in.".into(),
+                    exit_code: None,
+                });
+                send(AgentEvent::ToolResult { call, result });
+            }
+            Ok(Outcome::Cancelled)
+        };
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let folder = project.path().to_path_buf();
+        let task = Task::start("Teach yourself", folder, None, run, &app.handle, &ctx);
+        app.tasks.push(task);
+        app.current = Some(0);
+        wait_for(&mut h, "the question", |h| {
+            h.query_by_label(button).is_some()
+        });
+        frames(&mut h, 3);
+        h.get_by_label("Add the plugin japanese-tutor to Anvil?");
+        h.get_by_label("Teaches Japanese, a few words a day.");
+        h.get_by_label_contains("never use romaji");
+        picture(&mut h, "plugin-from-the-model");
+        h.get_by_label(button).click();
+        wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+        frames(&mut h, 3);
+        picture(&mut h, &format!("plugin-from-the-model-{added}"));
+        assert_eq!(h.state().enabled("japanese-tutor"), added);
+        assert_eq!(h.state().plugins.installed.len(), usize::from(added));
+    }
+}
