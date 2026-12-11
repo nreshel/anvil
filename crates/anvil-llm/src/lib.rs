@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 pub use openai::{Dialect, Health, OpenAiClient, health};
-pub use structured::{Strategy, Structured, StructuredError, chat_json};
+pub use structured::{Form, Strategy, Structured, StructuredError, chat_form, chat_json};
 // Re-exported so callers can use cancellation without depending on tokio-util themselves.
 pub use tokio_util::sync::CancellationToken;
 
@@ -65,8 +65,18 @@ impl Message {
 pub struct Sampling {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
-    /// "low", "medium" or "high" (reasoning models such as gpt-oss).
+    /// How hard to think: one of the model's [`Thinking::levels`].
     pub reasoning_effort: Option<String>,
+}
+
+/// What a model offers for [`Sampling::reasoning_effort`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Thinking {
+    /// From least to most: "off", "on", or words such as "low" and "high".
+    /// With fewer than two there's nothing to choose.
+    pub levels: Vec<String>,
+    /// What it does if you don't say. `None`: not known.
+    pub default: Option<String>,
 }
 
 /// A request: the conversation so far, plus settings.

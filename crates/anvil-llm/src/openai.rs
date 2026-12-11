@@ -88,14 +88,14 @@ impl OpenAiClient {
             max_tokens: request.max_tokens,
             temperature: request.sampling.temperature,
             top_p: request.sampling.top_p,
-            reasoning_effort: if llama { None } else { effort },
+            reasoning_effort: if llama {
+                None
+            } else {
+                effort.map(ollama_effort)
+            },
             // `bool::then_some`: Some(true) if llama, otherwise None.
             cache_prompt: llama.then_some(true),
-            chat_template_kwargs: if llama {
-                effort.map(|reasoning_effort| TemplateKwargs { reasoning_effort })
-            } else {
-                None
-            },
+            chat_template_kwargs: effort.filter(|_| llama).map(TemplateKwargs::for_effort),
             response_format: match &request.output {
                 Output::Json { name, schema } => Some(WireResponseFormat {
                     kind: "json_schema",
@@ -528,9 +528,39 @@ struct StreamOptions {
     include_usage: bool,
 }
 
+/// A template's two usual variables for thinking: a switch, and a level.
 #[derive(Serialize)]
 struct TemplateKwargs<'a> {
-    reasoning_effort: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enable_thinking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+}
+
+impl<'a> TemplateKwargs<'a> {
+    /// Never both: some templates refuse a level next to "off".
+    fn for_effort(effort: &'a str) -> Self {
+        let switch = match effort {
+            "off" => Some(false),
+            "on" => Some(true),
+            _ => None,
+        };
+        Self {
+            enable_thinking: switch,
+            reasoning_effort: switch.is_none().then_some(effort),
+        }
+    }
+}
+
+/// Ollama's endpoint has no word for a switch. It takes "none" as off, and any
+/// level as on for a model without levels.
+/// (docs.ollama.com/api/openai-compatibility, read 2026-12-11)
+fn ollama_effort(effort: &str) -> &str {
+    match effort {
+        "off" => "none",
+        "on" => "medium",
+        level => level,
+    }
 }
 
 /// One streamed chunk. Only the fields we use: serde skips the rest.
@@ -1006,6 +1036,30 @@ mod tests {
         assert_eq!(body["reasoning_effort"], "low");
         assert!(body.get("cache_prompt").is_none());
         assert!(body.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn a_thinking_level_is_said_in_each_servers_words() {
+        let body = |dialect, effort: &str| {
+            let client = OpenAiClient::new("http://127.0.0.1:9/v1", "m", dialect).unwrap();
+            let mut request = request();
+            request.sampling.reasoning_effort = Some(effort.into());
+            serde_json::to_value(client.wire_request(&request)).unwrap()
+        };
+        for (effort, kwargs) in [
+            ("off", serde_json::json!({ "enable_thinking": false })),
+            ("on", serde_json::json!({ "enable_thinking": true })),
+            ("xhigh", serde_json::json!({ "reasoning_effort": "xhigh" })),
+            ("none", serde_json::json!({ "reasoning_effort": "none" })),
+        ] {
+            assert_eq!(
+                body(Dialect::LlamaServer, effort)["chat_template_kwargs"],
+                kwargs
+            );
+        }
+        for (effort, word) in [("off", "none"), ("on", "medium"), ("max", "max")] {
+            assert_eq!(body(Dialect::Ollama, effort)["reasoning_effort"], word);
+        }
     }
 
     #[tokio::test]

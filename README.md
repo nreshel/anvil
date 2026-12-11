@@ -9,8 +9,10 @@ app, with llama.cpp's `llama-server` or Ollama running the model.
   sized to your memory and graphics card, then downloads, tunes and tests it.
 - **The right model for each task:** one for everyday questions and one for coding, and Anvil
   chooses between them.
+- **You decide how hard it thinks:** a slider with the levels each model really has.
+- **It can look things up:** web search, off until you switch it on.
 - **One window for the work:** chats you can rewind, attachments, a file editor, a terminal,
-  and plugins with skills, commands and hooks.
+  and plugins with skills, commands, hooks and tools (MCP).
 
 **Status:** a learning project, built and used on Windows. On macOS it builds, opens, sets up a model
 and passes its tests on GitHub's Macs (Apple silicon), but nobody has worked with it there yet.
@@ -165,7 +167,8 @@ cargo run -p anvil-cli -- chat "Explain Rust lifetimes in two sentences."
 - `--show-reasoning` also prints the model's thinking (dimmed).
 - `--temperature`, `--top-p`, `--reasoning-effort`, `--max-tokens`, `--system` override the
   profile for one run.
-- `anvil profiles` lists the profiles; `-v` prints debug logs.
+- `anvil profiles` lists the profiles, and the thinking levels each model has
+  (`--reasoning-effort` takes those); `-v` prints debug logs.
 
 The answer goes to stdout and everything else to stderr, so `anvil chat "..." > answer.md`
 saves just the answer.
@@ -244,6 +247,8 @@ in a sandbox, and `[agent] approval` ("ask") without one:
 | `ask` | every edit and every command |
 | `auto` | commands other than the verify command and `[agent] allowed_commands` (edits just run) |
 | `full` ⚠ | nothing: the model can run any command in the project |
+
+`--web` lets the model search the web: see [Web search](#web-search).
 
 `allowed_commands` are prefixes: "cargo test" allows "cargo test -p x". A command line with
 `;`, `&`, `|`, `$`, a backtick, a redirect or a line break in it always asks.
@@ -361,6 +366,12 @@ allowed commands too). The model picker defaults to **Auto model** with routing 
 Choose any profile to override it, or set the everyday and coding profiles in Settings.
 See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab takes the first one.
 
+- **Thinking** is the dial next to the model picker. Its slider has the levels that model
+  offers, and Anvil remembers your choice for each model. With Auto you get a slider for both
+  models. More thinking is slower, and gets more room per reply. See
+  [How hard a model thinks](#how-hard-a-model-thinks).
+- **The globe** switches [web search](#web-search) on or off.
+
 - **Chats** keeps the selected conversation and its pending sandbox when you stop and
   send a follow-up. Use **New chat** to start over. After a run, use the pencil or
   restore button below a message to rewind the chat and pending sandbox to just before
@@ -369,7 +380,8 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   or create a starter skill. The plug button in the composer switches plugins on for
   the current project. Type `/` to see available commands and skills. A hook asks in
   chat before its first run and again if its approved code changes. Use **Read script**
-  to inspect it before deciding.
+  to inspect it before deciding. A plugin can also bring tools: see
+  [Tools from plugins](#tools-from-plugins-mcp).
 - **The side panel** on the right has a tab for each tool: Changes, Files, Terminal and
   Setup. The button at the top right (or Ctrl+B) opens and closes it, also in a new chat.
   While it's closed, that button shows what waits for you, such as `+7 −1`. Drag its edge
@@ -417,9 +429,55 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 | Tab, Shift+Tab | In a file: indent the line or the selected lines, or take that back |
 | Esc | Close what's open or leave the file, else stop the agent |
 
-Settings (at the bottom left) has the theme (dark, light or the system's), the reasoning
-effort, the steps before it asks, the verify command, the sandbox, and the commands that
-never ask.
+Settings (at the bottom left) has the theme (dark, light or the system's), the steps before
+it asks, the verify command, the sandbox, the web search service, and the commands and
+plugin tools that never ask.
+
+### How hard a model thinks
+
+Models differ: gpt-oss has low, medium and high and can't stop thinking, Gemma 4 has only on
+and off, and Qwen4 in Ollama goes from off to max. Anvil asks Ollama what a model offers, or
+reads it from the model file's chat template, so the slider never shows a level that does
+nothing. A model that always thinks the same way has no slider.
+
+Until you choose, a model gets `reasoning_effort` from its profile in anvil.toml, or else its
+own default. A level you choose counts for the whole task, also where the profile has
+`plan_reasoning_effort` or `fix_reasoning_effort`. Thinking counts as part of a reply, so a
+higher level than the profile's raises `reply_max_tokens` for that task: two, four or eight
+times, as far as the model's context allows.
+
+### Web search
+
+Click the globe, or use `anvil run --web`. The model then decides itself when to search and
+which pages to read. This is the one part of Anvil that sends something about your work to
+someone else, so it's off until you switch it on:
+
+- Its search words and the addresses it opens go to [Exa](https://exa.ai) or
+  [Parallel](https://parallel.ai), whichever you pick in Settings (`--web=parallel`). Anvil
+  itself doesn't visit the pages. The model is told to leave your code and names out of its
+  searches, but a model can get that wrong.
+- Both work without an account, up to a limit. For more, put your own key in Settings, or in
+  `EXA_API_KEY` or `PARALLEL_API_KEY`. Settings keeps it as plain text.
+- The model may open addresses it has seen: in your message or in what it read. One it made up
+  asks you first, because it could carry something out of your project.
+
+### Tools from plugins (MCP)
+
+Programs can offer tools to a model through the Model Context Protocol: look up an issue, ask
+a database, control a browser. On the Plugins page, **Connect a tool server** takes what such
+a program's page tells you to paste: a JSON block, a command (`npx -y some-server`), an
+address, or a `claude mcp add` line. A plugin with an `.mcp.json` brings its own.
+
+- Anvil shows the command or address before it starts anything, and asks again if it changes.
+  **Try it** starts it once and lists its tools.
+- A tool server runs on your computer with your rights, outside the sandbox. It runs only
+  while a task does.
+- Every call to such a tool asks, with everything it's about to send. **Always allow** remembers
+  that one tool. In Ask mode the model only gets tools that say they change nothing.
+- Tool descriptions take up the model's context. They get at most a quarter of the budget;
+  what doesn't fit is left out, and the chat says so.
+
+Not there yet: servers that need you to sign in through a browser, and plugins in `anvil run`.
 
 The window brings its own fonts, [Inter](https://rsms.me/inter/) and
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both under the SIL Open Font License
@@ -478,7 +536,8 @@ crates/anvil-tools     the agent's five tools: the calls and their schema, and w
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
-crates/anvil-setup     anvil.toml to settings, and which model a task gets (opens and closes models); for both binaries
+crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
+crates/anvil-setup     anvil.toml to settings, what each model offers, and which model a task gets (opens and closes models); for both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model
 crates/anvil-gui       the `anvil-gui` window (egui): chats, review and apply, files and editor

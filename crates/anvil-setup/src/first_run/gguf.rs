@@ -9,7 +9,10 @@ use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Result};
 use std::path::Path;
 
+use anvil_llm::Thinking;
 use serde::Deserialize;
+
+use crate::thinking::in_template;
 
 /// What running a model takes. The model list has the same numbers for models
 /// that aren't here yet, from the same sums (`shape_of` in
@@ -72,8 +75,8 @@ pub struct About {
     pub no_template: bool,
     /// It brings its maker's temperature, which llama-server then uses.
     pub brings_sampling: bool,
-    /// Its template says how long to think ("low", "medium"...).
-    pub takes_effort: bool,
+    /// How hard it can think, from its template.
+    pub thinking: Thinking,
 }
 
 /// A name in the header longer than this means the file isn't what we think.
@@ -112,7 +115,10 @@ pub fn about(path: &Path) -> Option<About> {
         file_type,
         no_template: matches!(template, Ok(None)),
         brings_sampling,
-        takes_effort: matches!(template, Ok(Some(text)) if text.contains("reasoning_effort")),
+        thinking: match template {
+            Ok(Some(text)) => in_template(&text),
+            _ => Thinking::default(),
+        },
         shape: shape(&kind, &values),
     })
 }
@@ -573,9 +579,11 @@ pub(super) mod tests {
             &[("tokenizer.ggml.pre", "o200k"), template],
         ))
         .unwrap();
-        assert!(!about.no_template && about.takes_effort);
+        assert!(!about.no_template);
+        assert_eq!(about.thinking.levels, ["low", "medium", "high"]);
         let template = ("tokenizer.chat_template", "{{ messages }}");
-        assert!(!read(&whole(start(), &[template])).unwrap().takes_effort);
+        let about = read(&whole(start(), &[template])).unwrap();
+        assert!(about.thinking.levels.is_empty());
         // Too short to tell: not held against it.
         assert!(!read(&start()).unwrap().no_template);
     }

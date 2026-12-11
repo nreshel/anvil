@@ -18,8 +18,15 @@ use serde::Deserialize;
 /// The file name Anvil looks for.
 pub const FILE_NAME: &str = "anvil.toml";
 
-/// Allowed values for `reasoning_effort`.
-pub const REASONING_EFFORTS: [&str; 3] = ["low", "medium", "high"];
+/// Allowed values for `reasoning_effort`, from least to most thinking. A model
+/// knows only some of them: `anvil profiles` shows which, and so does the
+/// window's thinking slider.
+///
+/// "off" and "on" are for models with a switch. "none" is off too, for models
+/// whose own word for it is that.
+pub const REASONING_EFFORTS: [&str; 10] = [
+    "off", "none", "on", "minimal", "low", "medium", "high", "xhigh", "ultra", "max",
+];
 
 /// A load's time limit when a profile has no `load_timeout_secs`.
 const LOAD_TIMEOUT_SECS: u64 = 60;
@@ -909,14 +916,14 @@ model = "m:20b"
         assert_eq!(local.plan_reasoning_effort.as_deref(), Some("high"));
         assert_eq!(local.fix_reasoning_effort, None);
 
-        let typo = "temperature = 1.0\nfix_reasoning_effort = \"max\"";
+        let typo = "temperature = 1.0\nfix_reasoning_effort = \"most\"";
         let Err(ConfigError::Invalid { problems, .. }) =
             parse(&VALID.replace("temperature = 1.0", typo))
         else {
             panic!("expected an Invalid error");
         };
         assert_eq!(problems.len(), 1, "{problems:#?}");
-        assert!(problems[0].starts_with("[profiles.local] fix_reasoning_effort = \"max\""));
+        assert!(problems[0].starts_with("[profiles.local] fix_reasoning_effort = \"most\""));
     }
 
     #[test]

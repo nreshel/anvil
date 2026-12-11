@@ -4,6 +4,9 @@
 //! the reply into that shape, and parses the reply into the type (serde). The
 //! schema and the parser come from the same Rust type, so they can't disagree.
 //!
+//! [`chat_form`] is the same for a shape that's only known while the program
+//! runs: the agent's actions, when plugins add tools of their own.
+//!
 //! There are two ways to make the server force the shape, see [`Strategy`];
 //! `anvil probe` measures which one works better for a model.
 
@@ -84,6 +87,49 @@ impl StructuredError {
     }
 }
 
+/// Makes a `T` of a reply's JSON, or says what's wrong with it.
+type Reader<'a, T> = Box<dyn Fn(&str) -> Result<T, String> + Send + Sync + 'a>;
+
+/// The shape of a reply, and how to read one.
+///
+/// `'a`: the reader may borrow what it needs, so a form can't outlive that.
+pub struct Form<'a, T> {
+    pub name: String,
+    pub schema: Value,
+    read: Reader<'a, T>,
+}
+
+impl<'a, T> Form<'a, T> {
+    /// `read` gets the reply's JSON. Its error is shown to the model.
+    pub fn new(
+        name: &str,
+        schema: Value,
+        read: impl Fn(&str) -> Result<T, String> + Send + Sync + 'a,
+    ) -> Self {
+        Self {
+            name: name.to_string(),
+            schema,
+            read: Box::new(read),
+        }
+    }
+
+    /// The form that belongs to a type.
+    pub fn of_type() -> Result<Self, StructuredError>
+    where
+        T: JsonSchema + DeserializeOwned,
+    {
+        Ok(Self::new(
+            &T::schema_name().to_lowercase(),
+            schema_of::<T>()?,
+            |json| serde_json::from_str(json).map_err(|err| err.to_string()),
+        ))
+    }
+
+    pub fn read(&self, json: &str) -> Result<T, String> {
+        (self.read)(json)
+    }
+}
+
 /// Sends `request` and returns the reply as a `T`, forced into `T`'s schema.
 ///
 /// `T: JsonSchema + DeserializeOwned` reads: "any type that can describe itself
@@ -101,8 +147,20 @@ where
     T: JsonSchema + DeserializeOwned,
     B: Backend,
 {
-    let schema = schema_of::<T>()?;
-    let name = T::schema_name().to_lowercase();
+    let form = Form::of_type()?;
+    chat_form(backend, request, &form, strategy, cancel, on_event).await
+}
+
+/// Sends `request` and returns the reply, forced into `form`.
+pub async fn chat_form<T, B: Backend>(
+    backend: &B,
+    request: &ChatRequest,
+    form: &Form<'_, T>,
+    strategy: Strategy,
+    cancel: &CancellationToken,
+    on_event: &mut (dyn FnMut(StreamEvent) + Send),
+) -> Result<Structured<T>, StructuredError> {
+    let (name, schema) = (form.name.clone(), form.schema.clone());
 
     // Our own copy of the request, so we can add the output settings.
     let mut request = request.clone();
@@ -165,15 +223,15 @@ where
         }
     };
 
-    match serde_json::from_str::<T>(&json) {
+    match form.read(&json) {
         Ok(value) => Ok(Structured {
             value,
             json,
             response,
         }),
-        Err(err) => Err(StructuredError::Mismatch {
+        Err(error) => Err(StructuredError::Mismatch {
             json,
-            error: err.to_string(),
+            error,
             response: Box::new(response),
         }),
     }

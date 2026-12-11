@@ -7,8 +7,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::LlmError;
 use crate::openai::{innermost_cause, shorten};
+use crate::{LlmError, Thinking};
 
 /// A model Ollama has open.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -57,6 +57,72 @@ pub async fn ollama_models(base_url: &str) -> Result<Vec<String>, LlmError> {
     let request = http()?.get(&url).timeout(Duration::from_secs(5));
     let reply: Reply = read(&url, request.send().await).await?;
     Ok(reply.models.into_iter().map(|model| model.name).collect())
+}
+
+/// What Ollama says about one of its models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OllamaAbout {
+    pub thinking: Thinking,
+    /// The most tokens it holds at once, as Ollama opens it.
+    pub context: Option<u32>,
+}
+
+/// Asks Ollama about a model (`POST /api/show`). That doesn't load it.
+pub async fn ollama_about(base_url: &str, model: &str) -> Result<OllamaAbout, LlmError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        thinking: Option<Values>,
+        #[serde(default)]
+        capabilities: Vec<String>,
+        serving_context_length: Option<u32>,
+        #[serde(default)]
+        details: Details,
+    }
+    /// Each value is true, false or a word.
+    #[derive(Deserialize)]
+    struct Values {
+        #[serde(default)]
+        values: Vec<serde_json::Value>,
+        default: Option<serde_json::Value>,
+    }
+    #[derive(Default, Deserialize)]
+    struct Details {
+        #[serde(default)]
+        family: String,
+    }
+    let word = |value: &serde_json::Value| match value {
+        serde_json::Value::Bool(false) => Some("off".to_string()),
+        serde_json::Value::Bool(true) => Some("on".to_string()),
+        serde_json::Value::String(word) => Some(word.clone()),
+        _ => None,
+    };
+    let words = |list: &[&str], default: &str| Thinking {
+        levels: list.iter().map(|word| word.to_string()).collect(),
+        default: Some(default.to_string()),
+    };
+
+    let url = format!("{}/api/show", root(base_url));
+    let request = http()?
+        .post(&url)
+        .json(&json!({ "model": model }))
+        .timeout(Duration::from_secs(5));
+    let reply: Reply = read(&url, request.send().await).await?;
+    let thinking = match reply.thinking {
+        Some(told) => Thinking {
+            levels: told.values.iter().filter_map(word).collect(),
+            default: told.default.as_ref().and_then(word),
+        },
+        // An older Ollama only says that it can think.
+        None if !reply.capabilities.iter().any(|can| can == "thinking") => Thinking::default(),
+        None if matches!(reply.details.family.as_str(), "gpt-oss" | "gptoss") => {
+            words(&["low", "medium", "high"], "medium")
+        }
+        None => words(&["off", "on"], "on"),
+    };
+    Ok(OllamaAbout {
+        thinking,
+        context: reply.serving_context_length,
+    })
 }
 
 /// Loads a model into Ollama, and returns once it's ready.
@@ -193,6 +259,37 @@ mod tests {
         );
         // /api sits at the root, not under /v1.
         assert!(seen.await.unwrap().starts_with("GET /api/ps "));
+    }
+
+    /// Replies as Ollama 0.40.21 gave them, other fields left out.
+    #[tokio::test]
+    async fn ollama_says_how_hard_a_model_can_think() {
+        let ask = async |body: &'static str| {
+            let (url, seen) = server("200 OK", body).await;
+            let about = ollama_about(&url, "m").await.unwrap();
+            assert!(seen.await.unwrap().starts_with("POST /api/show "));
+            let default = about.thinking.default.unwrap_or_default();
+            (about.thinking.levels.join(" "), default, about.context)
+        };
+        let is = |levels: &str, default: &str, context| {
+            (levels.to_string(), default.to_string(), context)
+        };
+        let qwen = r#"{"thinking":{"values":[false,"low","high","max"],"default":"high"},
+            "capabilities":["completion","thinking"],"serving_context_length":131072}"#;
+        assert_eq!(
+            ask(qwen).await,
+            is("off low high max", "high", Some(131072))
+        );
+        let switch = r#"{"thinking":{"values":[true,false],"default":true}}"#;
+        assert_eq!(ask(switch).await, is("on off", "on", None));
+        let never = r#"{"thinking":{"values":[false],"default":false}}"#;
+        assert_eq!(ask(never).await, is("off", "off", None));
+        // Older ones.
+        let gpt = r#"{"capabilities":["thinking"],"details":{"family":"gptoss"}}"#;
+        assert_eq!(ask(gpt).await, is("low medium high", "medium", None));
+        let other = r#"{"capabilities":["thinking"],"details":{"family":"qwen3"}}"#;
+        assert_eq!(ask(other).await, is("off on", "on", None));
+        assert_eq!(ask(r#"{"capabilities":["tools"]}"#).await, is("", "", None));
     }
 
     #[tokio::test]

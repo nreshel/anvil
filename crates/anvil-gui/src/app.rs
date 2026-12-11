@@ -14,6 +14,8 @@ mod files;
 mod layout;
 mod model_setup;
 mod plugins;
+mod thinking;
+mod web;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -34,10 +36,10 @@ use tokio::sync::oneshot;
 
 use crate::attachments::Attachments;
 use crate::changes::{Finished, Request};
-use crate::models::{self, Models, State};
+use crate::models::{self, Models, Offers, State};
 use crate::palette::{Command, Palette};
 use crate::status::Gpu;
-use crate::task::{SavedChat, Task, Turn};
+use crate::task::{Always, SavedChat, Task, Turn};
 use crate::thread::Item;
 use crate::{demo, theme};
 
@@ -113,13 +115,17 @@ pub struct Prefs {
     pub split_diff: bool,
     /// Work in a sandbox when the project is a git repository.
     pub sandbox: bool,
+    /// From before each model had its own: [`App::new`] moves it there.
+    #[serde(skip_serializing)]
+    reasoning_effort: Option<String>,
+    pub thinking: thinking::Levels,
     /// Overrides for new tasks; None (or "") keeps anvil.toml's.
-    pub reasoning_effort: Option<String>,
     pub max_steps: Option<u32>,
     pub verify: String,
     /// Commands you said to always allow.
     pub always: Vec<String>,
     plugins: plugins::Preferences,
+    web: web::Preferences,
 }
 
 impl Default for Prefs {
@@ -138,10 +144,12 @@ impl Default for Prefs {
             split_diff: false,
             sandbox: true,
             reasoning_effort: None,
+            thinking: Default::default(),
             max_steps: None,
             verify: String::new(),
             always: Vec::new(),
             plugins: Default::default(),
+            web: Default::default(),
         }
     }
 }
@@ -193,6 +201,8 @@ enum Ask {
     Discard,
     /// Send, with unsaved edits the agent wouldn't see.
     Send,
+    /// Let the model search the web, for the first time.
+    Web,
     /// Close the window, with unsaved edits.
     Quit,
 }
@@ -250,6 +260,8 @@ pub struct App {
     error: Option<String>,
     /// None in the demo, and without an anvil.toml.
     models: Option<Models>,
+    /// How hard each model can think.
+    offers: Offers,
     gpu: Gpu,
 }
 
@@ -327,11 +339,15 @@ impl App {
         {
             prefs.mode = Mode::Ask;
         }
+        if let Some((config, _)) = &config {
+            thinking::move_old_setting(&mut prefs, config);
+        }
         let handle = runtime.handle().clone();
+        let offers = Offers::default();
         let models = config
             .as_ref()
             .filter(|_| !options.demo)
-            .map(|(config, _)| Models::watch(config.clone(), &handle, ctx));
+            .map(|(config, _)| Models::watch(config.clone(), offers.clone(), &handle, ctx));
 
         let mut app = Self {
             runtime: Some(runtime),
@@ -373,6 +389,7 @@ impl App {
             plugins: plugins::Manager::new(anvil_agent::Store::home()),
             error: None,
             models,
+            offers,
             gpu: Gpu::watch(ctx),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
@@ -673,7 +690,7 @@ impl App {
 
         // The rest needs the model's profile, and which model this task gets is
         // only known once the run has started: see `prepare`.
-        let (prefs, roles) = (self.prefs.clone(), self.roles());
+        let (prefs, roles, offers) = (self.prefs.clone(), self.roles(), self.offers.clone());
         let pick = match models::pick(config, prefs.profile.as_deref()) {
             Pick::Auto if prefs.mode == Mode::Chat => Pick::Everyday,
             Pick::Auto if !attached.images.is_empty() => Pick::Coding,
@@ -711,12 +728,14 @@ impl App {
                     ready
                 }
             };
-            let (_, profile) = config
+            let (name, profile) = config
                 .profile(name.as_deref())
                 .or_else(|_| config.profile(None))
                 .map_err(|error| AgentError::Model(error.to_string()))?;
-            let settings =
+            let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
+            let known = offers.of(name);
+            thinking::apply(&mut settings, (name, profile), &prefs.thinking, known).await;
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
@@ -732,12 +751,24 @@ impl App {
                     ));
                 }
                 prompt.push_str(&task_text);
-                let request = anvil_setup::conversation_request(
+                let mut request = anvil_setup::conversation_request(
                     profile,
                     settings.reply_max_tokens,
                     vec![anvil_llm::Message::user(prompt)],
                 )
                 .map_err(failed)?;
+                request.sampling = settings.sampling.clone();
+                let ready = match prefs.web.search() {
+                    Some(web) => {
+                        anvil_agent::look_up(&client, web, &settings, request, &events, &cancel)
+                            .await?
+                    }
+                    None => Some(request),
+                };
+                let Some(request) = ready else {
+                    let _ = events.send(AgentEvent::Done(Outcome::Cancelled));
+                    return Ok(Outcome::Cancelled);
+                };
                 let mut show = |event| {
                     let _ = events.send(match event {
                         StreamEvent::Content(text) => AgentEvent::Token(text),
@@ -788,6 +819,7 @@ impl App {
                 .with_context(context, attached.text)
                 .with_rule_grants(prefs.mode == Mode::Auto)
                 .with_project(&source)
+                .with_web(prefs.web.search())
                 .with_plugins(plugins, prefs.plugins.choices);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
@@ -1062,7 +1094,10 @@ impl App {
         if let Some(term) = &mut self.workspace.terminal {
             term.poll();
         }
-        let always = self.prefs.always.clone();
+        let always = Always {
+            commands: self.prefs.always.clone(),
+            tools: self.prefs.plugins.tools.clone(),
+        };
         let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
         for (index, task) in self.tasks.iter_mut().enumerate() {
             task.poll(&always, &self.handle);
@@ -1205,8 +1240,7 @@ fn task_settings(
     prefs: &Prefs,
     sandboxed: bool,
 ) -> Result<Settings, SetupError> {
-    let effort = prefs.reasoning_effort.as_deref().filter(|e| !e.is_empty());
-    let mut settings = agent_settings(config, profile, effort)?;
+    let mut settings = agent_settings(config, profile, None)?;
     if let Some(steps) = prefs.max_steps {
         settings.max_steps = steps;
     }

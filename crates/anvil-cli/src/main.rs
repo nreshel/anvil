@@ -27,8 +27,9 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 
 use anvil_agent::AgentError;
-use anvil_config::{Config, ConfigError, REASONING_EFFORTS};
+use anvil_config::{Config, ConfigError, Profile, REASONING_EFFORTS};
 use anvil_llm::{LlmError, StructuredError};
+use anvil_setup::thinking::{self, Offer};
 use anvil_tools::ToolError;
 
 /// clap turns this struct into the command-line parser: field names become
@@ -129,7 +130,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     tracing::debug!(path = %path.display(), "loaded config");
 
     match cli.command {
-        Command::Profiles => list_profiles(&config, &path),
+        Command::Profiles => list_profiles(&config, &path).await,
         Command::Model(args) => model::run(&config, args).await?,
         Command::Chat(args) => {
             let (name, profile) = config.profile(cli.profile.as_deref())?;
@@ -168,9 +169,16 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn list_profiles(config: &Config, path: &Path) {
+async fn list_profiles(config: &Config, path: &Path) {
     println!("Profiles in {} (* = default):", path.display());
-    for (name, p) in &config.profiles {
+    // All at once: an Ollama that isn't running takes a moment to say so.
+    let offers: Vec<_> = config
+        .profiles
+        .values()
+        .cloned()
+        .map(|profile| tokio::spawn(async move { thinking::offer(&profile).await }))
+        .collect();
+    for ((name, p), offer) in config.profiles.iter().zip(offers) {
         let marker = if *name == config.profile { "*" } else { " " };
         let ctx = p.ctx_size.map_or("-".to_string(), |n| n.to_string());
         println!(
@@ -179,6 +187,27 @@ fn list_profiles(config: &Config, path: &Path) {
             p.model,
             p.base_url
         );
+        println!(
+            "  {:<18} {}",
+            "",
+            thinking_line(p, offer.await.ok().flatten())
+        );
+    }
+}
+
+/// What a profile's model offers for `reasoning_effort`, and what it gets.
+fn thinking_line(profile: &Profile, offer: Option<Offer>) -> String {
+    let Some(Offer { thinking, .. }) = offer else {
+        return "thinking: can't tell now (the model's server or file isn't there)".into();
+    };
+    if thinking.levels.is_empty() {
+        return "thinking: no levels to choose from".into();
+    }
+    let levels = thinking.levels.join(", ");
+    match (&profile.reasoning_effort, &thinking.default) {
+        (Some(effort), _) => format!("thinking: {levels}; set to {effort}"),
+        (None, Some(default)) => format!("thinking: {levels}; {default} if not set"),
+        (None, None) => format!("thinking: {levels}"),
     }
 }
 

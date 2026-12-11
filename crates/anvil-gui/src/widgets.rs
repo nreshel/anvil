@@ -45,6 +45,8 @@ pub enum Icon {
     Server,
     Sliders,
     Box,
+    Globe,
+    Gauge,
 }
 
 /// Draws `icon` inside `rect` (a square), in `color`.
@@ -238,6 +240,22 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 line(&[(0.12, y), (0.88, y)]);
                 painter.circle(at((x, y)), 0.1 * size, color, Stroke::NONE);
             }
+        }
+        Icon::Globe => {
+            circle((0.5, 0.5), 0.39);
+            line(&[(0.11, 0.5), (0.89, 0.5)]);
+            // A circle seen at an angle: the two middle meridians.
+            let meridian: Vec<_> = arc((0.5, 0.5), 0.39, 0.0, 360.0)
+                .into_iter()
+                .map(|(x, y)| (0.5 + (x - 0.5) * 0.45, y))
+                .collect();
+            line(&meridian);
+        }
+        // A dial, with its needle up and to the right.
+        Icon::Gauge => {
+            line(&arc((0.5, 0.58), 0.4, 150.0, 390.0));
+            line(&[(0.5, 0.6), (0.69, 0.39)]);
+            dot((0.5, 0.6), 0.07);
         }
         // A parcel: the copy your sandboxed chat works in.
         Icon::Box => {
@@ -518,6 +536,24 @@ pub fn file_tab(
     (tab, close.on_hover_text("Close").clicked())
 }
 
+/// An icon that's on or off, like a switch: in the accent color when on.
+pub fn toggle(ui: &mut Ui, icon: Icon, on: bool, name: &str) -> Response {
+    let t = theme::of(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let over = response.hovered() || response.has_focus();
+    let (fill, ink) = match (on, over) {
+        (true, false) => (t.accent_soft, t.accent),
+        (true, true) => (t.accent.gamma_multiply(0.24), t.accent),
+        (false, false) => (Color32::TRANSPARENT, t.text_2),
+        (false, true) => (t.raised, t.text),
+    };
+    ui.painter().rect_filled(rect, 8.0, fill);
+    paint_icon(ui.painter(), rect.shrink(7.0), icon, ink);
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, name));
+    response
+}
+
 /// A small labelled button on a tint of `color`.
 pub fn chip(ui: &mut Ui, icon: Icon, color: Color32, name: &str) -> Response {
     let t = theme::of(ui);
@@ -737,6 +773,58 @@ pub fn switch(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
         painter.rect_stroke(rect.expand(3.0), 14.0, ring, egui::StrokeKind::Inside);
     }
     response
+}
+
+/// A slider that stops only at `titles`, from the least to the most. `at` is
+/// the one it's on (None: not known). Gives back the one you moved it to.
+pub fn stops(ui: &mut Ui, name: &str, titles: &[&str], at: Option<usize>) -> Option<usize> {
+    let t = theme::of(ui);
+    let last = titles.len().checked_sub(1)?;
+    let mut now = at.unwrap_or(0).min(last);
+    let before = now;
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = ui.available_width();
+            ui.spacing_mut().slider_rail_height = 6.0;
+            let visuals = ui.visuals_mut();
+            visuals.selection.bg_fill = t.accent_fill;
+            visuals.widgets.inactive.bg_fill = t.border_strong;
+            ui.add(
+                egui::Slider::new(&mut now, 0..=last)
+                    .step_by(1.0)
+                    .show_value(false)
+                    .handle_shape(egui::style::HandleShape::Circle)
+                    .trailing_fill(at.is_some()),
+            )
+        })
+        .inner;
+    // Where it stops. The handle's center stays this far from the ends.
+    let rect = response.rect;
+    let ends = rect.x_range().shrink(rect.height() / 2.5);
+    let place = |stop: usize| {
+        let x = egui::lerp(ends, stop as f32 / last.max(1) as f32);
+        pos2(x, rect.center().y)
+    };
+    let painter = ui.painter();
+    for stop in (0..=last).filter(|stop| *stop != now) {
+        let color = if stop < now { Color32::WHITE } else { t.text_3 };
+        painter.circle_filled(place(stop), 1.5, color);
+    }
+    // White, like the knob of a switch.
+    let radius = 9.0;
+    let edge = if response.has_focus() {
+        Stroke::new(2.0, t.accent)
+    } else {
+        Stroke::new(1.0, t.border_strong)
+    };
+    painter.circle(place(now), radius, Color32::WHITE, edge);
+    name_widget(&response, egui::Role::Slider, name);
+    let title = titles.get(now).copied().unwrap_or_default();
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_value(title);
+    });
+    let chose = response.changed() || (at.is_none() && response.clicked());
+    (now != before || chose).then_some(now)
 }
 
 /// A picker (a button that opens a list), with a chevron like the window's

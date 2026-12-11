@@ -22,7 +22,7 @@ use anvil_tools::{KeepAlive, ToolCall, Toolbox};
 use crate::act::cancel_on_ctrl_c;
 use crate::chat::Style;
 use crate::run::{Usage, route};
-use anvil_setup::{Build, agent_settings, client_for, tool_settings};
+use anvil_setup::{Build, agent_settings, client_for, thinking, tool_settings};
 
 #[derive(Args)]
 pub struct EvalArgs {
@@ -104,6 +104,12 @@ pub async fn run(setup: Setup<'_>, args: EvalArgs) -> Result<()> {
     if args.runs == 0 {
         bail!("--runs must be more than 0");
     }
+    let efforts = [
+        args.reasoning_effort.as_deref(),
+        args.plan_effort.as_deref(),
+        args.fix_effort.as_deref(),
+    ];
+    thinking::check(setup.profile, &efforts).await?;
 
     let mut report = Report {
         label: args.label.clone().unwrap_or(setup.profile_name.to_string()),

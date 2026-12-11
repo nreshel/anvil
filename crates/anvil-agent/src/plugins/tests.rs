@@ -76,7 +76,12 @@ fn teacher(root: &Path) {
             }}}}"#
         ),
     );
-    write(root, ".mcp.json", "{}");
+    write(
+        root,
+        ".mcp.json",
+        r#"{"mcpServers": {"docs": {"command": "docs-server", "args": ["${CLAUDE_PLUGIN_ROOT}"],
+            "env": {"KEY": "${DOCS_KEY:-none}"}}}}"#,
+    );
     write(root, "agents/reviewer.md", "You review.\n");
 }
 
@@ -123,7 +128,9 @@ fn every_part_is_found_and_the_rest_is_named() {
         "Explain each new Rust idea in one line."
     );
     let unused: Vec<_> = plugin.unused.iter().map(|u| u.what.as_str()).collect();
-    assert_eq!(unused, ["Notification", ".mcp.json", "agents/"]);
+    assert_eq!(unused, ["Notification", "agents/"]);
+    let servers: Vec<_> = plugin.servers.iter().map(|s| &s.spec.name).collect();
+    assert_eq!(servers, ["docs"]);
     // Two short texts, not the whole plugin.
     assert!((20..80).contains(&plugin.tokens()), "{}", plugin.tokens());
 }
@@ -247,7 +254,7 @@ fn a_changed_script_is_a_different_hook_but_a_changed_text_is_not() {
 
     let plugin = Plugin::read(dir.path());
     let allowed = Choice::Allowed(first[1].clone());
-    let standing = |plugin: &Plugin, choice| Plugin::standing(&plugin.hooks[1], choice);
+    let standing = |plugin: &Plugin, choice| Plugin::standing(&plugin.hooks[1].fingerprint, choice);
     assert_eq!(standing(&plugin, None), Standing::New);
     assert_eq!(standing(&plugin, Some(&allowed)), Standing::Allowed);
     // A file the script could load counts too.
@@ -616,4 +623,49 @@ fn a_hooks_answer_can_stop_things_but_not_allow_them() {
         read(r#"{"hookSpecificOutput": {"additionalContext": "Use tabs."}}"#),
         "fine Use tabs."
     );
+}
+
+#[test]
+fn a_tool_server_is_ready_to_connect_and_asks_again_when_it_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let servers = servers_in("uvx mcp-server-time --zone ${ANVIL_TEST_ZONE:-utc}").unwrap();
+    let plugin = store.connect("My clock", &servers).unwrap();
+    assert_eq!(plugin.name, "my-clock");
+    assert!(!plugin.is_empty() && plugin.unused.is_empty());
+    assert!(matches!(
+        store.connect("my clock", &servers),
+        Err(PluginError::Taken(_))
+    ));
+    let server = &plugin.servers[0];
+    assert_eq!(
+        plugin.server_key(server),
+        "my-clock server time uvx mcp-server-time --zone ${ANVIL_TEST_ZONE:-utc}"
+    );
+
+    let project = Path::new("project");
+    let anvil_mcp::Connection::Command { args, env, .. } =
+        plugin.connection(server, project).unwrap()
+    else {
+        panic!("it's a command");
+    };
+    assert_eq!(args, ["mcp-server-time", "--zone", "utc"]);
+    assert_eq!(env["CLAUDE_PROJECT_DIR"], "project");
+    assert_eq!(env["CLAUDE_PLUGIN_ROOT"], plugin.dir.display().to_string());
+
+    // A key it needs that isn't there is named.
+    let place = plugin.dir.join(".mcp.json");
+    let text = fs::read_to_string(&place).unwrap();
+    fs::write(&place, text.replace("ZONE:-utc", "NOT_SET")).unwrap();
+    let changed = store.list().remove(0);
+    let error = changed.connection(&changed.servers[0], project);
+    assert_eq!(
+        error,
+        Err(anvil_mcp::McpError::Missing("ANVIL_TEST_NOT_SET".into()))
+    );
+    // Different settings: your earlier yes doesn't count.
+    let allowed = Choice::Allowed(server.fingerprint.clone());
+    let now = |plugin: &Plugin| Plugin::standing(&plugin.servers[0].fingerprint, Some(&allowed));
+    assert_eq!(now(&plugin), Standing::Allowed);
+    assert_eq!(now(&changed), Standing::Changed);
 }

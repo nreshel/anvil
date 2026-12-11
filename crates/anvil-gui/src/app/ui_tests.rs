@@ -290,7 +290,7 @@ fn the_palette_opens_with_ctrl_k_and_runs_a_command() {
 
 /// The demo's window with this repository's anvil.toml: the model picker and
 /// the settings show its profiles, but no model is looked for or loaded.
-fn demo_with_config<'a>(project: &Path) -> Harness<'a, App> {
+pub(super) fn demo_with_config<'a>(project: &Path) -> Harness<'a, App> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let options = Options {
         demo: true,

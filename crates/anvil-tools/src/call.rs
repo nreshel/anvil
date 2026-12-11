@@ -9,7 +9,8 @@
 //! Design rule 2: few tools, short and plain descriptions.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::{Map, Value, json};
 
 /// The most levels one `list_dir` may show. It's part of the tool's contract
 /// with the model (it's in the schema), like the probe plan's 8 steps, so it
@@ -23,11 +24,13 @@ pub const MAX_LIST_DEPTH: u32 = 3;
 //   fields: `{"tool": "read_file", "path": "src/main.rs"}`. schemars turns the
 //   enum into a `oneOf` schema: one object shape per variant.
 // - `rename_all = "snake_case"`: the variant `ReadFile` becomes "read_file".
+// - Writing one as JSON is done by hand, further down: the calls from outside
+//   bring a name of their own.
 // - `deny_unknown_fields`: an extra field is an error, not silently ignored.
 //   schemars turns it into `"additionalProperties": false`, so the grammar
 //   forbids extra fields too.
 // (Plain `//` comments like these stay out of the schema.)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolCall {
     /// Show the contents of a file, or only some of its lines.
@@ -35,14 +38,12 @@ pub enum ToolCall {
         /// File path, relative to the project folder.
         path: String,
         /// First line to show, counting from 1. Leave out to start at the top.
-        // `skip_serializing_if`: when we turn a call back into JSON, leave
-        // `None` out instead of writing `null`. (Reading accepts both.)
         // `range(min = 1)` becomes `"minimum": 1` in the schema.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         #[schemars(range(min = 1))]
         start_line: Option<u32>,
         /// Last line to show. Leave out to read to the end.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         #[schemars(range(min = 1))]
         end_line: Option<u32>,
     },
@@ -55,11 +56,7 @@ pub enum ToolCall {
         // instead of its own rules (models often write "" for "not given").
         // `default` matters here: with `deserialize_with`, serde no longer
         // treats a missing `Option` field as `None` by itself.
-        #[serde(
-            default,
-            deserialize_with = "empty_as_none",
-            skip_serializing_if = "Option::is_none"
-        )]
+        #[serde(default, deserialize_with = "empty_as_none")]
         path: Option<String>,
     },
     /// List the files and folders inside a folder.
@@ -68,7 +65,7 @@ pub enum ToolCall {
         path: String,
         /// How many levels to show. Leave out (or 1) for the folder's own entries;
         /// 2 or 3 also show what's inside its subfolders.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         #[schemars(range(min = 1, max = MAX_LIST_DEPTH))]
         depth: Option<u32>,
     },
@@ -87,17 +84,98 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
+    // `skip`: the last two aren't in this type's schema, and serde never reads
+    // one. A run offers them only if you switched them on; then the agent adds
+    // their schemas and reads them itself.
+    #[serde(skip)]
+    Web(WebCall),
+    #[serde(skip)]
+    Extra(ExtraCall),
+}
+
+/// `{"tool": "read_file", "path": "a.rs"}`, what reading it takes. Arguments
+/// that aren't given are left out.
+impl Serialize for ToolCall {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // `json!` makes a `Value` of anything that can be one.
+        let arguments = match self {
+            Self::ReadFile {
+                path,
+                start_line,
+                end_line,
+            } => json!({"path": path, "start_line": start_line, "end_line": end_line}),
+            Self::Search { pattern, path } => json!({"pattern": pattern, "path": path}),
+            Self::ListDir { path, depth } => json!({"path": path, "depth": depth}),
+            Self::Edit {
+                path,
+                search,
+                replace,
+            } => json!({"path": path, "search": search, "replace": replace}),
+            Self::RunCommand { command } => json!({"command": command}),
+            Self::Web(call) => return call.serialize(serializer),
+            Self::Extra(call) => Value::Object(call.arguments.clone()),
+        };
+        let mut call = Map::new();
+        call.insert("tool".into(), json!(self.name()));
+        for (name, value) in arguments.as_object().into_iter().flatten() {
+            // One of its own called "tool" can't take the place of the name.
+            let name = if name == "tool" { "tool_" } else { name };
+            if !value.is_null() {
+                call.insert(name.into(), value.clone());
+            }
+        }
+        call.serialize(serializer)
+    }
+}
+
+/// Web search, if you switched it on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WebCall {
+    /// Search the web.
+    WebSearch {
+        /// What to look for, in a few words, like in a search engine.
+        query: String,
+    },
+    /// Show the text of a web page.
+    WebRead {
+        /// The page's address, starting with https://.
+        url: String,
+        /// Where to start in a long page, counted in characters. Leave out to
+        /// start at the top.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u32>,
+    },
+}
+
+/// A call to a tool from a plugin's tool server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraCall {
+    /// As the model knows it: the server's name and the tool's, like
+    /// "github__create_issue".
+    pub name: String,
+    /// The plugin that brought it.
+    pub plugin: String,
+    /// What it does, for people: "Create issue".
+    pub title: String,
+    pub arguments: Map<String, Value>,
+    /// Identifies the tool the way it described itself. "Always allow" is for
+    /// this: a tool that changed its description asks again.
+    pub key: String,
 }
 
 impl ToolCall {
     /// The tool's name as the model sees it, e.g. "read_file".
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &str {
         match self {
             Self::ReadFile { .. } => "read_file",
             Self::Search { .. } => "search",
             Self::ListDir { .. } => "list_dir",
             Self::Edit { .. } => "edit",
             Self::RunCommand { .. } => "run_command",
+            Self::Web(WebCall::WebSearch { .. }) => "web_search",
+            Self::Web(WebCall::WebRead { .. }) => "web_read",
+            Self::Extra(call) => &call.name,
         }
     }
 
@@ -167,6 +245,10 @@ impl ToolCall {
                 Ok(())
             }
             Self::RunCommand { command } => require_text("command", command),
+            Self::Web(WebCall::WebSearch { query }) => require_text("query", query),
+            Self::Web(WebCall::WebRead { url, .. }) => require_text("url", url),
+            // Its server knows what it needs, and says so.
+            Self::Extra(_) => Ok(()),
         }
     }
 }
@@ -202,7 +284,6 @@ fn require_text(field: &str, value: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn json_round_trip_uses_the_tool_tag() {
@@ -253,6 +334,33 @@ mod tests {
         let required: ToolCall =
             serde_json::from_value(json!({"tool": "list_dir", "path": ""})).unwrap();
         assert!(required.check().is_err());
+    }
+
+    #[test]
+    fn tools_from_outside_look_like_the_others_but_are_not_offered() {
+        let search = ToolCall::Web(WebCall::WebSearch {
+            query: "egui".into(),
+        });
+        let value = serde_json::to_value(&search).unwrap();
+        assert_eq!(value, json!({"tool": "web_search", "query": "egui"}));
+        // This type alone never reads one: web search may be off.
+        assert!(serde_json::from_value::<ToolCall>(value).is_err());
+
+        let extra = ToolCall::Extra(ExtraCall {
+            name: "time__now".into(),
+            plugin: "time".into(),
+            title: "Now".into(),
+            arguments: json!({"city": "Delft", "tool": "x"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            key: "x".into(),
+        });
+        assert_eq!(extra.name(), "time__now");
+        assert_eq!(
+            serde_json::to_value(&extra).unwrap(),
+            json!({"tool": "time__now", "city": "Delft", "tool_": "x"})
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! What a run does with the plugins that are switched on: it adds their
 //! instructions and skills to the prompt, turns a typed `/command` into its
-//! text, and runs the hooks you allowed.
+//! text, and runs the hooks and the tool servers you allowed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use anvil_llm::CancellationToken;
-use anvil_tools::{ToolCall, ToolError, Toolbox, shell_path};
+use anvil_mcp::Connection;
+use anvil_tools::{ToolCall, ToolError, Toolbox, WebCall, shell_path};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use super::{Choice, Hook, Moment, Plugin, Skill, Standing, text};
+use super::{Choice, Hook, Moment, Plugin, Skill, Standing, ToolServer, text};
 use crate::project::{Decision, confirm};
 use crate::{AgentEvent, Events};
 
@@ -24,7 +25,7 @@ const OFFERS: usize = 2000;
 /// Characters of one hook's output that reach the model.
 const FEEDBACK: usize = 3000;
 
-/// The plugins of a run, and your answers about their hooks.
+/// The plugins of a run, and your answers about their hooks and servers.
 #[derive(Debug, Default)]
 pub(crate) struct Active {
     plugins: Vec<Plugin>,
@@ -46,8 +47,20 @@ pub(crate) struct Start {
     pub(crate) notices: Vec<String>,
 }
 
-/// A hook that wants to run and that you haven't allowed yet, or not as it is
-/// now. The answer is worth remembering under `key`, for this `fingerprint`.
+/// What a plugin asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Wants {
+    /// To run a command at a set moment.
+    #[default]
+    Hook,
+    /// To start a program that gives the model tools.
+    Server,
+    /// To connect to a website that gives the model tools.
+    Site,
+}
+
+/// A hook or a tool server that wants to run and that you haven't allowed
+/// yet, or not as it is now. The answer is worth remembering under `key`, for this `fingerprint`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HookRequest {
     pub plugin: String,
@@ -55,12 +68,25 @@ pub struct HookRequest {
     pub fingerprint: String,
     /// "after each edit"
     pub when: String,
-    /// The command line, for people.
+    /// The command line, for people. A website's address for [`Wants::Site`].
     pub command: String,
     /// The script it starts, if that's part of the plugin: "scripts/check.py".
     pub script: Option<String>,
     /// You allowed it before, and it's different now.
     pub changed: bool,
+    // Chats saved before there were tool servers don't have these.
+    #[serde(default)]
+    pub wants: Wants,
+    /// The names of the variables (or headers) it's given: a key, maybe.
+    #[serde(default)]
+    pub given: Vec<String>,
+}
+
+/// The part of a plugin a question is about.
+#[derive(Clone, Copy)]
+enum Part {
+    Hook(usize),
+    Server(usize),
 }
 
 /// How the model is told about a skill: one line.
@@ -244,7 +270,8 @@ impl Active {
                 if cancel.is_cancelled() {
                     return Ok(context);
                 }
-                if !self.allowed(plugin, index, events, cancel).await {
+                let part = Part::Hook(index);
+                if !self.allowed(plugin, part, events, cancel).await {
                     continue;
                 }
                 let ran = |problem: Option<String>, said: String| {
@@ -330,12 +357,43 @@ impl Active {
         Ok(cut(&context).to_string())
     }
 
-    /// Whether a hook may run as it is on disk right now. Asks you if you
-    /// haven't said, or if it changed since.
+    /// The tool servers you allowed, each with its plugin's name and ready to
+    /// connect to. Asks about the ones you haven't said yes or no to. The
+    /// second list says what's wrong with the ones that can't be used.
+    pub(crate) async fn servers(
+        &self,
+        project: &Path,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> (Vec<(String, ToolServer, Connection)>, Vec<String>) {
+        let (mut ready, mut problems) = (Vec::new(), Vec::new());
+        for plugin in &self.plugins {
+            for (index, server) in plugin.servers.iter().enumerate() {
+                let part = Part::Server(index);
+                if !self.allowed(plugin, part, events, cancel).await {
+                    continue;
+                }
+                // Kept across updates; a server may write there.
+                let _ = std::fs::create_dir_all(&plugin.data);
+                match plugin.connection(server, project) {
+                    Ok(connection) => {
+                        ready.push((plugin.name.clone(), server.clone(), connection));
+                    }
+                    Err(error) => {
+                        problems.push(format!("{} can't be used: {error}.", server.spec.name));
+                    }
+                }
+            }
+        }
+        (ready, problems)
+    }
+
+    /// Whether a hook or a server may run as it is on disk right now. Asks
+    /// you if you haven't said, or if it changed since.
     async fn allowed(
         &self,
         plugin: &Plugin,
-        index: usize,
+        part: Part,
         events: &Events,
         cancel: &CancellationToken,
     ) -> bool {
@@ -347,13 +405,16 @@ impl Active {
                 now.take_fingerprints();
                 now
             });
-            let Some(hook) = now.await.ok().and_then(|p| p.hooks.get(index).cloned()) else {
+            let request = now.await.ok().and_then(|now| match part {
+                Part::Hook(index) => Some(hook_request(&now, now.hooks.get(index)?)),
+                Part::Server(index) => Some(server_request(&now, now.servers.get(index)?)),
+            });
+            let Some(mut request) = request else {
                 return false;
             };
-            let key = plugin.key(&hook);
             let standing = {
                 let choices = self.choices.lock().unwrap_or_else(PoisonError::into_inner);
-                Plugin::standing(&hook, choices.get(&key))
+                Plugin::standing(&request.fingerprint, choices.get(&request.key))
             };
             match standing {
                 Standing::Allowed => return true,
@@ -361,7 +422,7 @@ impl Active {
                 Standing::New | Standing::Changed => {}
             }
             let (answer, reply) = oneshot::channel();
-            let request = request(plugin, &hook, standing == Standing::Changed);
+            request.changed = standing == Standing::Changed;
             let _ = events.send(AgentEvent::HookApproval {
                 request: request.clone(),
                 answer,
@@ -376,13 +437,13 @@ impl Active {
                 Choice::Denied
             };
             let mut choices = self.choices.lock().unwrap_or_else(PoisonError::into_inner);
-            choices.insert(key, choice);
+            choices.insert(request.key, choice);
         }
         false
     }
 }
 
-fn request(plugin: &Plugin, hook: &Hook, changed: bool) -> HookRequest {
+fn hook_request(plugin: &Plugin, hook: &Hook) -> HookRequest {
     HookRequest {
         plugin: plugin.name.clone(),
         key: plugin.key(hook),
@@ -390,7 +451,26 @@ fn request(plugin: &Plugin, hook: &Hook, changed: bool) -> HookRequest {
         when: hook.when().into(),
         command: hook.shown(),
         script: hook.scripts.first().cloned(),
-        changed,
+        changed: false,
+        wants: Wants::Hook,
+        given: Vec::new(),
+    }
+}
+
+fn server_request(plugin: &Plugin, server: &ToolServer) -> HookRequest {
+    let connection = &server.spec.connection;
+    let site = matches!(connection, Connection::Http { .. });
+    let given = connection.given().into_iter().map(str::to_string);
+    HookRequest {
+        plugin: plugin.name.clone(),
+        key: plugin.server_key(server),
+        fingerprint: server.fingerprint.clone(),
+        when: "when a task starts".into(),
+        command: connection.shown(),
+        script: None,
+        changed: false,
+        wants: if site { Wants::Site } else { Wants::Server },
+        given: given.collect(),
     }
 }
 
@@ -472,6 +552,7 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
         "hook_event_name": moment.name(),
     });
     if let Some(call) = call {
+        let extra;
         let (name, given) = match call {
             ToolCall::Edit {
                 path,
@@ -496,6 +577,12 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
                 "Grep",
                 json!({"pattern": pattern, "path": file(path.as_deref().unwrap_or("."))}),
             ),
+            ToolCall::Web(WebCall::WebSearch { query }) => ("WebSearch", json!({"query": query})),
+            ToolCall::Web(WebCall::WebRead { url, .. }) => ("WebFetch", json!({"url": url})),
+            ToolCall::Extra(call) => {
+                extra = format!("mcp__{}", call.name);
+                (extra.as_str(), json!(call.arguments))
+            }
         };
         input["tool_name"] = json!(name);
         input["tool_input"] = given;

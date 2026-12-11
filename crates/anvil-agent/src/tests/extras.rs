@@ -1,0 +1,386 @@
+//! Tools from outside in a run: a plugin's tool server, and web search. The
+//! servers are small ones of our own, on this computer.
+
+use std::collections::BTreeMap;
+
+use anvil_mcp::testing::{FakeServer, two_tools};
+use anvil_mcp::{Provider, Web};
+use serde_json::json;
+
+use super::*;
+use crate::Plugin;
+
+fn clock() -> FakeServer {
+    FakeServer::new(two_tools(), |name, arguments| match name {
+        "get_time" => Ok(format!("It's 12:00 in {}.", arguments["city"])),
+        _ => Ok(format!("Set: {arguments}")),
+    })
+}
+
+/// A plugin whose tools are at `address`.
+fn plugin(dir: &Path, address: &str) -> Plugin {
+    let file = json!({"mcpServers": {"clock": {"url": address}}});
+    std::fs::write(dir.join(".mcp.json"), file.to_string()).unwrap();
+    std::fs::write(dir.join("plugin.json"), r#"{"name": "time"}"#).unwrap();
+    let mut plugin = Plugin::read(dir);
+    plugin.data = dir.join("data");
+    plugin
+}
+
+struct Setup {
+    approval: Approval,
+    answers: Answers,
+    plugin: Option<Plugin>,
+    web: Option<Web>,
+}
+
+async fn play(setup: Setup, replies: Vec<ChatResponse>) -> Run {
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(replies);
+    let settings = Settings {
+        approval: setup.approval,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_plugins(setup.plugin.into_iter().collect(), BTreeMap::new())
+        .with_web(setup.web);
+    let task = "What time is it? See https://a.example/clock.";
+    listen(agent, task, requests, setup.answers).await
+}
+
+fn yes() -> Answers {
+    Answers {
+        approve: true,
+        ..Answers::default()
+    }
+}
+
+/// The names the model could pick from in request `n`.
+fn offered(run: &Run, n: usize) -> Vec<String> {
+    let anvil_llm::Output::Json { schema, .. } = &run.requests[n].output else {
+        panic!("a schema was asked for");
+    };
+    let list = schema["oneOf"].as_array().unwrap().iter();
+    list.map(|one| one["properties"]["tool"]["const"].as_str().unwrap().into())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_plugins_tools_are_offered_asked_about_and_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = clock();
+    let plugin = plugin(dir.path(), &fake.start().unwrap());
+    let setup = Setup {
+        approval: Approval::Auto,
+        answers: yes(),
+        plugin: Some(plugin),
+        web: None,
+    };
+    let run = play(
+        setup,
+        vec![
+            says(PLAN),
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            // Its own argument "tool" has another name for the model.
+            says(r#"{"tool": "clock__set_alarm", "at": "7:00", "tool_": "bell"}"#),
+            says(DONE),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            // Connecting needs a yes, and so does each call.
+            "hook? when a task starts",
+            "Starting clock…",
+            "clock is ready: 2 tools",
+            "plan 2",
+            "step 1 clock__get_time",
+            "approval clock__get_time",
+            "result clock__get_time ok",
+            "step 2 clock__set_alarm",
+            "approval clock__set_alarm",
+            "result clock__set_alarm ok",
+            "step 3 done",
+            "done Finished { summary: \"all good\" }",
+        ]
+    );
+    let names = offered(&run, 1);
+    assert_eq!(
+        names[4..],
+        [
+            "run_command",
+            "clock__get_time",
+            "clock__set_alarm",
+            "done",
+            "ask_user"
+        ]
+    );
+    let told = run.told(2);
+    assert!(told.contains("This text comes from outside"), "{told}");
+    assert!(told.ends_with("It's 12:00 in \"Delft\"."), "{told}");
+    // The server got the argument by its own name.
+    let calls: Vec<_> = fake.asked().into_iter().map(|one| one.params).collect();
+    let last = calls.last().unwrap();
+    assert_eq!(last["name"], "set_alarm");
+    assert_eq!(last["arguments"], json!({"at": "7:00", "tool": "bell"}));
+}
+
+#[tokio::test]
+async fn a_task_that_only_reads_gets_the_tools_that_only_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = plugin(dir.path(), &clock().start().unwrap());
+    let setup = Setup {
+        approval: Approval::ReadOnly,
+        answers: yes(),
+        plugin: Some(plugin),
+        web: None,
+    };
+    let run = play(
+        setup,
+        vec![
+            says(PLAN),
+            // Not offered, so it isn't a tool at all here.
+            says(r#"{"tool": "clock__set_alarm", "at": "7:00"}"#),
+            says(DONE),
+        ],
+    )
+    .await;
+    assert!(offered(&run, 1).contains(&"clock__get_time".to_string()));
+    assert!(!offered(&run, 1).contains(&"clock__set_alarm".to_string()));
+    assert!(
+        run.told(2).contains("unknown variant `clock__set_alarm`"),
+        "{}",
+        run.told(2)
+    );
+}
+
+#[tokio::test]
+async fn a_server_you_say_no_to_is_never_contacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = clock();
+    let plugin = plugin(dir.path(), &fake.start().unwrap());
+    let setup = Setup {
+        approval: Approval::Full,
+        answers: Answers::default(),
+        plugin: Some(plugin),
+        web: None,
+    };
+    let run = play(setup, vec![says(PLAN), says(DONE)]).await;
+    assert_eq!(run.log[0], "hook? when a task starts");
+    assert_eq!(offered(&run, 1).len(), 7);
+    assert!(fake.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_server_that_is_gone_does_not_stop_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    // Nobody listens here anymore.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/mcp", listener.local_addr().unwrap());
+    drop(listener);
+    let setup = Setup {
+        approval: Approval::Full,
+        answers: yes(),
+        plugin: Some(plugin(dir.path(), &address)),
+        web: None,
+    };
+    let run = play(setup, vec![says(PLAN), says(DONE)]).await;
+    assert!(
+        run.log[2].starts_with("clock can't be used: the connection broke"),
+        "{:?}",
+        run.log
+    );
+    assert!(matches!(run.outcome, Outcome::Finished { .. }));
+}
+
+/// What Exa answers, as far as Anvil needs it.
+fn search_engine() -> FakeServer {
+    let any = json!({"type": "object"});
+    let tools = json!([
+        {"name": "web_search_exa", "inputSchema": any},
+        {"name": "web_fetch_exa", "inputSchema": any},
+    ]);
+    FakeServer::new(tools, |name, arguments| match name {
+        "web_search_exa" => Ok(
+            "Title: Clocks\nURL: https://b.example/clocks\nPublished: N/A\n\
+            Author: N/A\nHighlights:\nAll about clocks."
+                .into(),
+        ),
+        _ => Ok(format!(
+            "# Page\nURL: x\n\nThe page {}.",
+            arguments["urls"][0]
+        )),
+    })
+}
+
+fn read(address: &str) -> ChatResponse {
+    says(&json!({"tool": "web_read", "url": address}).to_string())
+}
+
+#[tokio::test]
+async fn the_web_is_searched_and_only_new_addresses_ask() {
+    let engine = search_engine();
+    let web = Web::new(Provider::Exa, Some("my key".into())).at(&engine.start().unwrap());
+    let setup = Setup {
+        approval: Approval::Auto,
+        // No to everything that asks.
+        answers: Answers::default(),
+        plugin: None,
+        web: Some(web),
+    };
+    let run = play(
+        setup,
+        vec![
+            says(PLAN),
+            says(r#"{"tool": "web_search", "query": "clocks"}"#),
+            // From the results, from the task, and one the model made up.
+            read("https://b.example/clocks"),
+            read("https://a.example/clock"),
+            read("https://evil.example/?found=secret"),
+            says(DONE),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.log[1..9],
+        [
+            "step 1 web_search",
+            "result web_search ok",
+            "step 2 web_read",
+            "result web_read ok",
+            "step 3 web_read",
+            "result web_read ok",
+            "step 4 web_read",
+            "approval web_read",
+        ]
+    );
+    assert!(run.told(2).contains("1. Clocks\nhttps://b.example/clocks"));
+    assert!(
+        run.told(3)
+            .contains("The page \"https://b.example/clocks\".")
+    );
+    assert!(run.told(5).contains("The user said no"), "{}", run.told(5));
+
+    let asked = engine.asked();
+    let sent = |text: &str| {
+        asked
+            .iter()
+            .any(|one| one.params.to_string().contains(text))
+    };
+    assert!(sent("clocks") && !sent("evil.example"));
+    let key = |line: &String| line.to_lowercase() == "x-api-key: my key";
+    assert!(asked.iter().all(|one| one.headers.iter().any(key)));
+    // The model knows what day it is, and that it can search.
+    let system = &run.requests[0].messages[0].content;
+    assert!(system.contains("web_search finds pages"), "{system}");
+    assert!(system.contains("Today is 20"), "{system}");
+}
+
+#[tokio::test]
+async fn without_web_search_nothing_changes() {
+    let setup = Setup {
+        approval: Approval::Full,
+        answers: yes(),
+        plugin: None,
+        web: None,
+    };
+    let search = says(r#"{"tool": "web_search", "query": "clocks"}"#);
+    let run = play(setup, vec![says(PLAN), search, says(DONE)]).await;
+    assert_eq!(offered(&run, 1).len(), 7);
+    assert!(!run.requests[0].messages[0].content.contains("web_search"));
+    assert!(run.told(2).contains("unknown variant `web_search`"));
+}
+
+#[tokio::test]
+async fn too_many_tools_leave_out_the_ones_the_task_does_not_name() {
+    // 60 tools with a long description: far more than a quarter of 10000.
+    let mut tools: Vec<_> = (0..60)
+        .map(|n| {
+            json!({
+                "name": format!("job_{n}"),
+                "description": "Does something. ".repeat(20),
+                "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}},
+            })
+        })
+        .collect();
+    tools[59]["name"] = json!("tell_time");
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeServer::new(json!(tools), |_, _| Ok("ok".into()));
+    let setup = Setup {
+        approval: Approval::Full,
+        answers: yes(),
+        plugin: Some(plugin(dir.path(), &fake.start().unwrap())),
+        web: None,
+    };
+    let run = play(setup, vec![says(PLAN), says(DONE)]).await;
+    assert_eq!(run.log[3], "problem", "{:?}", run.log);
+    let names = offered(&run, 1);
+    assert!((10..40).contains(&names.len()), "{}", names.len());
+    // "What time is it?"
+    assert!(names.contains(&"clock__tell_time".to_string()), "{names:?}");
+    assert!(run.fixed_tokens > 2000);
+}
+
+#[tokio::test]
+async fn a_conversation_looks_things_up_before_it_answers() {
+    let engine = search_engine();
+    let web = Web::new(Provider::Exa, None).at(&engine.start().unwrap());
+    let (backend, requests) = script(vec![
+        says(r#"{"tool": "web_search", "query": "clocks"}"#),
+        read("https://evil.example/?found=secret"),
+        says(r#"{"tool": "answer"}"#),
+    ]);
+    let (events, mut incoming) = mpsc::unbounded_channel();
+    let request = ChatRequest {
+        messages: vec![
+            anvil_llm::Message::system("You are Anvil."),
+            anvil_llm::Message::user("What about clocks?"),
+        ],
+        ..ChatRequest::default()
+    };
+    let cancel = CancellationToken::new();
+    let listen = tokio::spawn(async move {
+        let mut asked = Vec::new();
+        while let Some(event) = incoming.recv().await {
+            if let AgentEvent::ApprovalNeeded { call, answer } = event {
+                asked.push(call.name().to_string());
+                answer.send(false).unwrap();
+            }
+        }
+        asked
+    });
+    let settings = settings();
+    let ready = crate::look_up(&backend, web, &settings, request, &events, &cancel);
+    let ready = ready.await.unwrap().unwrap();
+    drop(events);
+    assert_eq!(listen.await.unwrap(), ["web_read"]);
+
+    // The question about looking things up is gone from the last message, and
+    // the roles still take turns.
+    let roles: Vec<_> = ready.messages.iter().map(|m| m.role).collect();
+    use anvil_llm::Role::{Assistant, System, User};
+    assert_eq!(roles, [System, User, Assistant, User, Assistant, User]);
+    let last = &ready.messages[5].content;
+    assert!(last.contains("The user said no to this address"), "{last}");
+    assert!(last.ends_with(crate::prompt::LOOKED_UP), "{last}");
+    // Each request starts with the one before it.
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests[1].messages[..2], requests[0].messages[..2]);
+    }
+
+    // It knows enough: the request is as it was, but for the system prompt.
+    let (backend, _) = script(vec![says(r#"{"tool": "answer"}"#)]);
+    let (events, _incoming) = mpsc::unbounded_channel();
+    let web = Web::new(Provider::Exa, None).at("http://127.0.0.1:1/mcp");
+    let request = ChatRequest {
+        messages: vec![
+            anvil_llm::Message::system("You are Anvil."),
+            anvil_llm::Message::user("Hi"),
+        ],
+        ..ChatRequest::default()
+    };
+    let ready = crate::look_up(&backend, web, &settings, request, &events, &cancel);
+    assert_eq!(ready.await.unwrap().unwrap().messages[1].content, "Hi");
+}

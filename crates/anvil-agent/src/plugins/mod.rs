@@ -2,7 +2,8 @@
 //!
 //! A plugin can hold **skills** (how-tos the model reads when a task needs
 //! them, with files of their own), **commands** (shortcuts you type, like
-//! `/quiz`), **hooks** (command lines Anvil runs by itself at set moments) and
+//! `/quiz`), **hooks** (command lines Anvil runs by itself at set moments),
+//! **tool servers** (programs or websites that give the model more tools) and
 //! standing instructions (`AGENTS.md`, added to every message).
 //!
 //! - This file: what a plugin is, read from its folder. It understands the
@@ -10,8 +11,12 @@
 //!   Claude Code and Codex, and says which parts it doesn't use.
 //! - `store`: installing, updating, removing and making them.
 //! - `run`: what a run does with the ones that are switched on.
+//! - `servers`: the tool servers in a plugin's `.mcp.json`.
+//! - `pasted`: a tool server from a command, an address or JSON you paste.
 
+mod pasted;
 mod run;
+mod servers;
 mod store;
 mod text;
 
@@ -19,13 +24,15 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use anvil_tools::ToolCall;
+use anvil_tools::{ToolCall, WebCall};
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub use pasted::servers_in;
 pub(crate) use run::Active;
-pub use run::HookRequest;
+pub use run::{HookRequest, Wants};
+pub use servers::ToolServer;
 pub use store::{Found, Origin, PluginError, Store, look_in_folder, look_in_git};
 
 /// The most files a plugin may have, and the most they may hold together.
@@ -55,6 +62,7 @@ pub struct Plugin {
     pub skills: Vec<Skill>,
     pub commands: Vec<Skill>,
     pub hooks: Vec<Hook>,
+    pub servers: Vec<ToolServer>,
     /// Text added to every message.
     pub always: Option<Always>,
     pub unused: Vec<Unused>,
@@ -117,7 +125,7 @@ pub struct Hook {
     pub fingerprint: String,
 }
 
-/// Your answer about a hook.
+/// Your answer about a hook or a tool server.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Choice {
     /// It may run, as long as its fingerprint is this one.
@@ -125,12 +133,12 @@ pub enum Choice {
     Denied,
 }
 
-/// What is so about a hook right now.
+/// What is so about a hook or a tool server right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
     /// You haven't been asked yet.
     New,
-    /// You allowed it, and then its command or a script changed.
+    /// You allowed it, and then its command, its settings or a script changed.
     Changed,
     Allowed,
     Denied,
@@ -180,7 +188,11 @@ impl Hook {
 
     /// Whether it waits for this call.
     pub(crate) fn wants(&self, call: &ToolCall) -> bool {
-        self.matches(names(call))
+        match call {
+            // Other agents call a server's tool mcp__github__create_issue.
+            ToolCall::Extra(call) => self.matches(&[&call.name, &format!("mcp__{}", call.name)]),
+            call => self.matches(names(call)),
+        }
     }
 
     /// Matchers are written for other tools' names, so each of our tools goes
@@ -223,6 +235,8 @@ const COMMAND: &[&str] = &["Bash", "shell", "run_command"];
 const READ: &[&str] = &["Read", "read_file"];
 const LIST: &[&str] = &["Glob", "LS", "list_dir"];
 const SEARCH: &[&str] = &["Grep", "search"];
+const WEB_SEARCH: &[&str] = &["WebSearch", "web_search"];
+const WEB_READ: &[&str] = &["WebFetch", "web_read"];
 
 fn names(call: &ToolCall) -> &'static [&'static str] {
     match call {
@@ -231,6 +245,10 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::ReadFile { .. } => READ,
         ToolCall::ListDir { .. } => LIST,
         ToolCall::Search { .. } => SEARCH,
+        ToolCall::Web(WebCall::WebSearch { .. }) => WEB_SEARCH,
+        ToolCall::Web(WebCall::WebRead { .. }) => WEB_READ,
+        // It has a name of its own, see `wants`.
+        ToolCall::Extra(_) => &[],
     }
 }
 
@@ -248,6 +266,7 @@ impl Plugin {
             skills: Vec::new(),
             commands: Vec::new(),
             hooks: Vec::new(),
+            servers: Vec::new(),
             always: None,
             unused: Vec::new(),
             problem: None,
@@ -265,6 +284,7 @@ impl Plugin {
         plugin.find_skills(&manifest);
         plugin.find_commands(&manifest);
         plugin.find_hooks(&manifest);
+        plugin.find_servers(&manifest);
         plugin.find_always();
         plugin.find_unused(&manifest);
         if plugin.description.is_empty()
@@ -281,6 +301,7 @@ impl Plugin {
         self.skills.is_empty()
             && self.commands.is_empty()
             && self.hooks.is_empty()
+            && self.servers.is_empty()
             && self.always.is_none()
     }
 
@@ -461,8 +482,11 @@ impl Plugin {
         };
         let tool = matches!(moment, Moment::PreToolUse | Moment::PostToolUse);
         let start = moment == Moment::SessionStart;
+        // What a plugin's tools are called is only known once they're there.
+        let extra = matcher.is_some_and(|matcher| matcher.contains("mcp__"));
         if tool
-            && ![EDIT, COMMAND, READ, LIST, SEARCH]
+            && !extra
+            && ![EDIT, COMMAND, READ, LIST, SEARCH, WEB_SEARCH, WEB_READ]
                 .iter()
                 .any(|t| hook.matches(t))
         {
@@ -494,12 +518,9 @@ impl Plugin {
     }
 
     fn find_unused(&mut self, manifest: &Value) {
-        const TOOLS: &str = "Extra tools. Planned as the next step.";
         const HELPERS: &str = "Helpers that run side by side. Anvil runs one at a time.";
         const OTHER_APP: &str = "Made for another app's window.";
         for (path, key, why) in [
-            (".mcp.json", "mcpServers", TOOLS),
-            ("mcp.json", "", TOOLS),
             ("agents/", "agents", HELPERS),
             (".lsp.json", "lspServers", "Needs a language server."),
             ("output-styles/", "outputStyles", OTHER_APP),
@@ -572,19 +593,20 @@ impl Plugin {
         format!("{} {moment} {matcher} {command}", self.name)
     }
 
-    /// What `choice` means for `hook` as it is now.
-    pub fn standing(hook: &Hook, choice: Option<&Choice>) -> Standing {
+    /// What `choice` means for a hook or a server with this fingerprint now.
+    pub fn standing(fingerprint: &str, choice: Option<&Choice>) -> Standing {
         match choice {
             None => Standing::New,
             Some(Choice::Denied) => Standing::Denied,
-            Some(Choice::Allowed(print)) if *print == hook.fingerprint => Standing::Allowed,
+            Some(Choice::Allowed(print)) if print == fingerprint => Standing::Allowed,
             Some(Choice::Allowed(_)) => Standing::Changed,
         }
     }
 
-    /// Fills in every hook's fingerprint from what's on disk now.
+    /// Fills in the fingerprint of every hook and server from what's on disk
+    /// now.
     pub(crate) fn take_fingerprints(&mut self) {
-        if self.hooks.is_empty() {
+        if self.hooks.is_empty() && self.servers.is_empty() {
             return;
         }
         // A script can start or load any other file here, so all of them
@@ -601,6 +623,7 @@ impl Plugin {
             }
         }
         let code = code.finalize();
+        self.print_servers(&code);
         for hook in &mut self.hooks {
             let mut hash = Sha256::new();
             part(&mut hash, &code);
@@ -635,7 +658,9 @@ fn is_manifest(path: &str) -> bool {
 
 /// A file a hook could run, as opposed to a text or the plugin's settings.
 fn runs(path: &str) -> bool {
-    let settings = is_manifest(path) || path.starts_with("hooks/") && path.ends_with(".json");
+    let settings = is_manifest(path)
+        || [".mcp.json", "mcp.json"].contains(&path)
+        || path.starts_with("hooks/") && path.ends_with(".json");
     let name = path.rsplit('/').next().unwrap_or(path);
     !settings && !path.ends_with(".md") && !name.starts_with("LICENSE")
 }

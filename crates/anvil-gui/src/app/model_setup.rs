@@ -131,7 +131,10 @@ impl App {
                         Ok(verified) => {
                             let added = (verified.config, verified.path);
                             let all = super::with_setup(self.project_config.as_ref(), &added);
-                            self.models = Some(Models::watch(all.0.clone(), &self.handle, ctx));
+                            // Asked again: a name can stand for another model now.
+                            self.offers = Default::default();
+                            let (config, offers) = (all.0.clone(), self.offers.clone());
+                            self.models = Some(Models::watch(config, offers, &self.handle, ctx));
                             self.prefs.use_setup_model(&all.0, setup.purpose);
                             self.config = Some(all);
                             self.config_error = None;

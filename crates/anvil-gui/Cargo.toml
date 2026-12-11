@@ -43,6 +43,8 @@ objc2.workspace = true
 objc2-app-kit.workspace = true
 
 [dev-dependencies]
+# A small tool server for the window's tests.
+anvil-mcp = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 egui_kittest.workspace = true
 

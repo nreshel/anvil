@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use anvil_tools::ToolCall;
+use anvil_tools::{ExtraCall, ToolCall, WebCall};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -142,7 +142,33 @@ pub fn describe_call(call: &ToolCall) -> String {
         }
         ToolCall::Edit { path, .. } => format!("edit {path}"),
         ToolCall::RunCommand { command } => format!("run_command `{command}`"),
+        ToolCall::Web(WebCall::WebSearch { query }) => format!("web_search \"{query}\""),
+        ToolCall::Web(WebCall::WebRead { url, start }) => match start {
+            Some(start) if *start > 0 => format!("web_read {url} (from character {start})"),
+            _ => format!("web_read {url}"),
+        },
+        ToolCall::Extra(call) => match arguments(call).as_str() {
+            "" => call.name.clone(),
+            given => format!("{} {given}", call.name),
+        },
     }
+}
+
+/// What a plugin's tool is given, on one short line: `city: Delft, days: 3`.
+pub fn arguments(call: &ExtraCall) -> String {
+    const EACH: usize = 60;
+    let each = call.arguments.iter().map(|(name, value)| {
+        let value = match value {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        match value.char_indices().nth(EACH) {
+            Some((end, _)) => format!("{name}: {}...", &value[..end]),
+            None => format!("{name}: {value}"),
+        }
+    });
+    each.collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]

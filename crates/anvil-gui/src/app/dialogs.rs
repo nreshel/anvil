@@ -144,6 +144,12 @@ impl App {
                 }
                 (save_first, text, "Save and send", Some("Send without them"))
             }
+            Ask::Web => (
+                "Let the model search the web?",
+                self.web_text(),
+                "Switch on",
+                None,
+            ),
             Ask::Quit => (
                 "Save your edits before you close Anvil?",
                 format!(
@@ -178,6 +184,11 @@ impl App {
                 }
             }
             (Ask::Discard, _) => self.review(Request::Discard),
+            (Ask::Web, _) => {
+                self.prefs.web.on = true;
+                self.prefs.web.explained = true;
+                self.focus_composer = true;
+            }
             (Ask::Send, Answer::No) => self.send(ctx, true),
             (Ask::Send, _) => {
                 if self.save_here(true) {
@@ -453,29 +464,6 @@ impl App {
         }
         widgets::section(ui, "Agent");
         ui.add_space(6.0);
-        let help = "How long the model thinks before it acts.";
-        setting(ui, "Reasoning effort", help, |ui| {
-            let shown = prefs
-                .reasoning_effort
-                .clone()
-                .unwrap_or("The profile's".into());
-            let picker = widgets::picker("effort")
-                .selected_text(shown)
-                .width(130.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut prefs.reasoning_effort, None, "The profile's");
-                    for effort in anvil_config::REASONING_EFFORTS {
-                        ui.selectable_value(
-                            &mut prefs.reasoning_effort,
-                            Some(effort.to_string()),
-                            effort,
-                        );
-                    }
-                })
-                .response;
-            widgets::name_widget(&picker, egui::Role::ComboBox, "Reasoning effort");
-        });
-        divider(ui);
         let default = defaults.map_or(30, |(steps, _)| *steps);
         let help = format!("The agent stops and asks after this many. anvil.toml says {default}.");
         setting(ui, "Steps before asking", &help, |ui| {
@@ -515,6 +503,10 @@ impl App {
         });
 
         ui.add_space(14.0);
+        self.web_settings(ui);
+
+        let prefs = &mut self.prefs;
+        ui.add_space(14.0);
         widgets::section(ui, "Commands that never ask");
         ui.add_space(6.0);
         let mut remove = None;
@@ -539,6 +531,30 @@ impl App {
             ui.label(RichText::new(text).size(13.0).color(t.text_3));
         }
 
+        if !prefs.plugins.tools.is_empty() {
+            ui.add_space(14.0);
+            widgets::section(ui, "Plugin tools that never ask");
+            ui.add_space(6.0);
+        }
+        prefs.plugins.tools.retain(|key| {
+            let mut keep = true;
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Trash, "Ask about this tool again").clicked()
+                    {
+                        keep = false;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        // "time/clock/get_time", without the hash behind it.
+                        let name = key.rsplit_once(' ').map_or(key.as_str(), |(name, _)| name);
+                        let text = RichText::new(name).monospace();
+                        ui.add(Label::new(text).truncate());
+                    });
+                });
+            });
+            keep
+        });
+
         ui.add_space(14.0);
         widgets::section(ui, "Configuration");
         ui.add_space(6.0);
@@ -556,7 +572,7 @@ impl App {
 
 /// A setting: its name and what it does on the left, its control on the
 /// right.
-fn setting(ui: &mut Ui, name: &str, help: &str, control: impl FnOnce(&mut Ui)) {
+pub(super) fn setting(ui: &mut Ui, name: &str, help: &str, control: impl FnOnce(&mut Ui)) {
     let t = theme::of(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
@@ -585,7 +601,7 @@ fn line(ui: &mut Ui) {
         .hline(rect.x_range(), rect.center().y, Stroke::new(1.0, t.border));
 }
 
-fn divider(ui: &mut Ui) {
+pub(super) fn divider(ui: &mut Ui) {
     ui.add_space(5.0);
     line(ui);
     ui.add_space(5.0);

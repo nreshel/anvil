@@ -6,6 +6,7 @@
 //! in. So a burst of 100 tokens becomes one repaint, not 100 (the plan's
 //! "batch token updates once per frame", for free).
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 
@@ -18,7 +19,15 @@ use tokio::sync::mpsc::{self, error::TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::changes::Review;
-use crate::thread::{Item, Pending, Status, Thread};
+use crate::thread::{About, Item, Pending, Status, Thread};
+
+/// What you said to always allow.
+#[derive(Debug, Clone, Default)]
+pub struct Always {
+    pub commands: Vec<String>,
+    /// The plugins' tools, by [`anvil_tools::ExtraCall::key`].
+    pub tools: BTreeSet<String>,
+}
 
 /// A turn starts at a user bubble and the sandbox revision it saw.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -359,9 +368,9 @@ impl Task {
         Ok(())
     }
 
-    /// Takes in what arrived since the last frame. Commands in `always` are
+    /// Takes in what arrived since the last frame. What's in `always` is
     /// allowed without asking. True if anything changed.
-    pub fn poll(&mut self, always: &[String], runtime: &Handle) -> bool {
+    pub fn poll(&mut self, always: &Always, runtime: &Handle) -> bool {
         let mut changed = false;
         loop {
             match self.incoming.try_recv() {
@@ -400,7 +409,7 @@ impl Task {
         changed
     }
 
-    fn wait_or_answer(&mut self, pending: Pending, always: &[String]) {
+    fn wait_or_answer(&mut self, pending: Pending, always: &Always) {
         if self.cancel.is_cancelled() {
             self.thread.answered(false, "");
             return;
@@ -409,18 +418,22 @@ impl Task {
             Some(Item::Approval {
                 command: Some(command),
                 ..
-            }) => always.contains(command),
-            _ => false,
+            }) if always.commands.contains(command) => Some("command"),
+            Some(Item::Approval {
+                about: About::Tool { key, .. },
+                ..
+            }) if always.tools.contains(key) => Some("tool"),
+            _ => None,
         };
-        match pending {
-            Pending::Approval(answer) if allowed => {
+        match (pending, allowed) {
+            (Pending::Approval(answer), Some(what)) => {
                 let _ = answer.send(true);
                 self.thread.answered(true, "");
-                self.thread.items.push(Item::Note(
-                    "Allowed: you said always for this command.".into(),
-                ));
+                self.thread.items.push(Item::Note(format!(
+                    "Allowed: you said always for this {what}."
+                )));
             }
-            pending => self.pending = Some(pending),
+            (pending, _) => self.pending = Some(pending),
         }
     }
 
@@ -547,7 +560,7 @@ mod tests {
         let started = std::time::Instant::now();
         while task.running() {
             assert!(started.elapsed().as_secs() < 30, "the demo didn't finish");
-            task.poll(&[], runtime.handle());
+            task.poll(&Always::default(), runtime.handle());
             if task.waiting() {
                 task.decide(true);
             }
@@ -572,7 +585,10 @@ mod tests {
     fn always_allowed_commands_dont_wait() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let ctx = egui::Context::default();
-        let always = ["cargo clippy --all-targets -- -D warnings".to_string()];
+        let always = Always {
+            commands: vec!["cargo clippy --all-targets -- -D warnings".to_string()],
+            ..Always::default()
+        };
         let mut task = Task::start(
             crate::demo::TASK,
             PathBuf::from("."),
