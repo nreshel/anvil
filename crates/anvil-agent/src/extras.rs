@@ -57,6 +57,32 @@ pub(crate) struct Extras {
     offered: Vec<Offered>,
 }
 
+/// Whether the user asks for a plugin to be made: their message is about
+/// making something (or again), and it or the chat so far is about plugins.
+/// Talk about a plugin that's there already isn't: offered the tool then, a
+/// small model took the plugin for something to make or run.
+pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
+    let has = |text: &str, words: &[&str]| {
+        let text = text.to_lowercase();
+        words.iter().any(|word| text.contains(word))
+    };
+    const ABOUT: &[&str] = &["plugin", "plug-in", "skill"];
+    const MAKE: &[&str] = &[
+        "add",
+        "make",
+        "create",
+        "build",
+        "write",
+        "install",
+        "want",
+        "would like",
+        "need a",
+        "again",
+        "retry",
+    ];
+    has(asked, MAKE) && (has(asked, ABOUT) || has(conversation, ABOUT))
+}
+
 impl Extras {
     /// Starts the plugins' servers, all at once, and takes their tools.
     ///
@@ -132,14 +158,13 @@ impl Extras {
     /// Lets the model add a plugin to `store`, if one of `texts` is about
     /// plugins. Any other task does without: a tool is part of every request,
     /// and a small model uses what it's offered.
-    pub(crate) fn offer_plugins(&mut self, store: Option<Store>, texts: &[&str], read_only: bool) {
-        let about = |text: &&str| {
-            let text = text.to_lowercase();
-            ["plugin", "plug-in", "skill"]
-                .iter()
-                .any(|word| text.contains(word))
-        };
-        if store.is_some() && texts.iter().any(about) {
+    pub(crate) fn offer_plugins(
+        &mut self,
+        store: Option<Store>,
+        (asked, conversation): (&str, &str),
+        read_only: bool,
+    ) {
+        if store.is_some() && wants_a_plugin(asked, conversation) {
             self.look_only = read_only;
             self.store = store.filter(|_| !read_only);
         }

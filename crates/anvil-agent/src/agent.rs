@@ -317,9 +317,9 @@ impl<B: Backend> Agent<B> {
             cancel,
         )
         .await;
-        let texts = [asked.as_str(), &self.conversation];
+        let texts = (asked.as_str(), self.conversation.as_str());
         self.extras
-            .offer_plugins(self.store.take(), &texts, !writable);
+            .offer_plugins(self.store.take(), texts, !writable);
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
         }
@@ -420,6 +420,9 @@ impl<B: Backend> Agent<B> {
                 self.attachments
             ));
         }
+        // Next to the task, where small models heed it: at the end of the
+        // system prompt, a coding agent's habits won over it.
+        context.push_str(&self.project.at_hand);
         context.push_str(&prompt::task(task, &map.text, &pins.texts));
         history.push(Message::user(context));
         let fixed_tokens = history.tokens(&self.backend).await;

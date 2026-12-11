@@ -745,3 +745,41 @@ fn chat_gets_the_skills_of_the_plugins_that_are_on() {
     assert!(!text.contains("The skill big-two"), "{text}");
     assert!(text.contains("Too long to use here: big-two."), "{text}");
 }
+
+/// A short skill comes whole, said to be instructions: small models took
+/// "read it, then follow it" for a program to find and run. A long one, or
+/// one that names files of its own, is offered to read.
+#[test]
+fn a_short_skill_comes_whole_and_a_long_one_is_offered() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let tutor = store
+        .add(
+            "Learn Japanese",
+            "A Japanese tutor.",
+            "1. Translate.\n2. Quiz.",
+        )
+        .unwrap();
+    let long = "Say it again. ".repeat(200);
+    let big = store.add("Big one", "Long.", &long).unwrap();
+    let files = store
+        .add("Files", "Names files.", "Read ${CLAUDE_SKILL_DIR}/more.md.")
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let toolbox = toolbox(project.path());
+    let active = super::Active::new(vec![tutor, big, files], Default::default());
+    let start = active.start("Translate: hello", &Default::default(), &toolbox);
+    // The short one goes right before the task, where small models heed it.
+    let (text, at_hand) = (&start.guidance, &start.at_hand);
+    assert!(at_hand.contains("not a program"), "{at_hand}");
+    assert!(
+        at_hand.contains("The skill learn-japanese of the plugin learn-japanese (A Japanese tutor.):\n1. Translate.\n2. Quiz."),
+        "{at_hand}"
+    );
+    assert!(!text.contains("learn-japanese"), "{text}");
+    assert!(text.contains("not a program"), "{text}");
+    assert!(text.contains("big-one: Long. (@big-one/"), "{text}");
+    assert!(text.contains("files: Names files. (@files/"), "{text}");
+    assert!(!text.contains("Say it again."), "{text}");
+    assert!(start.used.is_empty());
+}

@@ -281,6 +281,44 @@ pub fn atom(icon: Icon, size: f32) -> Atom<'static> {
 }
 
 /// An icon on its own.
+/// Text you can select. While a selection is on, text out of sight takes
+/// part too: egui drops a selection as soon as it can't see where it starts
+/// or ends (so scrolling lost it, and shift+click had nothing to extend),
+/// and copies only the text it sees. So the text is laid out as if in sight,
+/// then made unseen and unclickable where it isn't.
+pub fn text(ui: &mut Ui, label: egui::Label) -> Response {
+    // A scope either way: egui names widgets by their place, and a selection
+    // holds on to those names.
+    let shown = ui.clip_rect();
+    if !crate::view::selecting(ui.ctx()) {
+        return ui.scope(|ui| ui.add(label)).inner;
+    }
+    let layer = ui.layer_id();
+    let first = ui
+        .ctx()
+        .graphics_mut(|layers| layers.entry(layer).next_idx());
+    let response = ui
+        .scope(|ui| {
+            let all = egui::Rect::from_x_y_ranges(shown.x_range(), -1e7..=1e7);
+            ui.set_clip_rect(all);
+            ui.add(label)
+        })
+        .inner;
+    if !shown.contains_rect(response.rect) {
+        // Clickable only where it's seen (the last registration counts).
+        ui.interact(response.rect, response.id, Sense::hover());
+        ui.ctx().graphics_mut(|layers| {
+            let list = layers.entry(layer);
+            for index in first.0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(index), |shape| {
+                    shape.clip_rect = shape.clip_rect.intersect(shown);
+                });
+            }
+        });
+    }
+    response
+}
+
 pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint_icon(ui.painter(), rect, icon, color);
@@ -860,7 +898,8 @@ pub fn code_line(ui: &mut Ui, code: &str) {
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(
+            text(
+                ui,
                 Label::new(RichText::new(code).monospace())
                     .selectable(true)
                     .wrap(),
@@ -913,7 +952,7 @@ pub fn banner(ui: &mut Ui, tone: Tone, text: &str, close: bool) -> bool {
             );
             at(ui, words, |ui| {
                 let text = RichText::new(text).font(font).color(t.text);
-                ui.add(Label::new(text).selectable(true).wrap())
+                self::text(ui, Label::new(text).selectable(true).wrap())
             });
             if close {
                 let place = Rect::from_min_size(

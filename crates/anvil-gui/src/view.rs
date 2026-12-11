@@ -99,23 +99,13 @@ pub fn show(
                     let height = view.heights[index];
                     let visible = height == 0.0
                         || (y + height >= viewport.min.y - MARGIN && y <= viewport.max.y + MARGIN);
-                    // While you select text, the messages out of sight are
-                    // there too, unseen: egui forgets a selection whose start
-                    // it no longer sees, and copies only what it laid out.
-                    let unseen = selecting
-                        && height > 0.0
-                        && (y + height < viewport.min.y || y > viewport.max.y);
-                    if visible || unseen {
+                    // While you select text, every message is laid out: its
+                    // text out of sight takes part unseen (`widgets::text`).
+                    if visible || selecting {
                         let top = ui.cursor().top();
-                        let first_shape = unseen.then(|| next_shape(ui));
                         // `push_id`: widgets inside (cards you opened) keep
                         // their state per item, even as items are added.
                         ui.push_id(index, |ui| {
-                            if unseen {
-                                // Nothing out of sight can be clicked.
-                                ui.disable();
-                                ui.set_clip_rect(ui.clip_rect().expand2(vec2(0.0, 1e6)));
-                            }
                             let place = Place {
                                 first: !before.is_some_and(in_list),
                                 last: !after.is_some_and(in_list),
@@ -162,9 +152,6 @@ pub fn show(
                                 });
                             }
                         });
-                        if let Some(first) = first_shape {
-                            hide_shapes(ui, first);
-                        }
                         ui.add_space(gap(item, after));
                         view.heights[index] = (ui.cursor().top() - top).max(1.0);
                     } else {
@@ -182,29 +169,9 @@ pub fn show(
 }
 
 /// Whether you're selecting text (or have some selected).
-pub(crate) fn selecting(ctx: &egui::Context) -> bool {
+pub fn selecting(ctx: &egui::Context) -> bool {
     ctx.with_plugin(|state: &mut egui::text_selection::LabelSelectionState| state.has_selection())
         .unwrap_or(false)
-}
-
-/// Where the next shape painted in this layer goes.
-fn next_shape(ui: &Ui) -> egui::layers::ShapeIdx {
-    let layer = ui.layer_id();
-    ui.ctx()
-        .graphics_mut(|layers| layers.entry(layer).next_idx())
-}
-
-/// Hides what was painted since `first`: laid out, but out of sight.
-fn hide_shapes(ui: &Ui, first: egui::layers::ShapeIdx) {
-    let layer = ui.layer_id();
-    ui.ctx().graphics_mut(|layers| {
-        let list = layers.entry(layer);
-        for index in first.0..list.next_idx().0 {
-            list.mutate_shape(egui::layers::ShapeIdx(index), |shape| {
-                shape.clip_rect = Rect::NOTHING;
-            });
-        }
-    });
 }
 
 /// Dragging a selection past the top or bottom of the thread scrolls it,
@@ -289,7 +256,7 @@ fn draw(
                 ui.add_space(2.0);
                 widgets::icon(ui, Icon::Info, 15.0, t.text_3);
                 let text = RichText::new(text).size(13.0).color(t.text_2);
-                ui.add(Label::new(text).selectable(true).wrap());
+                widgets::text(ui, Label::new(text).selectable(true).wrap());
             });
         }
         Item::Approval {
@@ -421,7 +388,7 @@ fn bubble(ui: &mut Ui, text: &str) {
         .wrap();
     // A point wider than the text measured, so rounding can't wrap it again.
     let inside = rect.shrink2(pad).expand2(vec2(1.0, 0.0));
-    widgets::at(ui, inside, |ui| ui.add(label));
+    widgets::at(ui, inside, |ui| widgets::text(ui, label));
 }
 
 fn plan(ui: &mut Ui, steps: &[String], done: bool) {
@@ -459,7 +426,7 @@ fn plan(ui: &mut Ui, steps: &[String], done: bool) {
                     );
                 }
                 let text = RichText::new(step).size(13.5).color(t.text_2);
-                ui.add(Label::new(text).selectable(true).wrap());
+                widgets::text(ui, Label::new(text).selectable(true).wrap());
             });
             ui.add_space(5.0);
         }
@@ -603,7 +570,7 @@ fn tool_call(ui: &mut Ui, card: &Card, place: Place) {
         |ui| {
             if let Some(error) = &head.error {
                 let text = RichText::new(error).size(13.0).color(t.bad);
-                ui.add(Label::new(text).selectable(true).wrap());
+                widgets::text(ui, Label::new(text).selectable(true).wrap());
             } else {
                 output(ui, &card.detail);
             }
@@ -921,7 +888,7 @@ fn output(ui: &mut Ui, text: &str) {
                 let text = RichText::new(line.replace('\t', "    "))
                     .font(font.clone())
                     .color(color);
-                ui.add(Label::new(text).selectable(true).extend());
+                widgets::text(ui, Label::new(text).selectable(true).extend());
             }
         });
 }
@@ -1318,7 +1285,7 @@ fn paragraph(ui: &mut Ui, line: &str, size: f32, color: Color32) {
     let pieces = links(line);
     if let [Piece::Text(text)] = pieces.as_slice() {
         let job = inline(ui, text, &mut marks, size, color, t.text);
-        ui.add(Label::new(job).selectable(true).wrap());
+        widgets::text(ui, Label::new(job).selectable(true).wrap());
         return;
     }
     ui.horizontal_wrapped(|ui| {
@@ -1329,7 +1296,7 @@ fn paragraph(ui: &mut Ui, line: &str, size: f32, color: Color32) {
             match piece {
                 Piece::Text(part) => {
                     let job = inline(ui, part, &mut marks, size, color, t.text);
-                    ui.add(Label::new(job).selectable(true).wrap());
+                    widgets::text(ui, Label::new(job).selectable(true).wrap());
                 }
                 Piece::Link { text, address } => {
                     let shown = RichText::new(plain(text)).size(size).color(t.accent);

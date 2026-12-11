@@ -22,6 +22,9 @@ use crate::{AgentEvent, Events};
 const ALWAYS: usize = 6000;
 pub(super) const SKILL: usize = 12_000;
 const OFFERS: usize = 2000;
+/// A skill this short comes whole in the prompt, up to this much in all.
+const SHORT_SKILL: usize = 2500;
+const SHORT_SKILLS: usize = 5000;
 /// What Chat has room for, of all the plugins together.
 const CONVERSATION: usize = 16_000;
 /// After a skill that was read: small models look for a way to "run" it.
@@ -45,6 +48,8 @@ pub(crate) struct Active {
 #[derive(Debug, Default)]
 pub(crate) struct Start {
     pub(crate) guidance: String,
+    /// Short skills, whole: they go right before the task.
+    pub(crate) at_hand: String,
     /// The task, if you typed a command: what it stands for.
     pub(crate) task: Option<String>,
     /// Skills that were loaded, each with its plugin's name.
@@ -225,12 +230,24 @@ impl Active {
         }
 
         let mut offers = String::new();
+        let mut short = String::new();
         for plugin in &self.plugins {
             for skill in &plugin.skills {
                 let first = command.is_none() && start.task.is_none() && wanted(plugin, skill);
                 let named = first || mentioned(task, plugin, skill, taken);
                 let implied = skill.offered && implied(task, &skill.name);
                 if !named && !implied {
+                    // A short skill comes whole: small models took "read
+                    // it, then follow it" for a program to find and run.
+                    if let Some(text) = skill
+                        .offered
+                        .then(|| self.short_skill(plugin, skill, toolbox))
+                        .flatten()
+                        .filter(|text| short.len() + text.len() <= SHORT_SKILLS)
+                    {
+                        short.push_str(&text);
+                        continue;
+                    }
                     if skill.offered {
                         let offer = offer(plugin, skill);
                         if offers.len() + offer.len() <= OFFERS {
@@ -261,15 +278,44 @@ impl Active {
                 }
             }
         }
+        if !short.is_empty() {
+            start.at_hand = format!(
+                "Plugins the user turned on, with their skills. A skill is instructions for you, \
+                 not a program: there's nothing to run, call, install, look up or ask about. Using \
+                 a plugin means doing what its skill says yourself. When the task fits a skill, \
+                 your plan is one step: done, with the answer written the way the skill says, its \
+                 format too. Asked what you can do, name them too.\n{short}\n"
+            );
+        }
         if !offers.is_empty() {
             start.guidance.push_str(
-                "\nSkills you can use, from plugins the user turned on: if one fits the task, \
-                 read its SKILL.md with read_file first, then follow it. Asked what you can do, \
-                 name them too.\n",
+                "\nMore skills you can use, from plugins the user turned on. A skill is \
+                 instructions for you, not a program: there's nothing to run, call or install. If \
+                 one fits the task, read its SKILL.md with read_file first, then do what it says \
+                 yourself. Asked what you can do, name them too.\n",
             );
             start.guidance.push_str(&offers);
         }
         start
+    }
+
+    /// A skill short enough to give whole, that names no files of its own:
+    /// its text.
+    fn short_skill(&self, plugin: &Plugin, skill: &Skill, toolbox: &Toolbox) -> Option<String> {
+        if !skill.files.is_empty() {
+            return None;
+        }
+        let text = text::read(&plugin.inside(&skill.path)?)?;
+        let body = text::split(&text).1.trim();
+        if body.chars().count() > SHORT_SKILL || body.contains("${") {
+            return None;
+        }
+        let body = fill(body, plugin, &skill.path, toolbox);
+        let about: String = skill.description.chars().take(160).collect();
+        Some(format!(
+            "\nThe skill {} of the plugin {} ({about}):\n{body}\n",
+            skill.name, plugin.name
+        ))
     }
 
     /// A skill's text, ready for the prompt.

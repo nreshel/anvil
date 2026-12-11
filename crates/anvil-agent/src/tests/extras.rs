@@ -545,3 +545,28 @@ async fn adding_plugins_is_only_offered_where_it_makes_sense() {
     );
     assert!(crate::Store::at(home.path()).list().is_empty());
 }
+
+#[test]
+fn the_tool_to_add_a_plugin_is_offered_when_one_is_wanted() {
+    use crate::extras::wants_a_plugin;
+    let about = "User: I want a plugin for learning Japanese";
+    assert!(wants_a_plugin("Add a plugin to yourself for recipes", ""));
+    assert!(wants_a_plugin("I mean add it to anvil", about));
+    assert!(wants_a_plugin("try again please", about));
+    // Using one that's there, or talking about it, isn't making one.
+    let made = "User: how can you help me with this new japanese plugin";
+    assert!(!wants_a_plugin(
+        "Translate: The weather is nice today",
+        made
+    ));
+    assert!(!wants_a_plugin(
+        "Hi, how can you help me with this plugin?",
+        ""
+    ));
+    assert!(!wants_a_plugin("Fix the bug", ""));
+    assert!(!wants_a_plugin(
+        "I turned on the japanese plugin, you can't?",
+        ""
+    ));
+    assert!(wants_a_plugin("I want a plugin that quizzes me", ""));
+}

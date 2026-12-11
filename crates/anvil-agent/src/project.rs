@@ -15,6 +15,8 @@ use std::{
 #[derive(Default)]
 pub struct Project {
     pub guidance: String,
+    /// Short skills from plugins, whole: they go right before the task.
+    pub(crate) at_hand: String,
     pub notices: Vec<String>,
     rules: Vec<Rule>,
     hooks: Vec<Hook>,
@@ -221,6 +223,7 @@ impl Project {
         self.plugins = Active::new(plugins, choices);
         let start = self.plugins.start(task, &self.skills, toolbox);
         self.guidance.push_str(&start.guidance);
+        self.at_hand = start.at_hand;
         for notice in start.notices {
             let _ = events.send(AgentEvent::Problem(notice));
         }

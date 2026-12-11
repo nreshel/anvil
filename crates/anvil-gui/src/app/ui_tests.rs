@@ -1149,7 +1149,7 @@ fn a_selection_goes_on_while_the_thread_scrolls() {
         h.hover_at(start - egui::vec2(8.0 * step as f32, 0.0));
         h.step();
     }
-    assert!(super::super::view::selecting(&h.ctx), "the drag selects");
+    assert!(crate::view::selecting(&h.ctx), "the drag selects");
     for _ in 0..240 {
         h.hover_at(egui::pos2(last.center().x, -200.0));
         h.step();
@@ -1158,10 +1158,17 @@ fn a_selection_goes_on_while_the_thread_scrolls() {
     let first = h.get_by_label("Line 0 of the answer.").rect();
     h.drop_at(first.left_center() + egui::vec2(1.0, 0.0));
     frames(&mut h, 3);
+    let copied = copied(&mut h);
+    assert!(copied.contains("Line 0 of the answer."), "{copied}");
+    assert!(copied.contains("Line 30 of the answer."), "{copied}");
+    assert!(copied.contains("Line 59 of the answer"), "{copied}");
+}
+
+/// What you copied, if anything.
+fn copied(h: &mut Harness<'_, App>) -> String {
     h.event(egui::Event::Copy);
     h.step();
-    let copied: String = h
-        .output()
+    h.output()
         .platform_output
         .commands
         .iter()
@@ -1169,8 +1176,98 @@ fn a_selection_goes_on_while_the_thread_scrolls() {
             egui::OutputCommand::CopyText(text) => Some(text.clone()),
             _ => None,
         })
-        .unwrap_or_default();
-    assert!(copied.contains("Line 0 of the answer."), "{copied}");
-    assert!(copied.contains("Line 30 of the answer."), "{copied}");
-    assert!(copied.contains("Line 59 of the answer"), "{copied}");
+        .unwrap_or_default()
+}
+
+/// One long answer: click in it, scroll with the wheel, shift+click further
+/// down. The selection holds through the scrolling, both ways, and copies
+/// whole.
+#[test]
+fn a_selection_holds_while_you_scroll_and_shift_click() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    stopped_chat(&mut h, "A long answer");
+    let answer: Vec<String> = (0..80)
+        .map(|line| format!("Paragraph {line} of the answer."))
+        .collect();
+    h.state_mut().tasks[0]
+        .thread
+        .items
+        .push(Item::Reply(answer.join("\n\n")));
+    frames(&mut h, 10);
+    let wheel = |h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32, times: usize| {
+        for _ in 0..times {
+            h.hover_at(at);
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        frames(h, 5);
+    };
+    // Up to the start of the answer.
+    let middle = h
+        .get_by_label("Paragraph 79 of the answer.")
+        .rect()
+        .center();
+    wheel(&mut h, middle, 200.0, 30);
+    let start = h
+        .get_by_label("Paragraph 3 of the answer.")
+        .rect()
+        .left_center()
+        + egui::vec2(1.0, 0.0);
+    h.hover_at(start);
+    h.step();
+    h.drag_at(start);
+    h.step();
+    h.drop_at(start);
+    frames(&mut h, 2);
+    assert!(
+        crate::view::selecting(&h.ctx),
+        "the click puts a cursor there"
+    );
+    // Down to the end, the start of the selection far out of sight.
+    wheel(&mut h, middle, -200.0, 30);
+    assert!(crate::view::selecting(&h.ctx), "scrolling keeps it");
+    let end = h
+        .get_by_label("Paragraph 77 of the answer.")
+        .rect()
+        .right_center()
+        - egui::vec2(2.0, 0.0);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.hover_at(end);
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    frames(&mut h, 3);
+    picture(&mut h, "select-2-shift-click");
+    let text = copied(&mut h);
+    for line in [3, 40, 77] {
+        let want = format!("Paragraph {line} of the answer");
+        assert!(text.contains(&want), "no {want} in {text:?}");
+    }
+    assert!(!text.contains("Paragraph 2 "), "{text}");
+    assert!(!text.contains("Paragraph 78"), "{text}");
+    // Back up: it's still there.
+    wheel(&mut h, middle, 200.0, 30);
+    assert!(crate::view::selecting(&h.ctx), "scrolling back keeps it");
+    picture(&mut h, "select-3-back-up");
+    assert!(copied(&mut h).contains("Paragraph 77 of the answer"));
 }
