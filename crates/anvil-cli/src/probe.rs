@@ -30,7 +30,7 @@ use anvil_tools::ToolCall;
 
 use crate::act::{StrategyArg, TOOL_SYSTEM_PROMPT};
 use crate::chat::Style;
-use anvil_setup::{client_for, sampling_for};
+use anvil_setup::{client_for, sampling_for, thinking};
 
 const PLAN_SYSTEM_PROMPT: &str = "You are Anvil, a coding agent working inside the user's \
      project. Write a short plan for the user's request: at most 8 steps, one sentence each.";
@@ -483,6 +483,7 @@ const HEADER: &str =
 
 pub async fn run(name: &str, profile: &Profile, args: ProbeArgs) -> Result<()> {
     let client = client_for(profile)?;
+    thinking::check(profile, &[args.reasoning_effort.as_deref()]).await?;
     let sampling = sampling_for(profile, None, None, args.reasoning_effort.as_deref())?;
     let style = Style::detect();
 

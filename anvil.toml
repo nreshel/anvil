@@ -176,7 +176,8 @@ cache_type_v = "q8_0"
 # with it: in testing, greedy decoding made it repeat one sentence until max_tokens.
 temperature = 1.0
 top_p = 1.0
-# How long gpt-oss thinks before answering: "low", "medium" or "high".
+# How long gpt-oss thinks before answering: "low", "medium" or "high". Other models have
+# other levels: `anvil profiles` lists them. The window's slider overrides this.
 reasoning_effort = "low"
 # The router (Milestone 10): another effort for the plan, and for the steps
 # while a check is failing. Left out: reasoning_effort.

@@ -8,6 +8,7 @@
 pub mod first_run;
 pub mod models;
 pub mod route;
+pub mod thinking;
 
 use std::path::PathBuf;
 use std::time::Duration;

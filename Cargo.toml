@@ -61,6 +61,26 @@ regex = "1.13.2"
 # A plugin may only run the script you allowed. Its SHA-256 says whether it's still the
 # same one; std's hash isn't made to resist someone trying to fool it.
 sha2 = "0.11.3"
+# The Model Context Protocol, from its makers: talks to tool servers (plugins' and web
+# search), both the 2026 protocol and the older one most servers still speak. `reqwest`
+# brings TLS (rustls), for servers on the web.
+rmcp = { version = "3.13.0", default-features = false, features = [
+    "client",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "reqwest",
+] }
+# Stops a tool server together with everything it started: `npx` is only the first of
+# three programs. rmcp already uses it.
+process-wrap = { version = "11", default-features = false, features = [
+    "tokio1",
+    "creation-flags",
+    "job-object",
+    "kill-on-drop",
+    "process-group",
+] }
+# Finds `npx` the way a terminal does: on Windows it's a file called npx.cmd.
+which = "8"
 # Running programs and free RAM: which model is open, and is there room for another?
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 # Temporary folders that delete themselves: fixture repos in the tests, a plugin's
@@ -110,6 +130,7 @@ anvil-eval = { path = "crates/anvil-eval" }
 anvil-sandbox = { path = "crates/anvil-sandbox" }
 anvil-setup = { path = "crates/anvil-setup" }
 anvil-llm = { path = "crates/anvil-llm" }
+anvil-mcp = { path = "crates/anvil-mcp" }
 anvil-tools = { path = "crates/anvil-tools" }
 
 # Lints every crate opts into with `[lints] workspace = true`.

@@ -120,6 +120,8 @@ fn reading_a_script_keeps_approval_pending_and_the_answer_survives_reload() {
             key: "formatter Stop * sh check.sh".into(),
             when: "at the end".into(),
             fingerprint: "new".into(),
+            wants: Default::default(),
+            given: Vec::new(),
         };
         events
             .send(AgentEvent::HookApproval { request, answer })
@@ -166,4 +168,194 @@ fn reading_a_script_keeps_approval_pending_and_the_answer_survives_reload() {
         restored.plugins.choices["formatter Stop * sh check.sh"],
         Choice::Allowed("new".into())
     );
+}
+
+#[test]
+fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
+    let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {
+        Ok(String::new())
+    });
+    let address = fake.start().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().plugins = Manager::new(Some(Store::at(home.path())));
+    h.state_mut().show_plugins();
+    frames(&mut h, 3);
+    h.get_by_label("Add plugin").click();
+    frames(&mut h, 3);
+    h.get_by_label("Connect a tool server…").click();
+    frames(&mut h, 3);
+
+    // What can't be used says so, and can't be added.
+    let field = |h: &mut egui_kittest::Harness<'_, App>, text: &str| {
+        let Some(Dialog::Connect { given, .. }) = &mut h.state_mut().plugins.dialog else {
+            panic!("the form is open");
+        };
+        *given = text.into();
+        frames(h, 3);
+    };
+    field(&mut h, r#"{"mcpServers": {}}"#);
+    h.get_by_label_contains("there's no server in it");
+    field(
+        &mut h,
+        "claude mcp add time --env API_KEY=secret -- uvx mcp-server-time",
+    );
+    h.get_by_label_contains("outside the sandbox");
+    h.get_by_label("uvx mcp-server-time");
+    h.get_by_label("It gets API_KEY");
+    picture(&mut h, "tool-server-form");
+
+    field(
+        &mut h,
+        &format!(r#"{{"mcpServers": {{"clock": {{"url": "{address}"}}}}}}"#),
+    );
+    h.get_by_label("Add").click();
+    wait_for(&mut h, "added server", |h| h.state().enabled("clock"));
+    // You saw what it is: that's a yes, for this address.
+    h.get_by_label("Allowed");
+    assert!(!h.state().needs_approval(&h.state().plugins.installed[0]));
+    h.get_by_label("Try it").click();
+    wait_for(&mut h, "answer", |h| h.state().plugins.tried.is_some());
+    h.get_by_label("It has 2 tools: Get the time, set alarm");
+    picture(&mut h, "tool-server-page");
+    h.get_by_label("Block").click();
+    frames(&mut h, 3);
+    h.get_by_label("Blocked");
+
+    // Removing it takes your answers with it.
+    let tools = &mut h.state_mut().prefs.plugins.tools;
+    tools.insert("clock/clock/get_time 12".into());
+    tools.insert("other/clock/get_time 12".into());
+    h.state_mut().prefs.plugins.forget("clock");
+    assert!(h.state().prefs.plugins.choices.is_empty());
+    assert_eq!(h.state().prefs.plugins.tools.len(), 1);
+}
+
+#[test]
+fn a_plugins_tool_asks_until_you_say_always() {
+    use anvil_agent::{ServerNews, Wants};
+    use anvil_tools::{ExtraCall, ToolCall, ToolOutput, WebCall};
+
+    let project = tempfile::tempdir().unwrap();
+    let mut h = crate::app::ui_tests::demo_at_scale(project.path(), 1.5);
+    let ctx = h.ctx.clone();
+    let run = |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        let (answer, response) = oneshot::channel();
+        let request = HookRequest {
+            plugin: "github".into(),
+            command: "npx -y github-server".into(),
+            script: None,
+            changed: false,
+            key: "github server github npx -y github-server".into(),
+            when: "when a task starts".into(),
+            fingerprint: "1".into(),
+            wants: Wants::Server,
+            given: vec!["GITHUB_TOKEN".into()],
+        };
+        send(AgentEvent::HookApproval { request, answer });
+        assert!(response.await.unwrap());
+        let server = || "github".to_string();
+        send(AgentEvent::Server(ServerNews::Starting {
+            server: server(),
+        }));
+        let tools = vec!["Create issue".into(), "List issues".into()];
+        send(AgentEvent::Server(ServerNews::Ready {
+            server: server(),
+            tools,
+        }));
+        let arguments = serde_json::json!({
+            "title": "Window flickers",
+            "body": "Since yesterday the window flickers when it's resized.\nSteps: …",
+        });
+        let call = ToolCall::Extra(ExtraCall {
+            name: "github__create_issue".into(),
+            plugin: "github".into(),
+            title: "Create issue".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+            key: "github/github/create_issue 12ab".into(),
+        });
+        let page = ToolCall::Web(WebCall::WebRead {
+            url: "https://example.com/flicker?from=anvil".into(),
+            start: None,
+        });
+        let search = ToolCall::Web(WebCall::WebSearch {
+            query: "egui window flickers on resize".into(),
+        });
+        let step = |number, call: &ToolCall| AgentEvent::Step {
+            number,
+            action: anvil_agent::Action::Tool(call.clone()),
+        };
+        let result = |call: &ToolCall, summary: &str| AgentEvent::ToolResult {
+            call: call.clone(),
+            result: Ok(ToolOutput {
+                summary: summary.into(),
+                text: "1. A page".into(),
+                exit_code: None,
+            }),
+        };
+        send(step(1, &search));
+        send(result(&search, "Found 6 pages"));
+        // The tool twice, then the page.
+        for (number, call) in [(2, &call), (3, &call), (4, &page)] {
+            send(step(number, call));
+            let (answer, response) = oneshot::channel();
+            let call = call.clone();
+            send(AgentEvent::ApprovalNeeded {
+                call: call.clone(),
+                answer,
+            });
+            assert!(response.await.unwrap());
+            send(result(&call, "Read 900 characters of example.com"));
+        }
+        Ok(Outcome::Finished {
+            summary: String::new(),
+        })
+    };
+    let app = h.state_mut();
+    app.tasks.push(Task::start(
+        "Report the flicker",
+        project.path().into(),
+        None,
+        run,
+        &app.handle,
+        &ctx,
+    ));
+    app.current = Some(0);
+    wait_for(&mut h, "server approval", |h| {
+        h.query_by_label("Allow github to start this program?")
+            .is_some()
+    });
+    h.get_by_label("It gets GITHUB_TOKEN");
+    picture(&mut h, "tool-server-approval");
+    h.get_by_label("Allow program").click();
+    wait_for(&mut h, "tool approval", |h| {
+        h.query_by_label("Use Create issue from github?").is_some()
+    });
+    // All of it is there to read.
+    h.get_by_label_contains("flickers when it's resized.\nSteps: …");
+    picture(&mut h, "plugin-tool-approval");
+    h.get_by_label("Always allow this tool").click();
+    // The second call doesn't ask.
+    wait_for(&mut h, "page approval", |h| {
+        h.query_by_label("Open this page?").is_some()
+    });
+    h.get_by_label("Allowed: you said always for this tool.");
+    h.get_by_label("https://example.com/flicker?from=anvil");
+    assert!(h.query_by_label("Always allow this tool").is_none());
+    picture(&mut h, "web-page-approval");
+    h.get_by_label("Allow once").click();
+    wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+    picture(&mut h, "plugin-tools-done");
+
+    // It's kept, and Settings can take it back.
+    let json = serde_json::to_string(&h.state().prefs).unwrap();
+    let restored: crate::app::Prefs = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored.plugins.tools.len(), 1);
+    h.state_mut().settings_open = true;
+    frames(&mut h, 3);
+    h.get_by_label("Ask about this tool again").click();
+    frames(&mut h, 3);
+    assert!(h.state().prefs.plugins.tools.is_empty());
 }

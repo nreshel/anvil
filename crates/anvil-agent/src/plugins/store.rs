@@ -19,6 +19,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
+use anvil_mcp::ServerSpec;
+
 use super::{MANIFESTS, MAX_BYTES, MAX_FILES, Plugin, files, part, text};
 
 /// Where a plugin came from.
@@ -73,8 +75,8 @@ pub enum PluginError {
     #[error("Git isn't installed, or can't be started: {0}")]
     NoGit(String),
     #[error(
-        "There's no plugin in there: no skills, commands or hooks, and no plugin.json. A plugin \
-         has at least one of them."
+        "There's no plugin in there: no skills, commands, hooks or tools, and no plugin.json. A \
+         plugin has at least one of them."
     )]
     Nothing,
     #[error("{0} is installed already. Remove it first, or give the other one another name.")]
@@ -83,6 +85,8 @@ pub enum PluginError {
     Name,
     #[error("It's too big for a plugin (the limit is {MAX_FILES} files and 20 MB).")]
     TooBig,
+    #[error("That can't be used: {0}.")]
+    Pasted(String),
     #[error("{0} isn't installed.")]
     Missing(String),
     #[error("{0} didn't come from Git, so there's no newer version to get.")]
@@ -201,8 +205,10 @@ fn fetch(origin: &Origin) -> Result<Found> {
 /// Something Anvil can use. An AGENTS.md alone isn't enough: many projects
 /// have one, for themselves.
 fn usable(plugin: &Plugin) -> bool {
-    let parts =
-        !(plugin.skills.is_empty() && plugin.commands.is_empty() && plugin.hooks.is_empty());
+    let parts = !(plugin.skills.is_empty()
+        && plugin.commands.is_empty()
+        && plugin.hooks.is_empty()
+        && plugin.servers.is_empty());
     parts || plugin.always.is_some() && plugin.dir.join(MANIFESTS[0]).is_file()
 }
 
@@ -539,35 +545,47 @@ impl Store {
     /// path is in `skills[0].path`.
     pub fn create(&self, name: &str) -> Result<Plugin> {
         let slug = text::slug(name).ok_or(PluginError::Name)?;
-        if self.has(&slug) {
-            return Err(PluginError::Taken(slug));
-        }
-        let place = self.folder().join(&slug);
-        let manifest = serde_json::json!({
-            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-            "name": slug,
-            "version": "0.1.0",
-            "description": "What it's for, in one line.",
-        });
         let skill = format!(
             "---\nname: {slug}\ndescription: What this how-to is for, and when to use it.\n---\n\n\
              # {name}\n\nWrite the steps here, the way you'd explain them to a person.\n\n\
              1. First ...\n2. Then ...\n",
             name = name.trim()
         );
-        let manifest = serde_json::to_string_pretty(&manifest).unwrap_or_default();
-        for (path, text) in [
-            ("plugin.json".to_string(), manifest + "\n"),
-            (format!("skills/{slug}/SKILL.md"), skill),
-        ] {
+        let files = [(format!("skills/{slug}/SKILL.md"), skill)];
+        self.make(&slug, "What it's for, in one line.", &files)
+    }
+
+    /// Makes a plugin that brings these tool servers, see [`super::servers_in`].
+    pub fn connect(&self, name: &str, servers: &[ServerSpec]) -> Result<Plugin> {
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        let shown: Vec<_> = servers.iter().map(|s| s.connection.shown()).collect();
+        let settings = serde_json::to_string_pretty(&ServerSpec::to_json(servers));
+        let files = [(".mcp.json".to_string(), settings.unwrap_or_default() + "\n")];
+        self.make(&slug, &format!("Tools from {}", shown.join(", ")), &files)
+    }
+
+    fn make(&self, slug: &str, about: &str, files: &[(String, String)]) -> Result<Plugin> {
+        if self.has(slug) {
+            return Err(PluginError::Taken(slug.into()));
+        }
+        let place = self.folder().join(slug);
+        let manifest = serde_json::json!({
+            "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+            "name": slug,
+            "version": "0.1.0",
+            "description": about,
+        });
+        let manifest = serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n";
+        let manifest = ("plugin.json".to_string(), manifest);
+        for (path, text) in std::iter::once(&manifest).chain(files) {
             let path = place.join(path);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(failed("make", parent))?;
             }
             fs::write(&path, text).map_err(failed("write", &path))?;
         }
-        self.write_record(&slug, &Origin::Here)?;
-        Ok(self.read(&slug))
+        self.write_record(slug, &Origin::Here)?;
+        Ok(self.read(slug))
     }
 
     /// `name` is one the store made up, so it's a folder in it and not a path.

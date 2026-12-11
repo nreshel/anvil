@@ -122,7 +122,8 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         profile.top_p = profile.top_p.or(Some(0.9));
     }
     // Thinking comes out of the reply's tokens: leave room for the answer.
-    if model.about.takes_effort && profile.reasoning_effort.is_none() {
+    let low = model.about.thinking.levels.iter().any(|word| word == "low");
+    if low && profile.reasoning_effort.is_none() {
         profile.reasoning_effort = Some("low".into());
     }
     profile.load_timeout_secs = profile.load_timeout_secs.or(Some(60));

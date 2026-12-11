@@ -1,8 +1,9 @@
 //! Per-turn project customization. Commands need approval before a hook runs.
-use crate::plugins::{Active, Choice, Moment, Plugin, Skill};
+use crate::plugins::{Active, Choice, Moment, Plugin, Skill, ToolServer};
 use crate::{AgentEvent, Events};
 use anvil_llm::CancellationToken;
-use anvil_tools::{ToolCall, Toolbox};
+use anvil_mcp::Connection;
+use anvil_tools::{ToolCall, Toolbox, WebCall};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
@@ -243,6 +244,17 @@ impl Project {
             .await
     }
 
+    /// The plugins' tool servers that may be used, and what's wrong with the
+    /// others.
+    pub(crate) async fn servers(
+        &self,
+        project: &Path,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> (Vec<(String, ToolServer, Connection)>, Vec<String>) {
+        self.plugins.servers(project, events, cancel).await
+    }
+
     /// Completes what the model read, if it's a plugin's file.
     pub(crate) fn after_reading(&self, path: &str, shown: &mut String, toolbox: &Toolbox) {
         self.plugins.after_reading(path, shown, toolbox);
@@ -379,12 +391,19 @@ impl Project {
         events: &Events,
         cancel: &CancellationToken,
     ) -> Result<String, String> {
+        let extra;
         let name = match call {
             Some(ToolCall::RunCommand { .. }) => "Bash",
             Some(ToolCall::Edit { .. }) => "Edit",
             Some(ToolCall::ReadFile { .. }) => "Read",
             Some(ToolCall::ListDir { .. }) => "Glob",
             Some(ToolCall::Search { .. }) => "Grep",
+            Some(ToolCall::Web(WebCall::WebSearch { .. })) => "WebSearch",
+            Some(ToolCall::Web(WebCall::WebRead { .. })) => "WebFetch",
+            Some(ToolCall::Extra(call)) => {
+                extra = format!("mcp__{}", call.name);
+                &extra
+            }
             None => "",
         };
         let mut context = String::new();

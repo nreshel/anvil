@@ -24,8 +24,8 @@ pub enum AgentEvent {
         text: String,
         answer: oneshot::Sender<bool>,
     },
-    /// A plugin's hook wants to run, and you haven't allowed it yet (or not
-    /// as it is now). The answer also counts for the rest of the run; keep it
+    /// A plugin's hook or tool server wants to run, and you haven't allowed it
+    /// yet (or not as it is now). The answer also counts for the rest of the run; keep it
     /// for the next ones.
     HookApproval {
         request: HookRequest,
@@ -39,6 +39,8 @@ pub enum AgentEvent {
         said: String,
         problem: Option<String>,
     },
+    /// A plugin's tool server starts, is ready, or can't be used.
+    Server(ServerNews),
     /// A plugin's skill is in the prompt, because the task asks for it.
     SkillUsed { skill: String, plugin: String },
     /// Before the run: which model it gets, and the loading and closing that
@@ -64,8 +66,10 @@ pub enum AgentEvent {
         pinned: Vec<String>,
         /// Tokens the system prompt takes (Milestone 9: the window's budget meter).
         system_tokens: usize,
-        /// The fixed start of the prompt (system prompt, map, pinned files,
-        /// task), of the whole budget.
+        /// Tokens the tools from outside take: web search, and plugins' tools.
+        tool_tokens: usize,
+        /// The fixed start of the prompt (system prompt, those tools, map,
+        /// pinned files, task), of the whole budget.
         fixed_tokens: usize,
         budget_tokens: usize,
         /// False if the server couldn't count and these are estimates.
@@ -161,6 +165,37 @@ impl std::fmt::Display for ModelNews {
             Self::Ready { profile, took } => {
                 write!(f, "{profile} is ready after {:.0} s", took.as_secs_f64())
             }
+        }
+    }
+}
+
+/// What happens to a plugin's tool server at the start of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerNews {
+    Starting {
+        server: String,
+    },
+    /// It runs, and these are its tools, by their names for people.
+    Ready {
+        server: String,
+        tools: Vec<String>,
+    },
+    /// The run goes on without it.
+    Failed {
+        server: String,
+        why: String,
+    },
+}
+
+impl std::fmt::Display for ServerNews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Starting { server } => write!(f, "Starting {server}…"),
+            Self::Ready { server, tools } => {
+                let s = if tools.len() == 1 { "" } else { "s" };
+                write!(f, "{server} is ready: {} tool{s}", tools.len())
+            }
+            Self::Failed { server, why } => write!(f, "{server} can't be used: {why}."),
         }
     }
 }

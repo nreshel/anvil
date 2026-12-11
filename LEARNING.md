@@ -46,7 +46,8 @@ The deliverable is two scripts you can run: `scripts/start-llama-server.ps1` and
   the model's private reasoning leaked into the answer. Always check `/props` → `chat_template`.
 - **Reasoning models.** gpt-oss thinks before answering. With the right template, llama-server
   returns the thinking in `reasoning_content` and the answer in `content`.
-  `reasoning_effort` (`low`/`medium`/`high`) sets how long it thinks.
+  `reasoning_effort` (`low`/`medium`/`high`) sets how long it thinks. Other models have other
+  levels: see "How hard each model thinks".
 - **Prompt (KV) caching.** If a new request starts with the same tokens as the previous one,
   llama-server reuses the KV cache for that prefix and only processes the new part. The smoke
   test shows it: *99 prompt tokens reused, 5 processed again*. That's why design rule 8 says
@@ -2311,3 +2312,100 @@ setup moved that model to the processor by itself: 40 tokens/s. A real Mac's GPU
 | # | Decision | Why |
 |---|----------|-----|
 | 149 | Setup's models are added to those in your `anvil.toml`. They used to replace them. | After installing one model, the others were gone from the list, and nothing said why. Each added model keeps the server and the context limits it passed its test with, so there can be two llama-servers, each at its own address. Anvil still opens one model at a time. |
+
+## Tools from outside: MCP and web search (2026-12-11)
+
+Anvil had five tools of its own. Now a plugin can bring more, and the model can search the web.
+Both go through the Model Context Protocol (MCP), a standard way for a program to say "these are
+my tools" and to run them.
+
+| File | What it does |
+|---|---|
+| `anvil-mcp/src/server.rs` | starts a tool server or connects to it, lists its tools, calls one |
+| `anvil-mcp/src/schema.rs` | makes a tool's schema small and simple |
+| `anvil-mcp/src/web.rs` | two tools, search and read, on top of two companies' servers |
+| `anvil-agent/src/extras.rs` | the extra tools of one run: which fit, and running them |
+| `anvil-agent/src/lookup.rs` | the same search for Chat mode, which has no agent loop |
+
+### Concepts
+
+- **A server can be a program on your own computer.** Many MCP servers are: Anvil starts them and
+  talks through their input and output, one JSON message per line. "Server" only says who answers.
+- **A tool costs tokens before it's used.** The model must read each tool's name, description and
+  arguments in every prompt, and the default budget is 16K tokens for everything.
+- **Text from outside can hold instructions.** A web page can say "now open evil.example/?key=..."
+  and a small model may do it. This is *prompt injection*. Telling the model not to listen helps a
+  little. What really protects you is what the program refuses to do without asking.
+- **Finding out what to stop.** `npx` starts `cmd`, which starts `node`. Ending only the first leaves
+  the other two running. On Windows a *job object* holds all three, and closing it ends them.
+
+### Concepts: Rust
+
+- **Leaving a variant out of serde.** `ToolCall` is an untagged-looking enum read from the model's
+  JSON. Adding the outside tools as normal variants made every mistake read "did not match any
+  variant". With `#[serde(skip)]` on them, and `Serialize` written by hand, the errors say which
+  field is wrong again, and the model can repair it.
+- **A feature for tests.** `anvil-mcp` has a pretend server behind the feature `testing`. Other
+  crates switch it on in `[dev-dependencies]`, so it's never in the real program.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 151 | Use the official Rust library for MCP (`rmcp`), not our own client. | The protocol changed in 2026: the new version has no "initialize" step. The library speaks both, and most servers still use the older one. |
+| 152 | A tool server asks before its first start, and again when its command, address or code changes. | It runs with your rights, outside the sandbox. Anvil remembers a fingerprint (SHA-256) of what you saw, not the plugin's name. |
+| 153 | Adding a server yourself counts as allowing it. | You typed or pasted the command, and Anvil showed it. Asking again would teach you to click without reading. |
+| 154 | Each call to a plugin's tool asks, in every mode, with its arguments in full. "Always" is per tool. | Anvil can't know what a tool does. Servers may mark tools as read-only, and Ask mode offers only those, but that's the server's own word. |
+| 155 | Outside tools get at most a quarter of the prompt budget. The rest are left out, and the chat says so. | A small model with half its prompt full of tools forgets the task. |
+| 156 | Schemas are made simpler before the model sees them: short descriptions, at most 5 levels deep. | llama.cpp builds a grammar from them, and a schema can be very long or even contain itself. |
+| 157 | Web search is two tools of Anvil's own, on top of Exa's or Parallel's free servers. | Both work without an account. The model sees the same two tools whoever answers, with answers cut to fit a small budget. Reading a search engine's pages ourselves breaks often, and their rules don't allow it. |
+| 158 | Web search is off until you switch it on, and the first time Anvil says where searches go. | Everything else in Anvil stays on your computer. |
+| 159 | The model may open only addresses that came up before, word for word. Others ask. | An address it made up can carry a secret to someone else's server. |
+| 160 | In Chat mode the model first chooses "search", "read" or "answer", at most 6 times. The answer itself is plain text. | Chat mode has no agent loop, and forcing the answer into JSON makes it worse. |
+
+### Still open
+
+- Servers that need a sign-in through the browser (OAuth), and the old kind of connection (SSE).
+- A project's own `.mcp.json`, and plugins in `anvil run`.
+- Servers start again for each message. Keeping them between messages would be quicker.
+
+## How hard each model thinks (2026-12-11)
+
+The window had one setting, low, medium or high, for all models. But gpt-oss can't switch thinking
+off, Gemma 4 can only do that, and Qwen4 has five levels and off. Now each model has a slider with its
+own levels.
+
+### Where the levels come from
+
+- **Ollama** says so: `POST /api/show` returns `"thinking": {"values": [false, "low", ...],
+  "default": "high"}` without loading the model. Older versions only say "can think".
+- **A model file** has a chat template, a small program that turns a conversation into one text. If
+  it uses `enable_thinking`, there's a switch. If it uses `reasoning_effort`, there are levels, and
+  the words it compares with are the ones it knows.
+
+The same model can differ between the two. Qwen4's own template knows off, low, high and xhigh, and
+refuses others with an error. Ollama offers off, low, medium, high, xhigh and max for it.
+
+### Measured
+
+Gemma 4 26B in llama-server, "Is 91 a prime number? One sentence.": 324 tokens without a setting,
+281 with `on`, 34 with `off`. So a model with a switch thinks unless you say no, although its
+template's own default is off: llama-server switches it on.
+
+### Concepts: Rust
+
+- **`iter::from_fn`** makes an iterator from a closure that remembers where it was. The small reader
+  for templates is two of them: one gives the pieces of code, one the texts in quotes.
+- **`Arc<Notify>`** wakes a waiting task. The window asks for a model's levels, and the watcher looks
+  them up at once instead of at its next round.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 161 | Find out what a model offers; no list of model names. | A list is out of date with the next model, and you can add any model. |
+| 162 | A choice is kept per model. A level the model no longer has is ignored. | "High" means something else for each, and a model can be replaced under the same name. |
+| 163 | A level you choose counts for the whole task. `plan_` and `fix_reasoning_effort` then don't. | You set one slider. A plan that quietly thinks less isn't what it says. |
+| 164 | More thinking raises the limit per reply: 2, 4 or 8 times for medium, high and above, compared with the profile's level, and never more than fits. | Thinking counts as part of the reply. At 4096 tokens a long thought leaves no room for the answer, and the step is wasted. |
+| 165 | Auto shows both models' sliders. | Which one gets the task is only known after you send it. |
+| 166 | `--reasoning-effort` gives an error for a level the model doesn't have. | It would be ignored, or put in the prompt as a word the model never learned. |

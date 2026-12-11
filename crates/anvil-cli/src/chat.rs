@@ -15,10 +15,11 @@ use anvil_llm::{
 };
 
 use crate::{ChatArgs, report};
-use anvil_setup::{client_for, sampling_for};
+use anvil_setup::{client_for, sampling_for, thinking};
 
 pub async fn run(name: &str, profile: &Profile, args: ChatArgs) -> Result<()> {
     let client = client_for(profile)?;
+    thinking::check(profile, &[args.reasoning_effort.as_deref()]).await?;
     let sampling = sampling_for(
         profile,
         args.temperature,

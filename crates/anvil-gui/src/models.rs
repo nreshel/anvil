@@ -4,6 +4,7 @@
 //! The work is `anvil_setup`'s ([`Host`] and `route`); this file watches it
 //! for the status bar, and turns the window's settings into a [`Pick`].
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -11,9 +12,10 @@ use anvil_config::{Config, RouteConfig};
 use anvil_llm::CancellationToken;
 use anvil_setup::models::{Host, Loading, Machine, OpenModel};
 use anvil_setup::route::{Pick, Request, prepare};
+use anvil_setup::thinking::{self, Offer};
 use eframe::egui;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 /// What the status bar shows about the models.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +67,52 @@ impl State {
     }
 }
 
+/// How hard each model can think, by profile. Only looked up for the models
+/// the window asks about: for a model file that means reading a few MB.
+#[derive(Debug, Clone, Default)]
+pub struct Offers {
+    /// `None`: asked for, but not known yet.
+    known: Arc<Mutex<BTreeMap<String, Option<Offer>>>>,
+    asked: Arc<Notify>,
+}
+
+impl Offers {
+    /// What `profile`'s model offers. `None` if that isn't known (yet): the
+    /// window is drawn again when it is.
+    pub fn of(&self, profile: &str) -> Option<Offer> {
+        let mut known = lock(&self.known);
+        if let Some(offer) = known.get(profile) {
+            return offer.clone();
+        }
+        known.insert(profile.to_string(), None);
+        self.asked.notify_one();
+        None
+    }
+
+    pub fn set(&self, profile: &str, offer: Offer) {
+        lock(&self.known).insert(profile.to_string(), Some(offer));
+    }
+
+    /// Looks up what was asked for. True if something new is known.
+    async fn look_up(&self, config: &Config) -> bool {
+        let missing: Vec<String> = lock(&self.known)
+            .iter()
+            .filter(|(_, offer)| offer.is_none())
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut found = false;
+        for name in missing {
+            if let Some(profile) = config.profiles.get(&name)
+                && let Some(offer) = thinking::offer(profile).await
+            {
+                self.set(&name, offer);
+                found = true;
+            }
+        }
+        found
+    }
+}
+
 /// Watches the models, and loads or closes one when you click.
 pub struct Models {
     host: Host,
@@ -86,8 +134,8 @@ struct Seen {
 }
 
 impl Models {
-    /// Starts watching, every 2 seconds.
-    pub fn watch(config: Config, runtime: &Handle, ctx: &egui::Context) -> Self {
+    /// Starts watching, every 2 seconds. What the models offer goes in `offers`.
+    pub fn watch(config: Config, offers: Offers, runtime: &Handle, ctx: &egui::Context) -> Self {
         let host = Host::new(config);
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (watched, shown, waker) = (host.clone(), Arc::clone(&seen), ctx.clone());
@@ -103,7 +151,14 @@ impl Models {
                 if changed {
                     waker.request_repaint();
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                if offers.look_up(watched.config()).await {
+                    waker.request_repaint();
+                }
+                // Sooner if the window asks about another model.
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    () = offers.asked.notified() => {}
+                }
             }
         });
         Self {

@@ -6,10 +6,12 @@
 //! without a window (and the fake events of `--demo` go through the same path
 //! as the real ones).
 
-use anvil_agent::{Action, AgentEvent, Finish, HookRequest, Outcome, describe_call};
+use anvil_agent::{
+    Action, AgentEvent, Finish, HookRequest, Outcome, ServerNews, arguments, describe_call,
+};
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::ToolCall;
+use anvil_tools::{ExtraCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -35,6 +37,9 @@ pub enum Item {
         what: String,
         command: Option<String>,
         answer: Option<bool>,
+        // Chats saved before there were tools from outside don't have it.
+        #[serde(default)]
+        about: About,
     },
     HookApproval {
         request: HookRequest,
@@ -56,6 +61,21 @@ pub enum Item {
     Reply(String),
     /// How the run ended.
     End { text: String, ok: bool },
+}
+
+/// What an approval is about, if it isn't an edit or a command.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum About {
+    #[default]
+    Project,
+    /// A plugin's tool. `key` is what "always allow" remembers.
+    Tool {
+        title: String,
+        plugin: String,
+        key: String,
+    },
+    /// A web page, at an address nobody mentioned.
+    Page,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +112,8 @@ pub enum Pending {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Budget {
     pub system: usize,
+    /// Web search and the plugins' tools.
+    pub tools: usize,
     pub map: usize,
     /// Pinned files and the task.
     pub files: usize,
@@ -150,6 +172,7 @@ impl Thread {
         }
         match event {
             AgentEvent::Model(news) => self.items.push(Item::Note(news.to_string())),
+            AgentEvent::Server(news) => self.server(news),
             AgentEvent::HookApproval { request, answer } => {
                 self.items.push(Item::HookApproval {
                     request,
@@ -188,6 +211,7 @@ impl Thread {
                     what: text,
                     command: None,
                     answer: None,
+                    about: About::Project,
                 });
                 return Some(Pending::Approval(answer));
             }
@@ -211,12 +235,14 @@ impl Thread {
                 fixed_tokens,
                 budget_tokens,
                 system_tokens,
+                tool_tokens,
                 ..
             } => {
                 self.budget = Budget {
                     system: system_tokens,
+                    tools: tool_tokens,
                     map: map_tokens,
-                    files: fixed_tokens.saturating_sub(system_tokens + map_tokens),
+                    files: fixed_tokens.saturating_sub(system_tokens + tool_tokens + map_tokens),
                     history: 0,
                     total: budget_tokens,
                 };
@@ -228,7 +254,14 @@ impl Thread {
             }
             AgentEvent::Usage(stats) => {
                 if let Some(prompt) = stats.prompt_tokens {
-                    let fixed = self.budget.system + self.budget.map + self.budget.files;
+                    let Budget {
+                        system,
+                        tools,
+                        map,
+                        files,
+                        ..
+                    } = self.budget;
+                    let fixed = system + tools + map + files;
                     self.budget.history = (prompt as usize).saturating_sub(fixed);
                 }
                 self.last = Some(stats);
@@ -255,7 +288,13 @@ impl Thread {
                 Action::Tool(call) => self.items.push(Item::Card(Card {
                     step: number,
                     tool: call.name().into(),
-                    title: describe_call(&call),
+                    title: match &call {
+                        ToolCall::Extra(extra) => format!("{} {}", extra.name, used(extra)),
+                        ToolCall::Web(WebCall::WebSearch { query }) => {
+                            format!("{} {}", call.name(), code(query))
+                        }
+                        _ => describe_call(&call),
+                    },
                     detail: String::new(),
                     state: CardState::Running,
                 })),
@@ -279,14 +318,27 @@ impl Thread {
                 Action::Finish(Finish::AskUser { .. }) => {}
             },
             AgentEvent::ApprovalNeeded { call, answer } => {
-                let command = match &call {
-                    ToolCall::RunCommand { command } => Some(command.clone()),
+                let (what, about) = match &call {
+                    ToolCall::Extra(extra) => (
+                        all_arguments(extra),
+                        About::Tool {
+                            title: extra.title.clone(),
+                            plugin: extra.plugin.clone(),
+                            key: extra.key.clone(),
+                        },
+                    ),
+                    ToolCall::Web(WebCall::WebRead { url, .. }) => (url.clone(), About::Page),
+                    _ => (describe_call(&call), About::Project),
+                };
+                let command = match call {
+                    ToolCall::RunCommand { command } => Some(command),
                     _ => None,
                 };
                 self.items.push(Item::Approval {
-                    what: describe_call(&call),
+                    what,
                     command,
                     answer: None,
+                    about,
                 });
                 return Some(Pending::Approval(answer));
             }
@@ -305,7 +357,7 @@ impl Thread {
                             } else {
                                 CardState::Failed
                             };
-                            card.title = output.summary;
+                            card.title = finished(&call, output.summary);
                             card.detail = output.text;
                             if let ToolCall::Edit {
                                 search, replace, ..
@@ -371,6 +423,35 @@ impl Thread {
             }
         }
         None
+    }
+
+    /// One line per tool server: that it starts, and then how that went.
+    fn server(&mut self, news: ServerNews) {
+        let starting = |server: &String| {
+            let server = server.clone();
+            ServerNews::Starting { server }.to_string()
+        };
+        let before = match &news {
+            ServerNews::Starting { .. } => None,
+            ServerNews::Ready { server, .. } | ServerNews::Failed { server, .. } => {
+                Some(starting(server))
+            }
+        };
+        let text = match &news {
+            // What it brings, while that fits on a line.
+            ServerNews::Ready { tools, .. } if (1..=4).contains(&tools.len()) => {
+                format!("{news} ({})", tools.join(", "))
+            }
+            _ => news.to_string(),
+        };
+        let line = self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Note(note) if Some(&*note) == before.as_ref() => Some(note),
+            _ => None,
+        });
+        match line {
+            Some(line) => *line = text,
+            None => self.items.push(Item::Note(text)),
+        }
     }
 
     /// Records your answer in the item that asked (the latest unanswered one).
@@ -464,6 +545,47 @@ pub fn arriving(reply: &str) -> &str {
     }
 }
 
+/// Marks `text` as code for the title of a card.
+fn code(text: &str) -> String {
+    format!("`{}`", text.replace('`', "'"))
+}
+
+/// A plugin's tool and what it was given: "Get time `city: Delft`".
+fn used(call: &ExtraCall) -> String {
+    match arguments(call).as_str() {
+        "" => call.title.clone(),
+        given => format!("{} {}", call.title, code(given)),
+    }
+}
+
+/// Everything a plugin's tool is given, not shortened: you decide on it.
+fn all_arguments(call: &ExtraCall) -> String {
+    let each = call.arguments.iter().map(|(name, value)| {
+        let value = value.as_str().map_or(value.to_string(), str::to_string);
+        format!("{name}: {value}")
+    });
+    each.collect::<Vec<_>>().join("\n")
+}
+
+/// A finished call's title. The tools' own summaries say what they did; from
+/// outside comes only what they found, so this adds what was asked.
+fn finished(call: &ToolCall, summary: String) -> String {
+    match call {
+        ToolCall::Extra(call) => format!("Used {}", used(call)),
+        ToolCall::Web(WebCall::WebSearch { query }) => {
+            let found = summary.trim_start_matches("Found ");
+            format!("Searched the web for {}: {found}", code(query))
+        }
+        ToolCall::Web(WebCall::WebRead { url, .. }) => {
+            let page = url.trim_start_matches("https://");
+            let read = summary.trim_start_matches("Read ");
+            let length = read.split_once(" of ").map_or(read, |(length, _)| length);
+            format!("Read {}: {length}", code(page))
+        }
+        _ => summary,
+    }
+}
+
 /// How a run ended, in words, and whether that's good.
 pub fn ending(outcome: &Outcome) -> (String, bool) {
     match outcome {
@@ -515,6 +637,81 @@ mod tests {
         thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
         assert!(matches!(thread.items.last(), Some(Item::Reply(_))));
         assert_eq!(thread.status(false, false), Status::Done);
+    }
+
+    fn notes(thread: &Thread) -> Vec<&str> {
+        let items = thread.items.iter();
+        items
+            .filter_map(|item| match item {
+                Item::Note(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tool_server_gets_one_line_that_says_how_it_went() {
+        let mut thread = Thread::new("What time is it?");
+        for server in ["clock", "docs"] {
+            let server = server.into();
+            thread.apply(AgentEvent::Server(ServerNews::Starting { server }));
+        }
+        assert_eq!(notes(&thread), ["Starting clock…", "Starting docs…"]);
+        thread.apply(AgentEvent::Server(ServerNews::Failed {
+            server: "docs".into(),
+            why: "it didn't answer".into(),
+        }));
+        thread.apply(AgentEvent::Server(ServerNews::Ready {
+            server: "clock".into(),
+            tools: vec!["Get time".into()],
+        }));
+        assert_eq!(
+            notes(&thread),
+            [
+                "clock is ready: 1 tool (Get time)",
+                "docs can't be used: it didn't answer."
+            ]
+        );
+    }
+
+    #[test]
+    fn calls_from_outside_say_what_was_asked() {
+        let extra = ToolCall::Extra(ExtraCall {
+            name: "clock__get_time".into(),
+            plugin: "time".into(),
+            title: "Get time".into(),
+            arguments: [("city".to_string(), "Delft".into())].into_iter().collect(),
+            key: "time/clock/get_time 123".into(),
+        });
+        let search = ToolCall::Web(WebCall::WebSearch {
+            query: "egui `Ui`".into(),
+        });
+        let read = ToolCall::Web(WebCall::WebRead {
+            url: "https://docs.rs/egui".into(),
+            start: None,
+        });
+        let finished = |call: &ToolCall, summary: &str| finished(call, summary.into());
+        assert_eq!(finished(&extra, "12:00"), "Used Get time `city: Delft`");
+        assert_eq!(
+            finished(&search, "Found 6 pages"),
+            "Searched the web for `egui 'Ui'`: 6 pages"
+        );
+        assert_eq!(
+            finished(&read, "Read 900 characters of docs.rs"),
+            "Read `docs.rs/egui`: 900 characters"
+        );
+
+        let mut thread = Thread::new("What time is it?");
+        let (answer, _reply) = oneshot::channel();
+        thread.apply(AgentEvent::ApprovalNeeded {
+            call: extra,
+            answer,
+        });
+        let Some(Item::Approval { what, about, .. }) = thread.items.last() else {
+            panic!("it asks");
+        };
+        assert_eq!(what, "city: Delft");
+        assert!(matches!(about, About::Tool { plugin, .. } if plugin == "time"));
     }
 
     #[test]

@@ -14,6 +14,8 @@ use anvil_llm::{
 use anvil_tools::{ToolCall, Toolbox};
 use tokio::sync::mpsc;
 
+mod extras;
+
 use crate::agent::{Fixes, allowed};
 use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Router, Sandbox, Settings};
 
@@ -225,6 +227,7 @@ async fn listen(
             AgentEvent::HookRan { said, problem, .. } => {
                 format!("hook {}", problem.unwrap_or(said))
             }
+            AgentEvent::Server(news) => news.to_string(),
             AgentEvent::SkillUsed { skill, .. } => format!("skill {skill}"),
             AgentEvent::Done(outcome) => format!("done {outcome:?}"),
         };

@@ -15,9 +15,11 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
+use anvil_agent::Wants;
+
 use crate::app::Mode;
 use crate::theme;
-use crate::thread::{self, Card, CardState, Item, Thread};
+use crate::thread::{self, About, Card, CardState, Item, Thread};
 use crate::widgets::{self, Icon};
 
 /// The widest the thread and the composer get: long lines are hard to read.
@@ -41,6 +43,8 @@ pub enum Click {
     Decide(bool),
     /// Allow, and never ask again for this command.
     AlwaysAllow(String),
+    /// The same for a plugin's tool, by its key.
+    AlwaysTool(String),
     ReadScript(String, String),
     /// Send the reply box's text as the answer.
     Answer,
@@ -216,9 +220,17 @@ fn draw(
             what,
             command,
             answer,
+            about,
         } => {
-            let what = command.as_ref().unwrap_or(what);
+            let short = match about {
+                About::Tool { title, .. } => title,
+                _ => command.as_ref().unwrap_or(what),
+            };
+            let (asked, what) = (what, short);
             return match answer {
+                None if waiting && *about != About::Project => {
+                    ask_frame(ui, |ui| outside(ui, asked, about))
+                }
                 None if waiting => ask_frame(ui, |ui| approval(ui, what, command.is_some())),
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
@@ -409,7 +421,7 @@ fn thinking(ui: &mut Ui, text: &str, live: bool) {
             lines.next()
         };
         let shown = line_of(shown.unwrap_or_default()).text;
-        let preview = inline(&inside, shown, 13.0, color, color);
+        let preview = inline(&inside, shown, &mut Marks::default(), 13.0, color, color);
         inside.add(Label::new(preview).truncate());
     }
     if response.clicked() {
@@ -683,8 +695,13 @@ fn headline(card: &Card) -> Headline {
             ("edit", false, true) => "Couldn't edit",
             ("run_command", _, false) => "Running",
             ("run_command", _, true) => "Couldn't run",
-            (_, _, false) => "Working",
-            (_, _, true) => "Failed",
+            ("web_search", _, false) => "Searching the web for",
+            ("web_search", _, true) => "Couldn't search the web for",
+            ("web_read", _, false) => "Opening",
+            ("web_read", _, true) => "Couldn't open",
+            // A plugin's tool.
+            (_, _, false) => "Using",
+            (_, _, true) => "Couldn't use",
         };
         return Headline {
             verb: verb.to_string(),
@@ -708,7 +725,8 @@ fn wanted(tool: &str) -> &'static str {
     match tool {
         "run_command" => "Wants to run",
         "edit" => "Wants to edit",
-        _ => "Waiting",
+        "web_read" => "Wants to open",
+        _ => "Wants to use",
     }
 }
 
@@ -784,7 +802,10 @@ pub fn tool_icon(tool: &str) -> Icon {
         "search" => Icon::Search,
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
+        "web_search" | "web_read" => Icon::Globe,
         "hook" => Icon::Plug,
+        // "github__create_issue"
+        tool if tool.contains("__") => Icon::Plug,
         _ => Icon::Bullet,
     }
 }
@@ -882,17 +903,46 @@ fn hook_approval(ui: &mut Ui, request: &anvil_agent::HookRequest) -> Option<Clic
         .inner_margin(Margin::symmetric(20, 18))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let heading = format!("Allow {} to run {}?", request.plugin, request.when);
+            let plugin = &request.plugin;
+            let (heading, kind, about) = match request.wants {
+                Wants::Hook => (
+                    format!("Allow {plugin} to run {}?", request.when),
+                    "hook",
+                    "",
+                ),
+                Wants::Server => (
+                    format!("Allow {plugin} to start this program?"),
+                    "program",
+                    "It gives the model more tools. It runs on your computer with your rights, \
+                     outside the sandbox, until the task ends. ",
+                ),
+                Wants::Site => (
+                    format!("Allow {plugin} to connect to this site?"),
+                    "address",
+                    "It gives the model more tools. What the model asks them goes there. ",
+                ),
+            };
             ui.add(Label::new(theme::semibold(heading).size(17.0)).wrap());
             ui.add_space(6.0);
             let note = if request.changed {
-                "This hook changed since your last approval."
+                format!("{about}This {kind} changed since your last approval.")
             } else {
-                "Anvil will ask again if this hook changes."
+                format!("{about}Anvil will ask again if this {kind} changes.")
             };
             ui.add(Label::new(RichText::new(note).size(13.5).color(t.text_2)).wrap());
             ui.add_space(14.0);
             widgets::code_line(ui, &request.command);
+            if !request.given.is_empty() {
+                ui.add_space(6.0);
+                let names: Vec<_> = request
+                    .given
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect();
+                let text = format!("It gets {}", names.join(", "));
+                let text = widgets::inline_code(ui, &text, 13.0, t.text_2);
+                ui.add(Label::new(text).wrap());
+            }
             if let Some(script) = &request.script {
                 ui.add_space(5.0);
                 if ui.link("Read script").on_hover_text(script).clicked() {
@@ -903,7 +953,12 @@ fn hook_approval(ui: &mut Ui, request: &anvil_agent::HookRequest) -> Option<Clic
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(9.0, 8.0);
                 ui.spacing_mut().button_padding = vec2(13.0, 7.0);
-                if widgets::primary_button(ui, "Allow hook").clicked() {
+                let allow = match request.wants {
+                    Wants::Hook => "Allow hook",
+                    Wants::Server => "Allow program",
+                    Wants::Site => "Allow connection",
+                };
+                if widgets::primary_button(ui, allow).clicked() {
                     action = Some(Click::Decide(true));
                 }
                 if ui.button("Don’t allow").clicked() {
@@ -967,6 +1022,62 @@ fn approval(ui: &mut Ui, what: &str, is_command: bool) -> Option<Click> {
                     .color(t.text_3);
                 ui.label(hint);
             });
+        }
+    });
+    click
+}
+
+/// May the model use a plugin's tool, or open a page nobody mentioned?
+fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
+    let t = theme::of(ui);
+    let mut click = None;
+    let (icon, title, note) = match about {
+        About::Tool { title, plugin, .. } => (
+            Icon::Plug,
+            format!("Use {title} from {plugin}?"),
+            if what.is_empty() {
+                "It's given nothing."
+            } else {
+                "It's given this:"
+            },
+        ),
+        _ => (
+            Icon::Globe,
+            "Open this page?".to_string(),
+            "The address isn't from you or a search result. The site sees all of it, so check \
+             that nothing private is in there.",
+        ),
+    };
+    ui.horizontal(|ui| {
+        widgets::icon(ui, icon, 16.0, t.accent);
+        ui.add(Label::new(theme::semibold(title).size(14.5)).truncate());
+    });
+    ui.add_space(6.0);
+    ui.add(Label::new(RichText::new(note).size(13.0).color(t.text_2)).wrap());
+    if !what.is_empty() {
+        ui.add_space(8.0);
+        ScrollArea::vertical()
+            .id_salt("what it's given")
+            .max_height(220.0)
+            .show(ui, |ui| widgets::code_line(ui, what));
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if widgets::primary_button(ui, "Allow once").clicked() {
+            click = Some(Click::Decide(true));
+        }
+        if let About::Tool { key, .. } = about
+            && ui
+                .button("Always allow this tool")
+                .on_hover_text(
+                    "Never asks for this tool again, whatever it's given (Settings lists them)",
+                )
+                .clicked()
+        {
+            click = Some(Click::AlwaysTool(key.clone()));
+        }
+        if widgets::ghost_button(ui, "Deny").clicked() {
+            click = Some(Click::Decide(false));
         }
     });
     click
@@ -1039,9 +1150,101 @@ fn end(ui: &mut Ui, text: &str, color: Color32, ok: bool) {
     response.on_hover_text(text);
 }
 
+/// A piece of a line: text as it is, or a link.
+#[derive(Debug, PartialEq, Eq)]
+enum Piece<'a> {
+    Text(&'a str),
+    Link { text: &'a str, address: &'a str },
+}
+
+/// Takes the links out of a line: `[text](https://...)` and bare addresses,
+/// not those in `code`. Only web addresses: another kind could start a
+/// program.
+fn links(line: &str) -> Vec<Piece<'_>> {
+    let web = |text: &str| text.starts_with("https://") || text.starts_with("http://");
+    let mut pieces = Vec::new();
+    // Where the text since the last link starts.
+    let mut start = 0;
+    let mut at = 0;
+    let mut code = false;
+    while let Some(letter) = line[at..].chars().next() {
+        let rest = &line[at..];
+        code ^= letter == '`';
+        let found = if code {
+            None
+        } else if letter == '['
+            && let Some((text, after)) = rest[1..].split_once("](")
+            && !text.contains(['[', ']'])
+            && web(after)
+            && let Some((address, _)) = after.split_once(')')
+            && !address.contains(char::is_whitespace)
+        {
+            Some((text, address, text.len() + address.len() + 4))
+        } else if web(rest) {
+            let end =
+                rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '*'));
+            let address = &rest[..end.unwrap_or(rest.len())];
+            // The full stop after it isn't part of it; a bracket only if it
+            // was opened in there.
+            let mut address = address.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            if address.ends_with(')') && !address.contains('(') {
+                address = address.trim_end_matches([')', '.', ',']);
+            }
+            Some((address, address, address.len()))
+        } else {
+            None
+        };
+        match found {
+            Some((text, address, length)) => {
+                if start < at {
+                    pieces.push(Piece::Text(&line[start..at]));
+                }
+                pieces.push(Piece::Link { text, address });
+                at += length;
+                start = at;
+            }
+            None => at += letter.len_utf8(),
+        }
+    }
+    if start < line.len() {
+        pieces.push(Piece::Text(&line[start..]));
+    }
+    pieces
+}
+
+/// One paragraph or list item, with its links.
+fn paragraph(ui: &mut Ui, line: &str, size: f32, color: Color32) {
+    let t = theme::of(ui);
+    let mut marks = Marks::default();
+    let pieces = links(line);
+    if let [Piece::Text(text)] = pieces.as_slice() {
+        let job = inline(ui, text, &mut marks, size, color, t.text);
+        ui.add(Label::new(job).selectable(true).wrap());
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        // Rows as high as their text, not as a button.
+        ui.spacing_mut().interact_size.y = 0.0;
+        for piece in pieces {
+            match piece {
+                Piece::Text(part) => {
+                    let job = inline(ui, part, &mut marks, size, color, t.text);
+                    ui.add(Label::new(job).selectable(true).wrap());
+                }
+                Piece::Link { text, address } => {
+                    let shown = RichText::new(plain(text)).size(size).color(t.accent);
+                    // The name is the model's; this is where it goes.
+                    ui.hyperlink_to(shown, address).on_hover_text(address);
+                }
+            }
+        }
+    });
+}
+
 /// The model's answers come as Markdown: this draws the parts models use
-/// (paragraphs, headings, lists, bold, italic, code), and shows the rest as it
-/// is.
+/// (paragraphs, headings, lists, bold, italic, code, links), and shows the rest
+/// as it is.
 pub fn markdown(ui: &mut Ui, text: &str) {
     formatted(ui, text, 14.0, theme::of(ui).text);
 }
@@ -1093,8 +1296,7 @@ fn formatted(ui: &mut Ui, text: &str, size: f32, color: Color32) {
                 }
                 Mark::None | Mark::Heading => {}
             }
-            let job = inline(ui, text, size, color, t.text);
-            ui.add(Label::new(job).selectable(true).wrap());
+            ui.vertical(|ui| paragraph(ui, text, size, color));
         });
         ui.add_space(3.0);
     }
@@ -1144,20 +1346,27 @@ enum Look {
     Code,
 }
 
+/// What's open at some point in a line. A link can stand between the two ends.
+#[derive(Debug, Clone, Copy, Default)]
+struct Marks {
+    bold: bool,
+    italic: bool,
+}
+
 /// One line's text in pieces, without the marks that say how each looks. Bold
 /// that isn't closed goes on to the end: the rest may still be on its way.
-fn looks(text: &str) -> Vec<(Look, String)> {
+fn looks(text: &str, marks: &mut Marks) -> Vec<(Look, String)> {
     let mut found: Vec<(Look, String)> = Vec::new();
     let mut add = |look, text: &str| match found.last_mut() {
         Some((last, all)) if *last == look => all.push_str(text),
         _ if text.is_empty() => {}
         _ => found.push((look, text.to_string())),
     };
-    let (mut bold, mut italic) = (false, false);
+    let Marks { bold, italic } = marks;
     let mut before = ' ';
     let mut rest = text;
     while let Some(next) = rest.chars().next() {
-        let look = match (bold, italic) {
+        let look = match (*bold, *italic) {
             (true, _) => Look::Bold,
             (_, true) => Look::Italic,
             _ => Look::Plain,
@@ -1172,9 +1381,9 @@ fn looks(text: &str) -> Vec<(Look, String)> {
         }
         if let Some(after) = rest.strip_prefix("**") {
             // "2 ** 3" is a sum.
-            let space = after.starts_with(' ') && before == ' ';
+            let space = !*bold && after.starts_with(' ') && before == ' ';
             if !space {
-                bold = !bold;
+                *bold = !*bold;
                 rest = after;
                 continue;
             }
@@ -1185,12 +1394,12 @@ fn looks(text: &str) -> Vec<(Look, String)> {
         }
         if let Some(after) = rest.strip_prefix('*') {
             let follows = after.chars().next().unwrap_or(' ');
-            let closes = italic && before != ' ' && !follows.is_alphanumeric();
+            let closes = *italic && before != ' ' && !follows.is_alphanumeric();
             // Only with its other end in sight: "*.rs" is a file name.
             let opens =
-                !italic && !before.is_alphanumeric() && !follows.is_whitespace() && closing(after);
+                !*italic && !before.is_alphanumeric() && !follows.is_whitespace() && closing(after);
             if closes || opens {
-                italic = opens;
+                *italic = opens;
                 rest = after;
                 continue;
             }
@@ -1218,13 +1427,21 @@ fn closing(text: &str) -> bool {
 
 /// The text without any marks, for where it has one look anyway.
 fn plain(text: &str) -> String {
-    looks(text).into_iter().map(|(_, text)| text).collect()
+    let pieces = looks(text, &mut Marks::default()).into_iter();
+    pieces.map(|(_, text)| text).collect()
 }
 
 /// One line of Markdown as text to draw. Bold and code are in `strong`.
-fn inline(ui: &Ui, text: &str, size: f32, color: Color32, strong: Color32) -> LayoutJob {
+fn inline(
+    ui: &Ui,
+    text: &str,
+    marks: &mut Marks,
+    size: f32,
+    color: Color32,
+    strong: Color32,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
-    for (look, part) in looks(text) {
+    for (look, part) in looks(text, marks) {
         let part = match look {
             Look::Plain => RichText::new(part).size(size).color(color),
             Look::Italic => RichText::new(part).size(size).color(color).italics(),
@@ -1248,7 +1465,7 @@ mod tests {
     #[test]
     fn the_marks_of_markdown_dont_show() {
         use Look::{Bold, Code, Italic, Plain};
-        let shown = |text: &str| -> Vec<(Look, String)> { looks(text) };
+        let shown = |text: &str| -> Vec<(Look, String)> { looks(text, &mut Marks::default()) };
         let is = |text: &str, parts: &[(Look, &str)]| {
             let parts: Vec<_> = parts.iter().map(|(l, s)| (*l, s.to_string())).collect();
             assert_eq!(shown(text), parts, "{text}");
@@ -1266,6 +1483,11 @@ mod tests {
             is(text, &[(Plain, text)]);
         }
         assert_eq!(plain("**Plan** for `x`"), "Plan for x");
+        // Bold with a link in it ends where it ends.
+        let mut marks = Marks::default();
+        assert_eq!(looks("**See ", &mut marks), [(Bold, "See ".to_string())]);
+        let rest = [(Plain, " first".to_string())];
+        assert_eq!(looks("** first", &mut marks), rest);
 
         let line = |text| {
             let line = line_of(text);
@@ -1346,6 +1568,56 @@ mod tests {
         assert_eq!(failed.verb, "Couldn't edit");
         assert_eq!(failed.rest, "src/lib.rs");
         assert_eq!(failed.error.as_deref(), Some("no such text"));
+    }
+
+    #[test]
+    fn calls_from_outside_are_worded_for_people() {
+        use CardState::{Failed, Ok, Running};
+        assert_eq!(
+            parts("web_search", "web_search `egui 0.38`", Running),
+            ["Searching the web for", "`egui 0.38`", ""]
+        );
+        assert_eq!(
+            parts("web_search", "Searched the web for `a: b`: 6 pages", Ok),
+            ["Searched", "the web for `a: b`", "6 pages"]
+        );
+        assert_eq!(
+            parts("clock__now", "clock__now Get time `city: Delft`", Running),
+            ["Using", "Get time `city: Delft`", ""]
+        );
+        let title = "clock__now Get time `city: Delft`: the server is gone";
+        let failed = headline(&card("clock__now", title, Failed));
+        assert_eq!(failed.verb, "Couldn't use");
+        assert_eq!(failed.rest, "Get time `city: Delft`");
+        assert_eq!(failed.error.as_deref(), Some("the server is gone"));
+    }
+
+    #[test]
+    fn links_go_where_they_say_and_only_to_the_web() {
+        use Piece::{Link, Text};
+        assert_eq!(
+            links("No links, `https://a.example` here."),
+            [Text("No links, `https://a.example` here.")]
+        );
+        assert_eq!(
+            links("See [the docs](https://docs.rs/egui) (or https://a.example/x)."),
+            [
+                Text("See "),
+                Link {
+                    text: "the docs",
+                    address: "https://docs.rs/egui"
+                },
+                Text(" (or "),
+                Link {
+                    text: "https://a.example/x",
+                    address: "https://a.example/x"
+                },
+                Text(")."),
+            ]
+        );
+        for line in ["[run](file:///C:/x.exe)", "[a](b)", "é [ü", "[x]("] {
+            assert_eq!(links(line), [Text(line)], "{line}");
+        }
     }
 
     #[test]

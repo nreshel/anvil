@@ -7,6 +7,8 @@ edition.workspace = true
 [dependencies]
 anvil-context.workspace = true
 anvil-llm.workspace = true
+# Web search, and the tools of the servers that plugins bring.
+anvil-mcp.workspace = true
 anvil-tools.workspace = true
 # Plan and Action derive their schema and parser, like ToolCall does.
 serde.workspace = true
@@ -29,6 +31,8 @@ tracing.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 
 [dev-dependencies]
+# A small tool server to test with.
+anvil-mcp = { workspace = true, features = ["testing"] }
 # rt + macros: #[tokio::test] and tokio::spawn in the tests.
 tokio = { workspace = true, features = ["sync", "rt", "macros"] }
 

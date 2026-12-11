@@ -12,7 +12,7 @@ use anvil_llm::{CancellationToken, ChatRequest, Message, Strategy, StreamEvent, 
 use anvil_tools::{ToolCall, ToolError, Toolbox};
 
 use crate::chat::{Style, print_stats};
-use anvil_setup::{Build, client_for, profile_strategy, sampling_for, tool_settings};
+use anvil_setup::{Build, client_for, profile_strategy, sampling_for, thinking, tool_settings};
 
 /// The system prompt for choosing a tool. It stays the same for every request,
 /// so llama-server can reuse its KV cache (design rule 8).
@@ -95,6 +95,7 @@ pub async fn run(profile: &Profile, tools: &ToolsConfig, args: ActArgs) -> Resul
         None
     };
     let client = client_for(profile)?;
+    thinking::check(profile, &[args.reasoning_effort.as_deref()]).await?;
     let sampling = sampling_for(profile, None, None, args.reasoning_effort.as_deref())?;
     let request = ChatRequest {
         messages: vec![
@@ -182,6 +183,8 @@ fn approved(call: &ToolCall, project: &Path) -> Result<bool> {
         ToolCall::ReadFile { .. } | ToolCall::ListDir { .. } | ToolCall::Search { .. } => {
             return Ok(true);
         }
+        // `act` runs the five tools only: there's no web and no plugin here.
+        ToolCall::Web(_) | ToolCall::Extra(_) => return Ok(false),
     };
     eprint!(
         "Anvil wants to {what} in {}. Allow? [y/N] ",

@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-pub use call::ToolCall;
+pub use call::{ExtraCall, ToolCall, WebCall};
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;
 pub use list::project_files;
@@ -172,6 +172,11 @@ impl Toolbox {
                     .get_or_init(|| KeepAlive::start(&settings.keep_alive));
                 command::run_command(root, settings, command, cancel).await
             }
+            // These don't work in the project folder; the agent runs them.
+            ToolCall::Web(_) | ToolCall::Extra(_) => Err(ToolError::Rejected(format!(
+                "{} isn't available here",
+                call.name()
+            ))),
         }
     }
 }

@@ -290,7 +290,7 @@ fn the_palette_opens_with_ctrl_k_and_runs_a_command() {
 
 /// The demo's window with this repository's anvil.toml: the model picker and
 /// the settings show its profiles, but no model is looked for or loaded.
-fn demo_with_config<'a>(project: &Path) -> Harness<'a, App> {
+pub(super) fn demo_with_config<'a>(project: &Path) -> Harness<'a, App> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let options = Options {
         demo: true,
@@ -787,7 +787,7 @@ fn thinking_is_formatted_like_a_reply() {
                 it to anvil\"\n    *   **Context:** The user asked about a plugin for learning \
                 Japanese. The assistant asked which platform they meant, and they said `anvil`.\n    \
                 *   The name is *me*, not a website.\n2.  **Answer:**\n    *   Write the skill: **食べる** (たべる) is \
-                to eat.";
+                to eat. **See [the guide](https://example.com/guide)** first.";
     let text = text.to_string();
     h.state_mut().tasks[0].thread.items = vec![Item::Thinking { text, live: false }];
     frames(&mut h, 3);

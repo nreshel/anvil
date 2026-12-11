@@ -39,6 +39,9 @@ const IDEAS: [&str; 4] = [
 /// The least the thread and the side panel can do with.
 const THREAD_MIN: f32 = 420.0;
 const PANEL_MIN: f32 = 320.0;
+/// What the composer's buttons at the end of its row take: settings, attach,
+/// send, and some air.
+const ACTIONS: f32 = 135.0;
 
 /// A side panel becomes as wide as its contents were last frame. This gives
 /// them the width it has now, and doesn't tell it when they need more: it keeps
@@ -178,6 +181,10 @@ impl App {
                 if !always.contains(&command) {
                     always.push(command);
                 }
+                task.decide(true);
+            }
+            Some(Click::AlwaysTool(key)) => {
+                self.prefs.plugins.tools.insert(key);
                 task.decide(true);
             }
             Some(Click::Answer) => task.answer(),
@@ -634,19 +641,35 @@ impl App {
                         }
                     });
                 ui.add_space(8.0);
-                let compact = ui.available_width() < 500.0;
-                if compact {
-                    ui.horizontal_wrapped(|ui| self.composer_modes(ui));
+                // One row if it all fits, or else two. Names of models and
+                // levels differ in length, so it goes by what they took when
+                // they were last drawn.
+                let room = ui.available_width();
+                let fits = |width: f32| width + ACTIONS <= room;
+                let key = egui::Id::unique("composer row");
+                let last = ui.data(|data| data.get_temp(key)).unwrap_or(400.0);
+                let mut width = 0.0;
+                if !fits(last) {
+                    let modes = ui.horizontal_wrapped(|ui| self.composer_modes(ui));
+                    width += modes.response.rect.width() + ui.spacing().item_spacing.x;
                 }
                 ui.horizontal(|ui| {
-                    if !compact {
+                    let start = ui.cursor().left();
+                    if fits(last) {
                         self.composer_modes(ui);
                     }
+                    self.thinking_picker(ui);
+                    self.web_switch(ui);
                     self.plugin_picker(ui);
+                    width += ui.min_rect().right() - start;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.composer_actions(ui, ctx)
                     });
                 });
+                ui.data_mut(|data| data.insert_temp(key, width));
+                if fits(width) != fits(last) {
+                    ctx.request_discard("the composer's row fits differently now");
+                }
             });
         if enter {
             self.send(ctx, false);

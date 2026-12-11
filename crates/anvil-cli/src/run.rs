@@ -15,7 +15,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use tokio::sync::mpsc;
 
-use anvil_agent::{Agent, AgentEvent, Approval, Outcome, Router, Sandbox, Settings, describe};
+use anvil_agent::{
+    Agent, AgentEvent, Approval, Outcome, Provider, Router, Sandbox, Settings, Wants, Web,
+    arguments, describe, describe_call,
+};
 use anvil_config::{Config, Profile, REASONING_EFFORTS, RouteConfig};
 use anvil_llm::{CancellationToken, Strategy};
 use anvil_tools::{ToolCall, Toolbox};
@@ -25,7 +28,7 @@ use crate::chat::Style;
 use crate::sandbox::{Then, finish};
 use anvil_setup::models::Host;
 use anvil_setup::route::{Pick, Request, prepare};
-use anvil_setup::{Build, agent_settings, client_for, tool_settings};
+use anvil_setup::{Build, agent_settings, client_for, thinking, tool_settings};
 
 #[derive(Args)]
 pub struct RunArgs {
@@ -50,6 +53,16 @@ pub struct RunArgs {
     /// What runs without asking [default: [agent] approval]
     #[arg(long, value_enum)]
     approval: Option<ApprovalArg>,
+
+    /// Let the model search the web and read pages. The search words and the
+    /// pages' addresses go to that service, exa if you don't say which. A key
+    /// of your own comes from EXA_API_KEY or PARALLEL_API_KEY; without one it's
+    /// free, with a limit
+    // `--web` and `--web=parallel` both work. `require_equals`, or `--web fix
+    // the test` would take "fix" for the service.
+    #[arg(long, value_enum, value_name = "SERVICE", num_args = 0..=1, require_equals = true,
+          default_missing_value = "exa")]
+    web: Option<WebArg>,
 
     /// Command that checks the work after each edit; "" for none [default:
     /// [agent] verify_command]
@@ -108,6 +121,25 @@ pub enum RouteArg {
     Everyday,
     /// The coding model
     Coding,
+}
+
+/// `--web` on the command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum WebArg {
+    /// exa.ai
+    Exa,
+    /// parallel.ai
+    Parallel,
+}
+
+impl WebArg {
+    fn search(self) -> Web {
+        let provider = match self {
+            Self::Exa => Provider::Exa,
+            Self::Parallel => Provider::Parallel,
+        };
+        Web::new(provider, provider.key_from_env())
+    }
 }
 
 /// Who picks the model: `None` if nobody has to, because anvil.toml has no
@@ -210,6 +242,15 @@ pub async fn run(config: &Config, profile: Option<&str>, args: RunArgs) -> Resul
     let (name, profile) = config.profile(profile)?;
     let sandboxed = config.sandbox.enabled && !args.no_sandbox;
     let planned = settings(config, profile, &args, sandboxed)?;
+    let efforts = [
+        args.reasoning_effort.as_deref(),
+        args.plan_effort.as_deref(),
+        args.fix_effort.as_deref(),
+    ];
+    // With several models to pick from, only once one is picked (below).
+    if matches!(pick, None | Some(Pick::Profile(_))) {
+        thinking::check(profile, &efforts).await?;
+    }
     if !project.is_dir() {
         bail!("no such project folder: {}", project.display());
     }
@@ -232,6 +273,7 @@ pub async fn run(config: &Config, profile: Option<&str>, args: RunArgs) -> Resul
         return Ok(());
     };
     let (_, profile) = config.profile(Some(&name))?;
+    thinking::check(profile, &efforts).await?;
     let sandbox = if config.sandbox.enabled && !args.no_sandbox {
         sandbox_for(&project, config, style).await?
     } else {
@@ -270,7 +312,17 @@ pub async fn run(config: &Config, profile: Option<&str>, args: RunArgs) -> Resul
         );
     }
 
-    let mut agent = Agent::new(client_for(profile)?, toolbox, settings).with_project(&project);
+    if let Some(web) = args.web.map(WebArg::search) {
+        eprintln!(
+            "{}Web search: what the model looks up goes to {}.{}",
+            style.dim(),
+            web.provider().site(),
+            style.reset()
+        );
+    }
+    let mut agent = Agent::new(client_for(profile)?, toolbox, settings)
+        .with_project(&project)
+        .with_web(args.web.map(WebArg::search));
     if let Some(sandbox) = &sandbox {
         agent = agent.with_sandbox(sandbox.clone());
     }
@@ -469,8 +521,13 @@ impl Printer {
                 let _ = answer.send(ask_yes_no(format!("Allow {text}?")).await?);
             }
             AgentEvent::HookApproval { request, answer } => {
+                let what = match request.wants {
+                    Wants::Hook => "run",
+                    Wants::Server => "start",
+                    Wants::Site => "connect to",
+                };
                 let question = format!(
-                    "Let {} run `{}` {}?",
+                    "Let {} {what} `{}` {}?",
                     request.plugin, request.command, request.when
                 );
                 let _ = answer.send(ask_yes_no(question).await?);
@@ -484,6 +541,7 @@ impl Printer {
                 let problem = problem.map(|why| format!(": {why}")).unwrap_or_default();
                 eprintln!("   {dim}{plugin} ran `{command}`{problem}{reset}");
             }
+            AgentEvent::Server(news) => eprintln!("{dim}{news}{reset}"),
             AgentEvent::SkillUsed { skill, plugin } => {
                 eprintln!("{dim}Used the skill {skill} from {plugin}{reset}");
             }
@@ -547,7 +605,16 @@ impl Printer {
                 eprintln!("\n{bold}{number}.{reset} {}", describe(&action));
             }
             AgentEvent::ApprovalNeeded { call, answer } => {
-                let yes = ask_yes_no(format!("   Allow this {}?", call.name())).await?;
+                let question = match &call {
+                    // The step's line above has the name; what's sent matters too.
+                    ToolCall::Extra(extra) => {
+                        eprintln!("   {dim}{}{reset}", arguments(extra));
+                        format!("   Allow {}?", describe_call(&call))
+                    }
+                    ToolCall::Web(_) => format!("   Allow {}?", describe_call(&call)),
+                    _ => format!("   Allow this {}?", call.name()),
+                };
+                let yes = ask_yes_no(question).await?;
                 // The agent may have stopped meanwhile (Ctrl+C); then nobody hears.
                 let _ = answer.send(yes);
             }

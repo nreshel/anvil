@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anvil_agent::{
-    Choice, Found, HookRequest, Origin, Plugin, Standing, Store, look_in_folder, look_in_git,
+    Choice, Connection, Found, HookRequest, Origin, Plugin, ServerSpec, Standing, Store,
+    ToolServer, look_in_folder, look_in_git, servers_in,
 };
 use eframe::egui::{
-    self, Align, Button, Frame, Key, Label, Layout, Margin, ScrollArea, TextEdit, Ui,
+    self, Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -21,9 +22,12 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct Preferences {
     pub enabled: BTreeMap<PathBuf, BTreeSet<String>>,
     pub choices: BTreeMap<String, Choice>,
+    /// Their tools you said to always allow, by `ExtraCall::key`.
+    pub tools: BTreeSet<String>,
 }
 
 impl Preferences {
@@ -42,11 +46,22 @@ impl Preferences {
         }
         self.choices
             .retain(|key, _| key.split_once(' ').is_none_or(|(plugin, _)| plugin != name));
+        // "time/clock/get_time ..."
+        self.tools
+            .retain(|key| key.split_once('/').is_none_or(|(plugin, _)| plugin != name));
     }
 }
 
 enum Dialog {
-    Add { address: String, name: String },
+    Add {
+        address: String,
+        name: String,
+    },
+    /// A tool server: what you pasted, and a name of your own for it.
+    Connect {
+        given: String,
+        name: String,
+    },
     Review(Found, usize),
     Remove(String),
     Update(String, bool),
@@ -55,6 +70,8 @@ enum Dialog {
 enum Finished {
     Found(Found),
     Installed(String, Option<PathBuf>),
+    /// You typed its tool servers in yourself.
+    Connected(Box<Plugin>, Option<PathBuf>),
     Removed(String),
     Updated(String, Vec<String>),
 }
@@ -77,8 +94,14 @@ pub(super) struct Manager {
     file: Option<File>,
     file_list: Option<(String, Vec<String>)>,
     job: Option<oneshot::Receiver<anyhow::Result<Finished>>>,
+    /// "Try it" on a tool server, by its key.
+    trying: Option<(String, oneshot::Receiver<Tried>)>,
+    tried: Option<(String, Tried)>,
     notice: Option<(Tone, String)>,
 }
+
+/// A tool server's tools, or why it doesn't work.
+type Tried = Result<Vec<String>, String>;
 
 impl Manager {
     pub fn new(store: Option<Store>) -> Self {
@@ -93,6 +116,8 @@ impl Manager {
             file: None,
             file_list: None,
             job: None,
+            trying: None,
+            tried: None,
             notice: None,
         }
     }
@@ -184,6 +209,16 @@ impl App {
     }
 
     pub(super) fn poll_plugins(&mut self) {
+        if let Some((key, job)) = &mut self.plugins.trying {
+            match job.try_recv() {
+                Ok(tried) => {
+                    self.plugins.tried = Some((std::mem::take(key), tried));
+                    self.plugins.trying = None;
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {}
+                Err(_) => self.plugins.trying = None,
+            }
+        }
         let Some(job) = &mut self.plugins.job else {
             return;
         };
@@ -198,17 +233,19 @@ impl App {
         match result {
             Ok(Finished::Found(found)) => self.plugins.dialog = Some(Dialog::Review(found, 0)),
             Ok(Finished::Installed(name, project)) => {
-                if let Some(project) = project {
-                    self.prefs
-                        .plugins
-                        .enabled
-                        .entry(project)
-                        .or_default()
-                        .insert(name.clone());
-                }
+                self.use_plugin(&name, project);
                 self.plugins.notice = Some((Tone::Info, format!("Installed {name}.")));
-                self.plugins.selected = Some(name);
-                self.plugins.refresh();
+            }
+            Ok(Finished::Connected(plugin, project)) => {
+                // You typed these in and saw what they are: no need to ask.
+                for server in &plugin.servers {
+                    let choice = Choice::Allowed(server.fingerprint.clone());
+                    let key = plugin.server_key(server);
+                    self.prefs.plugins.choices.insert(key, choice);
+                }
+                self.use_plugin(&plugin.name, project);
+                let text = format!("Added {}. Try it to see its tools.", plugin.name);
+                self.plugins.notice = Some((Tone::Info, text));
             }
             Ok(Finished::Removed(name)) => {
                 self.prefs.plugins.forget(&name);
@@ -227,6 +264,16 @@ impl App {
             }
             Err(error) => self.plugins.notice = Some((Tone::Bad, error.to_string())),
         }
+    }
+
+    /// A plugin that was just added: on in `project`, and its page open.
+    fn use_plugin(&mut self, name: &str, project: Option<PathBuf>) {
+        if let Some(project) = project {
+            let enabled = &mut self.prefs.plugins.enabled;
+            enabled.entry(project).or_default().insert(name.into());
+        }
+        self.plugins.selected = Some(name.into());
+        self.plugins.refresh();
     }
 
     fn enabled(&self, name: &str) -> bool {
@@ -261,9 +308,14 @@ impl App {
     }
 
     fn needs_approval(&self, plugin: &Plugin) -> bool {
-        plugin.hooks.iter().any(|hook| {
+        let hooks = plugin.hooks.iter();
+        let hooks = hooks.map(|hook| (plugin.key(hook), &hook.fingerprint));
+        let servers = plugin.servers.iter();
+        let servers = servers.map(|server| (plugin.server_key(server), &server.fingerprint));
+        hooks.chain(servers).any(|(key, fingerprint)| {
+            let choice = self.prefs.plugins.choices.get(&key);
             matches!(
-                Plugin::standing(hook, self.prefs.plugins.choices.get(&plugin.key(hook))),
+                Plugin::standing(fingerprint, choice),
                 Standing::New | Standing::Changed
             )
         })
@@ -282,7 +334,7 @@ impl App {
             ui.label("Plugins");
             if need {
                 widgets::icon(ui, Icon::Bullet, 12.0, t.warn)
-                    .on_hover_text("A hook needs approval");
+                    .on_hover_text("A plugin needs approval");
             }
         });
         if link.clicked() {
@@ -404,7 +456,7 @@ impl App {
                             .tasks
                             .iter()
                             .position(|task| task.pending_hook().is_some())
-                            && ui.button("Review pending hook in chat").clicked()
+                            && ui.button("Review the pending request in chat").clicked()
                         {
                             let project = self.tasks[i].project.clone();
                             if self.prefs.project.as_ref() != Some(&project) {
@@ -460,7 +512,9 @@ impl App {
             })
             .partition(|p| self.enabled(&p.name));
         if installed.is_empty() {
-            ui.label("Add a plugin from a folder or Git repository, or create your own.");
+            let text = "Add a plugin from a folder or Git repository, connect a tool server \
+                        (MCP), or create your own.";
+            ui.add(Label::new(text).wrap());
         } else if enabled.is_empty() && disabled.is_empty() {
             ui.label("No matching plugins.");
         }
@@ -516,6 +570,7 @@ impl App {
                         (plugin.skills.len(), "skill"),
                         (plugin.commands.len(), "command"),
                         (plugin.hooks.len(), "hook"),
+                        (plugin.servers.len(), "tool server"),
                     ];
                     let labels: Vec<_> = parts
                         .into_iter()
@@ -536,11 +591,14 @@ impl App {
             .as_ref()
             .map(|s| format!(" · v{s}"))
             .unwrap_or_default();
-        ui.weak(format!(
-            "{}{version} · about {} tokens per message",
-            p.origin.shown(),
-            p.tokens()
-        ));
+        // What its tools take is known once the server runs; the status bar's
+        // meter shows it then.
+        let tokens = match (p.tokens(), p.servers.is_empty()) {
+            (0, false) => String::new(),
+            (tokens, true) => format!(" · about {tokens} tokens per message"),
+            (tokens, false) => format!(" · about {tokens} tokens per message, plus its tools"),
+        };
+        ui.weak(format!("{}{version}{tokens}", p.origin.shown()));
         ui.horizontal_wrapped(|ui| {
             self.plugin_switch(ui, &p.name);
             if let Some(project) = self.prefs.project.as_deref() {
@@ -562,40 +620,22 @@ impl App {
             });
         });
         ui.add_space(12.0);
+        for server in &p.servers {
+            self.server_card(ui, p, server);
+            ui.add_space(8.0);
+        }
         for hook in &p.hooks {
-            let key = p.key(hook);
-            let standing = Plugin::standing(hook, self.prefs.plugins.choices.get(&key));
             widgets::card(&theme::of(ui)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(theme::semibold(format!("Runs {}", hook.when())));
                 widgets::code_line(ui, &hook.command);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(match standing {
-                        Standing::New => "Needs approval",
-                        Standing::Allowed => "Allowed",
-                        Standing::Denied => "Blocked",
-                        Standing::Changed => "Changed since approval",
-                    });
                     for script in &hook.scripts {
                         if ui.button(format!("Read {script}")).clicked() {
                             self.plugins.show_file(p, script, false);
                         }
                     }
-                    ui.add_enabled_ui(!self.tasks.iter().any(Task::running), |ui| {
-                        if standing != Standing::Allowed && ui.button("Allow").clicked() {
-                            self.prefs
-                                .plugins
-                                .choices
-                                .insert(key.clone(), Choice::Allowed(hook.fingerprint.clone()));
-                        }
-                        if standing != Standing::Denied && ui.button("Block").clicked() {
-                            self.prefs.plugins.choices.insert(key, Choice::Denied);
-                        }
-                    })
-                    .response
-                    .on_disabled_hover_text(
-                        "Hook changes are available when the current turn ends.",
-                    );
+                    self.standing(ui, p.key(hook), &hook.fingerprint);
                 });
             });
             ui.add_space(8.0);
@@ -623,6 +663,85 @@ impl App {
         }
     }
 
+    /// Whether a hook or a tool server may run, and the buttons to change it.
+    fn standing(&mut self, ui: &mut Ui, key: String, fingerprint: &str) {
+        let choices = &mut self.prefs.plugins.choices;
+        let standing = Plugin::standing(fingerprint, choices.get(&key));
+        ui.label(match standing {
+            Standing::New => "Needs approval",
+            Standing::Allowed => "Allowed",
+            Standing::Denied => "Blocked",
+            Standing::Changed => "Changed since approval",
+        });
+        ui.add_enabled_ui(!self.tasks.iter().any(Task::running), |ui| {
+            if standing != Standing::Allowed && ui.button("Allow").clicked() {
+                choices.insert(key.clone(), Choice::Allowed(fingerprint.into()));
+            }
+            if standing != Standing::Denied && ui.button("Block").clicked() {
+                choices.insert(key, Choice::Denied);
+            }
+        })
+        .response
+        .on_disabled_hover_text("You can change this when the current turn ends.");
+    }
+
+    fn server_card(&mut self, ui: &mut Ui, plugin: &Plugin, server: &ToolServer) {
+        let t = theme::of(ui);
+        let key = plugin.server_key(server);
+        widgets::card(&t).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            describe_server(ui, &server.spec);
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                self.standing(ui, key.clone(), &server.fingerprint);
+                let idle = self.plugins.trying.is_none() && self.prefs.project.is_some();
+                let help = "Starts it now, asks which tools it has, and stops it again";
+                let button = ui.add_enabled(idle, Button::new("Try it"));
+                if button.on_hover_text(help).clicked() {
+                    self.try_server(ui.ctx(), plugin, server);
+                }
+                if let Some((trying, _)) = &self.plugins.trying
+                    && *trying == key
+                {
+                    ui.spinner();
+                }
+            });
+            let tried = self.plugins.tried.as_ref();
+            match tried.filter(|(tried, _)| *tried == key) {
+                Some((_, Ok(tools))) if tools.is_empty() => {
+                    ui.label("It works, but has no tools.");
+                }
+                Some((_, Ok(tools))) => {
+                    let s = if tools.len() == 1 { "" } else { "s" };
+                    let text = format!("It has {} tool{s}: {}", tools.len(), tools.join(", "));
+                    let text = RichText::new(text).size(13.0).color(t.text_2);
+                    ui.add(Label::new(text).selectable(true).wrap());
+                }
+                Some((_, Err(why))) => {
+                    let text = RichText::new(format!("It doesn't work: {why}."));
+                    let text = text.size(13.0).color(t.bad);
+                    ui.add(Label::new(text).selectable(true).wrap());
+                }
+                None => {}
+            }
+        });
+    }
+
+    fn try_server(&mut self, ctx: &egui::Context, plugin: &Plugin, server: &ToolServer) {
+        let Some(project) = self.prefs.project.clone() else {
+            return;
+        };
+        let (done, job) = oneshot::channel();
+        self.plugins.trying = Some((plugin.server_key(server), job));
+        self.plugins.tried = None;
+        let (ctx, plugin, server) = (ctx.clone(), plugin.clone(), server.clone());
+        self.handle.spawn(async move {
+            let tried = plugin.try_server(&server, &project).await;
+            let _ = done.send(tried.map_err(|error| error.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
     pub(super) fn read_plugin_script(&mut self, name: &str, script: &str) {
         let installed = self.plugins.installed.clone();
         if let Some(plugin) = installed.iter().find(|p| p.name == name) {
@@ -633,6 +752,24 @@ impl App {
         } else {
             self.error = Some(format!("{name} is no longer installed."));
         }
+    }
+}
+
+/// What a tool server is: the program it starts or the site it connects to,
+/// and the names of what it's given. Never the values: one may be a key.
+fn describe_server(ui: &mut Ui, server: &ServerSpec) {
+    let t = theme::of(ui);
+    let does = match &server.connection {
+        Connection::Command { .. } => "starts a program",
+        Connection::Http { .. } => "connects to a site",
+    };
+    ui.label(theme::semibold(format!("{} {does}", server.name)));
+    widgets::code_line(ui, &server.connection.shown());
+    let given = server.connection.given();
+    if !given.is_empty() {
+        let names: Vec<_> = given.iter().map(|name| format!("`{name}`")).collect();
+        let text = format!("It gets {}", names.join(", "));
+        ui.add(Label::new(widgets::inline_code(ui, &text, 13.0, t.text_2)).wrap());
     }
 }
 
@@ -689,6 +826,7 @@ impl App {
             return;
         };
         let mut close = false;
+        let mut connect = false;
         match &mut dialog {
             Dialog::Add { address, name } => {
                 let modal = dialogs::modal(ctx, "add plugin", None).show(ctx, |ui| {
@@ -724,6 +862,9 @@ impl App {
                             }
                         });
                         ui.add_space(12.0);
+                        ui.label("Tool server (MCP)");
+                        connect = ui.button("Connect a tool server…").clicked();
+                        ui.add_space(12.0);
                         ui.label("Create a plugin with a starter skill");
                         ui.horizontal(|ui| {
                             ui.add(TextEdit::singleline(name).hint_text("Plugin name"));
@@ -741,6 +882,26 @@ impl App {
                         });
                         ui.add_space(12.0);
                         close |= ui.button("Cancel").clicked();
+                    });
+                });
+                close |= modal.should_close();
+            }
+            Dialog::Connect { given, name } => {
+                let modal = dialogs::modal(ctx, "connect tools", None).show(ctx, |ui| {
+                    Frame::new().inner_margin(24).show(ui, |ui| {
+                        ui.set_width(480.0);
+                        if let Some(servers) = connect_form(ui, given, name) {
+                            let name = match name.trim() {
+                                "" => servers[0].name.clone(),
+                                own => own.to_string(),
+                            };
+                            let project = self.prefs.project.clone();
+                            self.plugin_job(ctx, move |store| {
+                                let plugin = store.connect(&name, &servers)?;
+                                Ok(Finished::Connected(Box::new(plugin), project))
+                            });
+                            close = true;
+                        }
                     });
                 });
                 close |= modal.should_close();
@@ -769,6 +930,10 @@ impl App {
                                 if let Some(file) = contents(ui, p) {
                                     self.plugins.show_file(p, &file, false);
                                 }
+                                for server in &p.servers {
+                                    ui.add_space(6.0);
+                                    describe_server(ui, &server.spec);
+                                }
                                 for hook in &p.hooks {
                                     ui.label(format!("Requests permission to run {}", hook.when()));
                                     widgets::code_line(ui, &hook.command);
@@ -789,7 +954,7 @@ impl App {
                             ui.label("Already installed.");
                         } else if let Some(project) = self.prefs.project.as_deref() {
                             ui.label(format!(
-                                "Install and enable in {}. Hooks ask for approval.",
+                                "Install and enable in {}. Hooks and tool servers ask for approval.",
                                 folder_name(project)
                             ));
                         }
@@ -857,7 +1022,12 @@ impl App {
                 }
             }
         }
-        if !close {
+        if connect {
+            self.plugins.dialog = Some(Dialog::Connect {
+                given: String::new(),
+                name: String::new(),
+            });
+        } else if !close {
             self.plugins.dialog = Some(dialog);
         }
     }
@@ -926,6 +1096,77 @@ impl App {
             self.plugins.file = None;
         }
     }
+}
+
+/// The form for a tool server. Its servers, once you press Add.
+fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Vec<ServerSpec>> {
+    let t = theme::of(ui);
+    let quiet = |text: &str| RichText::new(text).size(13.0).color(t.text_2);
+    ui.label(theme::semibold("Connect a tool server").size(20.0));
+    ui.add_space(6.0);
+    let text = "It gives the model more tools. Paste what its instructions tell you to: a \
+                command, a web address, or settings in JSON.";
+    ui.add(Label::new(quiet(text)).wrap());
+    ui.add_space(12.0);
+    let hint = RichText::new("uvx mcp-server-time").color(t.text_3);
+    let field = ui.add(
+        TextEdit::multiline(given)
+            .font(egui::TextStyle::Monospace)
+            .hint_text(hint)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY),
+    );
+    widgets::name_widget(&field, egui::Role::MultilineTextInput, "Tool server");
+    ui.add_space(10.0);
+    let read = (!given.trim().is_empty()).then(|| servers_in(given));
+    let mut ready = None;
+    match read {
+        None => {}
+        Some(Err(error)) => {
+            ui.add(Label::new(RichText::new(error.to_string()).size(13.0).color(t.warn)).wrap());
+        }
+        Some(Ok(servers)) => {
+            let room = ui.ctx().content_rect().height() * 0.35;
+            ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                for server in &servers {
+                    describe_server(ui, server);
+                    ui.add_space(8.0);
+                }
+            });
+            let program =
+                |server: &ServerSpec| matches!(server.connection, Connection::Command { .. });
+            let warning = if servers.iter().any(program) {
+                "Anvil starts it when a task does. It works with your rights, outside the \
+                 sandbox, and some download their own code: only add one you trust."
+            } else {
+                "What the model asks its tools goes there: only add one you trust."
+            };
+            ui.add(Label::new(quiet(warning)).wrap());
+            if servers.iter().any(|one| !one.connection.given().is_empty()) {
+                let text = "Keys in it are kept on this computer as plain text. Write ${NAME} \
+                            to use an environment variable instead.";
+                ui.add_space(4.0);
+                ui.add(Label::new(quiet(text)).wrap());
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                let hint = RichText::new(&servers[0].name).color(t.text_3);
+                let field = ui.add(TextEdit::singleline(name).hint_text(hint));
+                widgets::name_widget(&field, egui::Role::TextInput, "Plugin name");
+            });
+            ready = Some(servers);
+        }
+    }
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        let add = ui.add_enabled_ui(ready.is_some(), |ui| widgets::primary_button(ui, "Add"));
+        if ui.button("Cancel").clicked() {
+            ui.close();
+        }
+        ready.filter(|_| add.inner.clicked())
+    })
+    .inner
 }
 
 #[cfg(test)]

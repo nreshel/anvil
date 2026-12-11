@@ -17,19 +17,19 @@ use std::time::Instant;
 
 use anvil_context::{Fitted, History, MapSettings, RepoMap, Step, TokenCounts, mentions};
 use anvil_llm::{
-    Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, LlmError, Message,
-    Sampling, Strategy, StreamEvent, StructuredError, chat_json,
+    Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, Form, LlmError, Message,
+    Sampling, Strategy, StreamEvent, StructuredError, chat_form,
 };
+use anvil_mcp::Web;
 use anvil_sandbox::Sandbox;
 use anvil_tools::{ToolCall, ToolError, Toolbox};
-use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
+use crate::extras::Extras;
 use crate::plugins::{Choice, Moment, Plugin};
 use crate::project::{self, Decision};
 use crate::prompt;
@@ -139,6 +139,9 @@ pub struct Agent<B> {
     allow_rules: bool,
     plugins: Vec<Plugin>,
     choices: BTreeMap<String, Choice>,
+    web: Option<Web>,
+    /// Web search and the plugins' tools, once the run has started.
+    extras: Extras,
 }
 
 /// What the verify command said.
@@ -200,7 +203,15 @@ impl<B: Backend> Agent<B> {
             allow_rules: true,
             plugins: Vec::new(),
             choices: BTreeMap::new(),
+            web: None,
+            extras: Extras::default(),
         }
+    }
+
+    /// Lets the model search the web and read pages.
+    pub fn with_web(mut self, web: Option<Web>) -> Self {
+        self.web = web;
+        self
     }
 
     pub fn with_project(mut self, path: &std::path::Path) -> Self {
@@ -245,9 +256,25 @@ impl<B: Backend> Agent<B> {
     /// `tokio::spawn`, and gets events back through `events`.
     pub async fn run(
         mut self,
-        mut task: String,
+        task: String,
         events: Events,
         cancel: CancellationToken,
+    ) -> Result<Outcome, AgentError> {
+        let result = self.start(task, &events, &cancel).await;
+        // However it ended, and before anyone hears that it did: a tool
+        // server works in the project's folder (or the sandbox's), and Windows
+        // won't delete a folder that's in use.
+        std::mem::take(&mut self.extras).close().await;
+        let outcome = result?;
+        send(&events, AgentEvent::Done(outcome.clone()));
+        Ok(outcome)
+    }
+
+    async fn start(
+        &mut self,
+        mut task: String,
+        events: &Events,
+        cancel: &CancellationToken,
     ) -> Result<Outcome, AgentError> {
         if let Some(root) = self.source.take() {
             let prompt = task.clone();
@@ -256,53 +283,85 @@ impl<B: Backend> Agent<B> {
                     .await
                     .map_err(|e| AgentError::Model(e.to_string()))?;
             for notice in &self.project.notices {
-                send(&events, AgentEvent::Problem(notice.clone()));
+                send(events, AgentEvent::Problem(notice.clone()));
             }
         }
+        let asked = task.clone();
         if !self.plugins.is_empty() {
             let plugins = std::mem::take(&mut self.plugins);
             let choices = std::mem::take(&mut self.choices);
             let command = self
                 .project
-                .plug_in(plugins, choices, &task, &self.toolbox, &events);
+                .plug_in(plugins, choices, &task, &self.toolbox, events);
             if let Some(text) = command {
                 task = text;
             }
         }
         let writable = self.settings.approval != Approval::ReadOnly;
+        self.extras = Extras::open(
+            self.web.take(),
+            &self.project,
+            &self.toolbox,
+            !writable,
+            events,
+            cancel,
+        )
+        .await;
+        for text in [&asked, &self.conversation, &self.attachments] {
+            self.extras.meet(text);
+        }
+        if cancel.is_cancelled() {
+            return Ok(Outcome::Cancelled);
+        }
         if writable {
             let start = self.conversation.is_empty().then_some(Moment::SessionStart);
             for moment in start.into_iter().chain([Moment::UserPromptSubmit]) {
-                let said = self.hooks(moment, None, &task, &events, &cancel).await;
+                let said = self.hooks(moment, None, &task, events, cancel).await;
                 let said = said.map_err(AgentError::Model)?;
                 self.project.guidance.push_str(&said);
             }
         }
-        let result = self.work(&task, &events, &cancel).await;
+        // One cache for every token count of the run.
+        let mut counts = TokenCounts::new();
+        let tool_tokens = self.fit_tools(&task, &mut counts, events).await;
+        let result = self.work(&task, tool_tokens, counts, events, cancel).await;
         if writable
             && !cancel.is_cancelled()
             && let Ok(Outcome::Finished { summary }) = &result
         {
             let stopped = self
                 .project
-                .hooks("Stop", None, summary, &self.toolbox, &events, &cancel)
+                .hooks("Stop", None, summary, &self.toolbox, events, cancel)
                 .await;
             if let Err(reason) = stopped {
-                self.snapshot(0, "Stop hook", &events).await;
+                self.snapshot(0, "Stop hook", events).await;
                 return Err(AgentError::Model(reason));
             }
         }
         if writable && self.sandbox.is_some() {
-            self.snapshot(0, "End of turn", &events).await;
+            self.snapshot(0, "End of turn", events).await;
         }
-        let outcome = result?;
-        send(&events, AgentEvent::Done(outcome.clone()));
-        Ok(outcome)
+        result
+    }
+
+    /// Keeps as many tools from outside as there's room for: they're part of
+    /// every request. A quarter of the budget at most, because some servers
+    /// have a hundred. Returns the tokens they take.
+    async fn fit_tools(&mut self, task: &str, counts: &mut TokenCounts, events: &Events) -> usize {
+        let room = self.settings.budget_tokens / 4;
+        let (used, left_out) = self.extras.fit(task, room, counts, &self.backend).await;
+        if !left_out.is_empty() {
+            let text = prompt::tools_left_out(&left_out, room);
+            send(events, AgentEvent::Problem(text));
+        }
+        used
     }
 
     async fn work(
         &self,
         task: &str,
+        tool_tokens: usize,
+        mut counts: TokenCounts,
         events: &Events,
         cancel: &CancellationToken,
     ) -> Result<Outcome, AgentError> {
@@ -313,8 +372,6 @@ impl<B: Backend> Agent<B> {
         } else {
             self.settings.verify_command.as_deref()
         };
-        // One cache for every token count of the run.
-        let mut counts = TokenCounts::new();
 
         // 0. The fixed start: the system prompt, then one message with the repo
         //    map, the pinned files and the task. Built once and never changed
@@ -322,7 +379,11 @@ impl<B: Backend> Agent<B> {
         //    The map is not in the system prompt: there, it made the model
         //    claim results instead of running anything (LEARNING.md, M5).
         let map = self.repo_map(task, &mut counts).await;
+        // What the conversation may take: the schema with the extra tools is
+        // sent along with it.
+        let budget = self.settings.budget_tokens - tool_tokens;
         let mut system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
+        system.push_str(&self.extras.guidance());
         if !self.project.guidance.is_empty() {
             system.push_str(
                 "\nProject instructions and skills (more specific directories take precedence):\n",
@@ -330,9 +391,9 @@ impl<B: Backend> Agent<B> {
             system.push_str(&self.project.guidance);
         }
         let system_tokens = counts.count(&self.backend, &system).await;
-        let used = system_tokens + map.tokens;
+        let used = system_tokens + tool_tokens + map.tokens;
         let pins = self.pins(task, used, &mut counts, events, cancel).await;
-        let mut history = History::new(system, self.settings.budget_tokens, counts);
+        let mut history = History::new(system, budget, counts);
         let mut context = String::new();
         if !self.conversation.is_empty() {
             context.push_str(&format!(
@@ -349,7 +410,7 @@ impl<B: Backend> Agent<B> {
         context.push_str(&prompt::task(task, &map.text, &pins.texts));
         history.push(Message::user(context));
         let fixed_tokens = history.tokens(&self.backend).await;
-        if fixed_tokens > self.settings.budget_tokens
+        if fixed_tokens > budget
             && (!self.attachments.is_empty() || !self.project.guidance.is_empty())
         {
             return Err(AgentError::Model("Project instructions and attachments exceed the context budget. Shorten them or raise the budget.".into()));
@@ -362,15 +423,19 @@ impl<B: Backend> Agent<B> {
                 map_total: map.total,
                 pinned: pins.paths,
                 system_tokens,
-                fixed_tokens,
+                tool_tokens,
+                fixed_tokens: fixed_tokens + tool_tokens,
                 budget_tokens: self.settings.budget_tokens,
                 exact: !history.estimated(),
             },
         );
 
         // 1. The plan.
+        let schema = |error: StructuredError| AgentError::Schema(error.to_string());
+        let plan_form = Form::<Plan>::of_type().map_err(schema)?;
+        let action_form = self.extras.form().map_err(schema)?;
         let plan = match self
-            .ask::<Plan>(&mut history, Phase::Plan, events, cancel)
+            .ask(&plan_form, &mut history, Phase::Plan, events, cancel)
             .await?
         {
             Reply::Got { value, json } => {
@@ -431,7 +496,7 @@ impl<B: Backend> Agent<B> {
                 Phase::Act
             };
             let (action, json) = match self
-                .ask::<Action>(&mut history, phase, events, cancel)
+                .ask(&action_form, &mut history, phase, events, cancel)
                 .await?
             {
                 Reply::Got { value, json } => (value, json),
@@ -635,7 +700,9 @@ impl<B: Backend> Agent<B> {
             };
             let edited = result.is_ok() && matches!(call, ToolCall::Edit { .. });
             // A command can change files too (`cargo fmt`, a code generator).
-            let may_change = edited || matches!(call, ToolCall::RunCommand { .. });
+            // So can a plugin's tool.
+            let may_change =
+                edited || matches!(call, ToolCall::RunCommand { .. } | ToolCall::Extra(_));
             send(events, AgentEvent::ToolResult { call, result });
 
             if edited {
@@ -776,10 +843,11 @@ impl<B: Backend> Agent<B> {
         pins
     }
 
-    /// Asks the model for a `T`, trying again (up to `max_retries` more times)
+    /// Asks the model for a `T` in this form, trying again (up to `max_retries` more times)
     /// when the reply is empty, cut off or malformed.
-    async fn ask<T: JsonSchema + DeserializeOwned>(
+    async fn ask<T>(
         &self,
+        form: &Form<'_, T>,
         history: &mut History,
         phase: Phase,
         events: &Events,
@@ -824,9 +892,10 @@ impl<B: Backend> Agent<B> {
                     },
                 );
             };
-            let reply = chat_json::<T, B>(
+            let reply = chat_form(
                 &self.backend,
                 &request,
+                form,
                 self.settings.strategy,
                 cancel,
                 &mut on_event,
@@ -860,7 +929,7 @@ impl<B: Backend> Agent<B> {
                 Err(StructuredError::NoAnswer { expected, response }) => {
                     // Seen with gpt-oss on Ollama: a call to a made-up tool
                     // ("repo_browser.read_file") instead of JSON. Use it if it fits.
-                    if let Some((value, json)) = salvage::<T>(&response) {
+                    if let Some((value, json)) = salvage(form, &response) {
                         tracing::debug!(%json, "used a tool call the model made up");
                         return Ok(Reply::Got { value, json });
                     }
@@ -999,7 +1068,10 @@ impl<B: Backend> Agent<B> {
         if cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let mut output = self.toolbox.run(call, cancel).await?;
+        let mut output = match self.extras.run(call, cancel).await {
+            Some(result) => result?,
+            None => self.toolbox.run(call, cancel).await?,
+        };
         if let ToolCall::ReadFile { path, .. } = call {
             self.project
                 .after_reading(path, &mut output.text, &self.toolbox);
@@ -1068,6 +1140,12 @@ impl<B: Backend> Agent<B> {
                 false
             }
             (Approval::Full, _) => false,
+            // You switched the web on, so searching is fine, and so is opening
+            // what a search found. See `Web::knows` for the others.
+            (_, ToolCall::Web(call)) => self.extras.unknown_address(call),
+            // What a plugin's tool does is up to its server. The window
+            // remembers the ones you always allow.
+            (_, ToolCall::Extra(_)) => true,
             (Approval::Auto, ToolCall::Edit { .. }) => false,
             (Approval::Auto, ToolCall::RunCommand { command }) => {
                 let command = command.trim();
@@ -1130,13 +1208,13 @@ fn send(events: &Events, event: AgentEvent) {
 }
 
 /// A `T` from a tool call the model made instead of the JSON reply asked for.
-fn salvage<T: DeserializeOwned>(response: &ChatResponse) -> Option<(T, String)> {
+fn salvage<T>(form: &Form<'_, T>, response: &ChatResponse) -> Option<(T, String)> {
     for call in &response.tool_calls {
         let Ok(Value::Object(arguments)) = serde_json::from_str::<Value>(&call.arguments) else {
             continue;
         };
         // As written first (a Plan has no tag) ...
-        if let Ok(value) = serde_json::from_value::<T>(Value::Object(arguments.clone())) {
+        if let Ok(value) = form.read(&call.arguments) {
             return Some((value, call.arguments.clone()));
         }
         // ... then with the tool's name as the tag, written first like the
@@ -1146,7 +1224,7 @@ fn salvage<T: DeserializeOwned>(response: &ChatResponse) -> Option<(T, String)> 
         tagged.insert("tool".to_string(), Value::String(name.to_string()));
         tagged.extend(arguments);
         let json = Value::Object(tagged).to_string();
-        if let Ok(value) = serde_json::from_str::<T>(&json) {
+        if let Ok(value) = form.read(&json) {
             return Some((value, json));
         }
     }

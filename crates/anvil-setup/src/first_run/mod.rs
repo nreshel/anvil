@@ -393,6 +393,11 @@ fn ram_speed() -> f64 {
     })
 }
 
+/// How hard the model in a file can think; `None` if the file can't be read.
+pub(crate) fn template_thinking(model: &Path) -> Option<anvil_llm::Thinking> {
+    Some(gguf::about(model)?.thinking)
+}
+
 /// True if one of `config`'s models is on this computer, with something to
 /// run it: whoever opens Anvil then needs no setup.
 pub fn has_model(config: &Config) -> bool {

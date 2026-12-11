@@ -723,7 +723,8 @@ fn a_models_own_settings_are_respected() {
         (made.temperature, made.top_p, made.reasoning_effort)
     };
     assert_eq!(made(&model), (Some(0.2), Some(0.9), None));
-    (model.about.brings_sampling, model.about.takes_effort) = (true, true);
+    model.about.brings_sampling = true;
+    model.about.thinking.levels = ["low", "high"].map(str::to_string).into();
     assert_eq!(made(&model), (None, None, Some("low".into())));
     // Without a template it can't be used, unless your settings name one.
     model.about.no_template = true;

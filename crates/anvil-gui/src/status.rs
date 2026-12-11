@@ -134,9 +134,10 @@ fn short(tokens: usize) -> String {
     }
 }
 
-fn segments(budget: &Budget, t: &theme::Tokens) -> [(usize, Color32, &'static str); 4] {
+fn segments(budget: &Budget, t: &theme::Tokens) -> [(usize, Color32, &'static str); 5] {
     [
         (budget.system, t.text_3, "System prompt"),
+        (budget.tools, t.warn, "Web and plugin tools"),
         (budget.map, t.info, "Repo map"),
         (
             budget.files,

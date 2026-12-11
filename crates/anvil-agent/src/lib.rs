@@ -18,6 +18,8 @@ mod action;
 mod agent;
 mod check;
 mod event;
+mod extras;
+mod lookup;
 mod plugins;
 mod project;
 mod prompt;
@@ -26,17 +28,20 @@ mod sort;
 #[cfg(test)]
 mod tests;
 
-pub use action::{Action, Finish, Plan, describe, describe_call};
+pub use action::{Action, Finish, Plan, arguments, describe, describe_call};
 pub use agent::{Agent, AgentError, Approval, Events, Router, Settings};
 /// Re-exported: callers fill it in `Settings` without naming anvil-context.
 pub use anvil_context::MapSettings;
+/// Re-exported: what web search is made with, for `Agent::with_web`.
+pub use anvil_mcp::{Connection, Provider, ServerSpec, Web};
 /// Re-exported: callers hand one to `Agent::with_sandbox`.
 pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
-pub use event::{AgentEvent, ModelNews, Outcome};
+pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
+pub use lookup::look_up;
 pub use plugins::{
     Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
-    Store, Unused, look_in_folder, look_in_git,
+    Store, ToolServer, Unused, Wants, look_in_folder, look_in_git, servers_in,
 };
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
