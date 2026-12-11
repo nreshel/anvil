@@ -218,6 +218,9 @@ impl Task {
             thread.answered(false, "");
             thread.apply(AgentEvent::Done(Outcome::Cancelled));
         }
+        // Nothing runs after a restart. Chats saved by older versions can
+        // still have a card that never got its result.
+        thread.settle_cards();
         if saved.sandbox.is_some() && sandbox.is_none() {
             thread.items.push(Item::Note(
                 "The previous sandbox is unavailable. The next turn starts from your project."

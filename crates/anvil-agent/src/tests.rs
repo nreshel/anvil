@@ -1060,6 +1060,45 @@ async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
     );
 }
 
+/// A hook that fails is passed over, and you hear about it once; only exit
+/// code 2 says no.
+#[tokio::test]
+async fn a_broken_project_hook_does_not_stop_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".codex/hooks.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let hooks = r#"{"hooks":{
+        "PreToolUse":[{"hooks":[{"type":"command","command":"not-a-program-anvil-knows"}]}],
+        "Stop":[{"hooks":[{"type":"command","command":"exit 2"}]}]}}"#;
+    std::fs::write(file, hooks).unwrap();
+    let project = crate::project::Project::discover(dir.path(), "task", None, None);
+    let tools = toolbox(dir.path());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut problems = Vec::new();
+    for (event, ok) in [("PreToolUse", true), ("PreToolUse", true), ("Stop", false)] {
+        let hook = project.hooks(event, None, "", &tools, &tx, &cancel);
+        let answer = async {
+            let Some(AgentEvent::Confirm { answer, .. }) = rx.recv().await else {
+                panic!("expected permission request")
+            };
+            answer.send(true).unwrap();
+        };
+        let (said, ()) = tokio::join!(hook, answer);
+        assert_eq!(said.is_ok(), ok, "{event}: {said:?}");
+        while let Ok(event) = rx.try_recv() {
+            if let AgentEvent::Problem(text) = event {
+                problems.push(text);
+            }
+        }
+    }
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("not-a-program-anvil-knows"),
+        "{problems:?}"
+    );
+}
+
 #[tokio::test]
 async fn project_guidance_skills_and_command_hooks_reach_the_model() {
     let dir = tempfile::tempdir().unwrap();

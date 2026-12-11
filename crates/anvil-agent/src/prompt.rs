@@ -78,6 +78,20 @@ pub const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you
 pub const NO_PLUGIN: &str = "\n- You can't add a plugin to Anvil in this mode. If the user wants that, \
      tell them to choose Agent or Auto below the message box and ask again.";
 
+/// After the model wrote a skill into the project, while it could add it.
+pub const NOT_A_PLUGIN: &str = "\nThis file is not a plugin in Anvil, and Anvil doesn't read it. To add \
+     a plugin, use add_plugin with the skill's text.";
+
+/// A file that looks like a plugin's skill, outside the folders where a
+/// project keeps its own skills.
+pub fn looks_like_a_plugin(path: &str) -> bool {
+    let path = path.trim().replace('\\', "/").to_lowercase();
+    let own = [".agents/skills/", ".codex/skills/"];
+    let name = path.rsplit('/').next().unwrap_or_default();
+    (name == "skill.md" || path.split('/').any(|part| part == "plugins"))
+        && !own.iter().any(|folder| path.contains(folder))
+}
+
 /// What the model hears once a plugin is in.
 pub fn plugin_added(name: &str) -> String {
     format!(

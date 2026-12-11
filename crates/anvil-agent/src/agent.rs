@@ -711,6 +711,12 @@ impl<B: Backend> Agent<B> {
             // this can't go below 0; `saturating_sub` says so anyway.
             let left = limit.saturating_sub(step);
             let (mut text, short) = prompt::result(step, left, &call, &result);
+            if self.extras.adds_plugins()
+                && let ToolCall::Edit { path, .. } = &call
+                && prompt::looks_like_a_plugin(path)
+            {
+                text.push_str(prompt::NOT_A_PLUGIN);
+            }
             let mut outcome = match &result {
                 Ok(output) => output.summary.clone(),
                 Err(error) => format!("failed: {error}"),

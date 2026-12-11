@@ -582,6 +582,18 @@ fn stopped_chat_continues_and_can_be_edited() {
     let mut storage = ChatStorage::default();
     eframe::set_value(&mut storage, "chat", &h.state().tasks[0].saved());
     assert!(!storage.0.as_deref().unwrap().contains("Thinking"));
+    // A card saved while it ran (older versions did that) isn't running now.
+    let mut task = Task::from_saved(h.state().tasks[0].saved());
+    task.thread.items.push(Item::Card(crate::thread::Card {
+        step: 9,
+        tool: "edit".into(),
+        title: "edit: create a.md".into(),
+        detail: String::new(),
+        state: crate::thread::CardState::Running,
+    }));
+    let old = Task::from_saved(task.saved());
+    let running = |item: &Item| matches!(item, Item::Card(card) if card.state == crate::thread::CardState::Running);
+    assert!(!old.thread.items.iter().any(running));
     let restored = Task::from_saved(eframe::get_value(&storage, "chat").unwrap());
     assert!(restored.conversation().contains("First prompt"));
     assert!(restored.conversation().contains("Second prompt"));

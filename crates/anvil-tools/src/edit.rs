@@ -106,9 +106,11 @@ pub(crate) fn edit(
     })
 }
 
-/// edit with an empty search: a new file, never an overwrite.
+/// edit with an empty search: a new file, never an overwrite. An empty file
+/// counts as new: there's no text to put in search.
 fn create(path: &ProjectPath, content: &str) -> Result<ToolOutput, ToolError> {
-    if path.full.exists() {
+    let empty = fs::read_to_string(&path.full).is_ok_and(|text| text.trim().is_empty());
+    if path.full.exists() && !empty {
         return Err(ToolError::Rejected(format!(
             "{} already exists. To change it, put the text to replace in search; leave \
              search empty only to create a new file.",
@@ -938,6 +940,10 @@ mod tests {
             "{error}"
         );
         assert!(fx.read("src/main.rs").starts_with("mod config;"));
+
+        std::fs::write(fx.dir.path().join("empty.md"), "\n").unwrap();
+        edit(&fx, "empty.md", "", "# Notes\n").unwrap();
+        assert_eq!(fx.read("empty.md"), "# Notes\n");
     }
 
     #[test]

@@ -145,6 +145,11 @@ impl Extras {
         }
     }
 
+    /// The model may add a plugin in this run.
+    pub(crate) fn adds_plugins(&self) -> bool {
+        self.store.is_some()
+    }
+
     /// Why this plugin can't be added. You're only asked about one that can.
     pub(crate) fn wont_add(&self, call: &ToolCall) -> Option<ToolError> {
         let ToolCall::Plugin(PluginCall::AddPlugin {

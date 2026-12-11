@@ -174,6 +174,11 @@ impl Thread {
         ) {
             self.end_thinking();
         }
+        // A call that never got a result was not run (the same call again, a
+        // no): its card shouldn't spin on.
+        if matches!(event, AgentEvent::Step { .. }) {
+            self.settle_cards();
+        }
         match event {
             AgentEvent::Model(news) => self.items.push(Item::Note(news.to_string())),
             AgentEvent::Server(news) => self.server(news),
@@ -434,6 +439,7 @@ impl Thread {
                 return Some(Pending::Limit(answer));
             }
             AgentEvent::Done(outcome) => {
+                self.settle_cards();
                 let (text, ok) = ending(&outcome);
                 // In a conversation, an answer is its own ending.
                 if !(self.plain && ok) {
@@ -522,6 +528,18 @@ impl Thread {
             }
             Some(Outcome::Finished { .. }) => Status::Done,
             Some(_) => Status::Failed,
+        }
+    }
+
+    /// Cards still running when the next step comes, or the end: not run.
+    pub fn settle_cards(&mut self) {
+        for item in &mut self.items {
+            if let Item::Card(card) = item
+                && card.state == CardState::Running
+            {
+                card.state = CardState::Failed;
+                card.title.push_str(": not run");
+            }
         }
     }
 
@@ -657,6 +675,37 @@ mod tests {
         thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
         assert!(matches!(thread.items.last(), Some(Item::Reply(_))));
         assert_eq!(thread.status(false, false), Status::Done);
+    }
+
+    /// The same call again isn't run: its card stops spinning at the next
+    /// step, or at the end.
+    #[test]
+    fn a_call_that_was_not_run_does_not_spin_on() {
+        let mut thread = Thread::new("Make a skill");
+        let create = ToolCall::Edit {
+            path: "plugins/SKILL.md".into(),
+            search: String::new(),
+            replace: "# Skill".into(),
+        };
+        let step = |number| AgentEvent::Step {
+            number,
+            action: Action::Tool(create.clone()),
+        };
+        thread.apply(step(1));
+        thread.apply(step(2));
+        thread.apply(AgentEvent::Done(Outcome::Stuck {
+            reason: "the same call".into(),
+        }));
+        let cards: Vec<_> = thread
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Card(card) => Some((card.state, card.title.as_str())),
+                _ => None,
+            })
+            .collect();
+        let not_run = (CardState::Failed, "edit: create plugins/SKILL.md: not run");
+        assert_eq!(cards, [not_run, not_run]);
     }
 
     fn notes(thread: &Thread) -> Vec<&str> {

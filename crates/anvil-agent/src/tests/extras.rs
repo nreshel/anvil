@@ -460,6 +460,35 @@ async fn the_model_adds_a_plugin_once_you_agree() {
     }
 }
 
+/// A model that makes the skill as a file in the project hears that it isn't
+/// a plugin; one the project keeps for itself is fine.
+#[tokio::test]
+async fn a_skill_written_into_the_project_is_not_taken_for_a_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let file = |path: &str| {
+        format!(r#"{{"tool": "edit", "path": "{path}", "search": "", "replace": "Teach."}}"#)
+    };
+    let replies = vec![
+        says(PLAN),
+        says(&file("plugins/SKILL.md")),
+        says(&file(".agents/skills/teach/SKILL.md")),
+        says(DONE),
+    ];
+    let run = play_adding(home.path(), "Add a plugin", Approval::Auto, true, replies).await;
+    assert!(
+        run.told(2).contains("not a plugin in Anvil"),
+        "{}",
+        run.told(2)
+    );
+    assert!(
+        !run.told(3).contains("not a plugin in Anvil"),
+        "{}",
+        run.told(3)
+    );
+    assert!(crate::prompt::looks_like_a_plugin("japanese/skill.md"));
+    assert!(!crate::prompt::looks_like_a_plugin("docs/skills.md"));
+}
+
 #[tokio::test]
 async fn you_are_only_asked_about_a_plugin_that_can_be_added() {
     let home = tempfile::tempdir().unwrap();
