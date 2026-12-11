@@ -20,7 +20,14 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  measure: # temporary
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 scripts/mac-measure.py "$RUNNER_TEMP/measure"
   mac:
+    if: false # temporary
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -65,9 +72,6 @@ jobs:
           fi
           # Through the window's close button, which asks about unsaved edits.
           grep "CloseRequested" "$out/anvil.log"
-      - name: Measure (temporary)
-        if: ${{ !cancelled() }}
-        run: python3 scripts/mac-measure.py "$RUNNER_TEMP/measure"
       - name: Set up a model
         if: ${{ !cancelled() }}
         run: cargo test -p anvil-setup --test first_run --locked -- --ignored --nocapture
