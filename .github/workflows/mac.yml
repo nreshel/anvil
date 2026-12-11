@@ -65,14 +65,26 @@ jobs:
           fi
           # Through the window's close button, which asks about unsaved edits.
           grep "CloseRequested" "$out/anvil.log"
-      # GitHub's Macs are virtual, and their GPU is very slow.
-      - name: Set up a model
-        if: ${{ !cancelled() }}
-        timeout-minutes: 25
-        run: cargo test -p anvil-setup --test first_run --locked -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: window
           path: ${{ runner.temp }}/anvil
           retention-days: 5
+
+  # On a Mac of its own: these have 7 GB, and building the app leaves too little
+  # of it free for a model.
+  setup:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the test
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo test -p anvil-setup --test first_run --locked --no-run
+      - name: Set up a model
+        run: |
+          top -l 1 -s 0 | grep PhysMem
+          cargo test -p anvil-setup --test first_run --locked -- --ignored --nocapture

@@ -284,6 +284,7 @@ fn tables_stay_in_ram() {
     let candidate = Candidate::Existing(model);
     if UNIFIED {
         // Where the GPU's memory is RAM, all of it does.
+        scan.available = 11 * GIB;
         assert!(scan.problem(&candidate).is_some());
         return;
     }
