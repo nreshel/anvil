@@ -122,6 +122,8 @@ pub(super) struct Manager {
     catalog: Arc<Vec<catalog::Entry>>,
     /// A server from the list that was just added, and what to ask it.
     example: Option<(String, String)>,
+    /// A search of the MCP Registry.
+    registry: registry::Search,
 }
 
 /// A tool server's tools, or why it doesn't work.
@@ -145,6 +147,7 @@ impl Manager {
             notice: None,
             catalog: Arc::new(catalog::entries()),
             example: None,
+            registry: registry::Search::default(),
         }
     }
     fn refresh(&mut self) {
@@ -235,6 +238,7 @@ impl App {
     }
 
     pub(super) fn poll_plugins(&mut self) {
+        self.poll_registry();
         if let Some((key, job)) = &mut self.plugins.trying {
             match job.try_recv() {
                 Ok(tried) => {
@@ -611,6 +615,7 @@ impl App {
             ui.add_space(10.0);
         }
         self.suggested_servers(ui, &query);
+        self.registry_servers(ui);
         if ui.button("Back to chat").clicked() {
             self.plugins.open = false;
         }
@@ -1263,6 +1268,7 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Ve
 }
 
 mod install;
+mod registry;
 #[cfg(test)]
 mod tests;
 mod tools;

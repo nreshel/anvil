@@ -506,6 +506,27 @@ Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and B
 Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
 every project: **In every project** on its page.
 
+**More from the MCP Registry.** Below the suggested ones, the Plugins page can search the
+[MCP Registry](https://registry.modelcontextprotocol.io), a public list of thousands of tool
+servers. Type what you're looking for in **Search plugins** and press **Search the MCP Registry
+for "…"**: only then is that text sent, and nothing else. A server it finds is set up with the
+same steps as a suggested one, from what its entry says:
+
+- How it starts: an address on the web if it has one (nothing to install), else a package npx
+  (npm) or uvx (PyPI) runs, at the version the registry lists. Servers that only run in Docker,
+  need .NET, come as a bundle or connect over SSE are counted but not shown: Anvil can't set
+  them up yet.
+- Its keys: the environment variables, headers and arguments it needs from you. Secret ones
+  are hidden as you type; all go to the system's key store.
+- Folders, if it asks for a directory to work in.
+- Who published it. The registry only checks that the first part of a name is theirs
+  (`io.github.brave` is github.com/brave, `ai.smithery` is smithery.ai), so anyone can add a
+  server. Anvil says so, and links to its page, before you add one.
+
+The registry's search only looks at names, so a search for "github" also finds everything a
+GitHub account published; Anvil leaves those out unless the rest is about GitHub. Results come
+in the registry's order, by name: **More results** reads on.
+
 **Fitting the model you use.** Every tool that's on goes into every message, and a small model
 picks the wrong tool more often when it has many. So Anvil measures tools against the model a
 task would use now:

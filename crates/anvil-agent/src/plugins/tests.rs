@@ -785,6 +785,7 @@ async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
             link: "https://a.example/keys".into(),
             how: "Copy it.".into(),
             optional: false,
+            secret: true,
         }],
         folders: None,
         tools: None,

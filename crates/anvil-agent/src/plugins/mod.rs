@@ -15,11 +15,13 @@
 //! - `pasted`: a tool server from a command, an address or JSON you paste.
 //! - `catalog`: tool servers worth suggesting, and what each one needs.
 //! - `keys`: the keys servers need, in the system's key store.
+//! - `registry`: servers from the MCP Registry, as entries like the catalog's.
 
 pub mod catalog;
 pub mod fit;
 pub mod keys;
 mod pasted;
+pub mod registry;
 mod run;
 mod servers;
 mod store;

@@ -72,7 +72,13 @@ impl Setup {
             }
         }
         if let Some(key) = self.entry.missing(&self.keys).first() {
-            return Some(format!("It needs its {}.", key.label.to_lowercase()));
+            // GITHUB_TOKEN stays as it is; "Personal access token" doesn't.
+            let label = if key.label.chars().any(char::is_lowercase) {
+                key.label.to_lowercase()
+            } else {
+                key.label.clone()
+            };
+            return Some(format!("It needs its {label}."));
         }
         if self.entry.folders.is_some() && self.folders.is_empty() {
             return Some("Choose at least one folder.".into());
@@ -398,7 +404,7 @@ impl App {
         for row in shown.chunks(cols) {
             ui.columns(cols, |columns| {
                 for (ui, entry) in columns.iter_mut().zip(row) {
-                    self.catalog_card(ui, entry);
+                    self.catalog_card(ui, entry, None);
                 }
             });
             ui.add_space(10.0);
@@ -406,19 +412,21 @@ impl App {
         ui.add_space(10.0);
     }
 
-    fn catalog_card(&mut self, ui: &mut Ui, entry: &Entry) {
+    /// A server to set up. `by`: who published it, for one from the MCP
+    /// Registry.
+    pub(super) fn catalog_card(&mut self, ui: &mut Ui, entry: &Entry, by: Option<&str>) {
         let t = theme::of(ui);
         let added = self.plugins.installed.iter().any(|p| p.name == entry.id);
         widgets::card(&t).show(ui, |ui| {
             ui.set_width(ui.available_width());
             // Not stretched to the width, like the columns' own layout.
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                self.catalog_card_contents(ui, entry, added);
+                self.catalog_card_contents(ui, entry, by, added);
             });
         });
     }
 
-    fn catalog_card_contents(&mut self, ui: &mut Ui, entry: &Entry, added: bool) {
+    fn catalog_card_contents(&mut self, ui: &mut Ui, entry: &Entry, by: Option<&str>, added: bool) {
         let t = theme::of(ui);
         let icon = if entry.needs.is_some() {
             Icon::Server
@@ -428,6 +436,9 @@ impl App {
         widgets::icon(ui, icon, 19.0, t.accent);
         ui.add_space(4.0);
         ui.label(theme::semibold(&entry.name).size(16.0));
+        if let Some(by) = by {
+            ui.label(RichText::new(format!("By {by}")).small().color(t.text_2));
+        }
         ui.add(Label::new(&entry.about).wrap());
         ui.add_space(6.0);
         let mut facts = vec![match entry.needs {
@@ -542,7 +553,7 @@ fn keys_step(ui: &mut Ui, setup: &mut Setup) {
         ui.horizontal(|ui| {
             let value = setup.keys.entry(key.name.clone()).or_default();
             let field = TextEdit::singleline(value)
-                .password(true)
+                .password(key.secret)
                 .hint_text("Paste it here")
                 .desired_width(300.0);
             let field = ui.add(field);

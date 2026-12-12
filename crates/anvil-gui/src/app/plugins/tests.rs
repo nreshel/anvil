@@ -439,6 +439,67 @@ fn the_tools_that_are_on_are_measured_against_the_model() {
 }
 
 #[test]
+fn servers_from_the_mcp_registry_are_found_and_set_up() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().plugins = Manager::new(Some(Store::at(home.path())));
+    h.state_mut().show_plugins();
+    frames(&mut h, 3);
+    // Nothing goes to the registry until you ask, and it says what goes.
+    h.get_by_label("MORE FROM THE MCP REGISTRY");
+    h.get_by_label_contains("Type what you're looking for in Search plugins");
+    h.state_mut().plugins.search = "brave".into();
+    frames(&mut h, 3);
+    h.get_by_label("Search the MCP Registry for “brave”");
+    h.get_by_label("Sends “brave” to registry.modelcontextprotocol.io, nothing else.");
+    assert!(h.state().plugins.registry.text.is_empty());
+
+    // What it found, as if it answered.
+    let server = serde_json::json!({
+        "name": "io.github.brave/brave-search-mcp-server",
+        "description": "Web results from Brave's own index.",
+        "repository": {"url": "https://github.com/brave/brave-search-mcp-server"},
+        "packages": [{
+            "registryType": "npm",
+            "identifier": "@brave/brave-search-mcp-server",
+            "version": "2.2.0",
+            "transport": {"type": "stdio"},
+            "environmentVariables": [{"name": "BRAVE_API_KEY", "isRequired": true,
+                                      "isSecret": true, "description": "Your key."}],
+        }],
+    });
+    let listed = anvil_agent::registry::listed(&server).unwrap();
+    let search = &mut h.state_mut().plugins.registry;
+    search.text = "brave".into();
+    search.found = anvil_agent::registry::Found {
+        listed: vec![listed],
+        cannot: 2,
+        next: Some("io.github.brave/brave-search-mcp-server:2.2.0".into()),
+    };
+    frames(&mut h, 3);
+    h.get_by_label("For “brave”");
+    h.get_by_label("By github.com/brave");
+    h.get_by_label_contains("It found 2 more servers Anvil can't set up yet");
+    h.get_by_label("More results");
+    assert!(
+        h.query_by_label("Search the MCP Registry for “brave”")
+            .is_none()
+    );
+    picture(&mut h, "registry-results");
+
+    h.get_by_label("Set up brave-search-mcp-server")
+        .scroll_to_me();
+    frames(&mut h, 30);
+    h.get_by_label("Set up brave-search-mcp-server").click();
+    frames(&mut h, 3);
+    assert!(matches!(h.state().plugins.dialog, Some(Dialog::Setup(_))));
+    h.get_by_label_contains("Published by github.com/brave in the MCP Registry");
+    h.get_by_label("It needs its BRAVE_API_KEY.");
+    picture(&mut h, "registry-setup");
+}
+
+#[test]
 fn a_plugins_tool_asks_until_you_say_always() {
     use anvil_agent::{ServerNews, Wants};
     use anvil_tools::{ExtraCall, ToolCall, ToolOutput, WebCall};

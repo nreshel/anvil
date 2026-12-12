@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::fit::Load;
 
 /// What stands for the folders you chose, in a command's arguments.
-const FOLDERS: &str = "<folders>";
+pub(super) const FOLDERS: &str = "<folders>";
 
 /// A tool server you can set up from the list.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -67,6 +67,14 @@ pub struct Key {
     /// It works without, with less.
     #[serde(default)]
     pub optional: bool,
+    /// Hidden as you type it. Off for a setting that isn't a secret, like a
+    /// region. Kept in the key store either way.
+    #[serde(default = "secret")]
+    pub secret: bool,
+}
+
+fn secret() -> bool {
+    true
 }
 
 /// A program that starts tool servers, which has to be installed first.
