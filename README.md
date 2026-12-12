@@ -388,6 +388,13 @@ cargo run -p anvil-gui               # the real thing, on the current folder
   the terminal, the agent's settings, and pasting a tool server's settings. **No project** in the
   project list goes back to Anvil's own folder.
 
+**About you.** Without Developer mode, the assistant has a memory: one Markdown file,
+`~/.anvil/memory.md`. It reads the file in every chat (its first 4,000 characters), and when you
+tell it something worth keeping, it asks to **Remember** one short fact, added as a line of its
+own. It won't keep a password or a long number such as a card's. Settings shows all of it under
+**About you**: write there what Anvil should know, change or remove any line, or switch
+**Memory** off, and it neither reads nor adds to it.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

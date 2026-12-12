@@ -699,6 +699,16 @@ fn the_tool_to_add_a_plugin_is_offered_when_one_is_wanted() {
 
 /// The everyday assistant, with the clock plugin's tools or none.
 async fn assist(plugin: Option<Plugin>, answers: Answers, replies: Vec<ChatResponse>) -> Run {
+    remembering(plugin, None, answers, replies).await
+}
+
+/// `assist`, with what it knows about you.
+async fn remembering(
+    plugin: Option<Plugin>,
+    memory: Option<crate::Memory>,
+    answers: Answers,
+    replies: Vec<ChatResponse>,
+) -> Run {
     let project = tempfile::tempdir().unwrap();
     let (script, requests) = script(replies);
     let settings = Settings {
@@ -708,6 +718,7 @@ async fn assist(plugin: Option<Plugin>, answers: Answers, replies: Vec<ChatRespo
     let agent = Agent::new(script, toolbox(project.path()), settings)
         .with_plugins(plugin.into_iter().collect(), BTreeMap::new())
         .with_context("User: Hi\n\nAssistant: Hello!".into(), String::new())
+        .with_memory(memory)
         .as_assistant(true);
     listen(agent, "What time is it in Delft?", requests, answers).await
 }
@@ -826,4 +837,74 @@ async fn the_assistant_answers_without_a_tool_you_said_no_to() {
     // What it answers from: the tool's refusal.
     let last = run.told(2);
     assert!(last.contains(crate::prompt::SAID_NO), "{last}");
+}
+
+#[tokio::test]
+async fn the_assistant_reads_what_it_knows_and_remembers_more_when_you_agree() {
+    let home = tempfile::tempdir().unwrap();
+    let memory = crate::Memory::at(home.path());
+    memory.write("- Lives in Delft.\n").unwrap();
+    let replies = || {
+        vec![
+            says(r#"{"tool": "remember", "fact": "Is vegetarian."}"#),
+            says(r#"{"tool": "answer"}"#),
+            says("Noted: no meat."),
+        ]
+    };
+    let run = remembering(None, Some(memory.clone()), yes(), replies()).await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 remember",
+            "approval remember",
+            "result remember ok",
+            "step 2 done",
+            "done Finished { summary: \"Noted: no meat.\" }",
+        ]
+    );
+    assert_eq!(offered(&run, 0), ["remember", "answer"]);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("- remember keeps one short fact"),
+        "{system}"
+    );
+    assert!(
+        system.contains("What you know about the user") && system.contains("- Lives in Delft."),
+        "{system}"
+    );
+    assert!(
+        run.told(1)
+            .contains("Saved for later chats: Is vegetarian.")
+    );
+    assert_eq!(memory.read(), "- Lives in Delft.\n- Is vegetarian.\n");
+
+    // Said no to: nothing is kept.
+    memory.write("").unwrap();
+    let no = Answers {
+        refuse_tools: true,
+        ..yes()
+    };
+    let run = remembering(None, Some(memory.clone()), no, replies()).await;
+    assert!(run.log.contains(&"result remember error".to_string()));
+    assert_eq!(memory.read(), "");
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("You know nothing about the user yet"),
+        "{system}"
+    );
+}
+
+#[tokio::test]
+async fn without_memory_the_assistant_neither_reads_nor_remembers() {
+    let run = assist(None, yes(), vec![says("Hello.")]).await;
+    let system = &run.requests[0].messages[0].content;
+    assert!(!system.contains("- remember keeps") && !system.contains("know about the user"));
+    assert!(!offered_any(&run));
+}
+
+/// Whether the model was asked to pick a tool at all.
+fn offered_any(run: &Run) -> bool {
+    run.requests
+        .iter()
+        .any(|request| request.output != anvil_llm::Output::Text)
 }

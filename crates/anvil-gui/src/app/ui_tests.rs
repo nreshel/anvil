@@ -1343,3 +1343,93 @@ fn without_developer_mode_anvil_is_an_everyday_assistant() {
         super::folder_name(project.path())
     );
 }
+
+#[test]
+fn anvil_asks_before_it_remembers_and_settings_shows_what_it_knows() {
+    use anvil_agent::{Action, Memory};
+    use anvil_tools::{MemoryCall, ToolCall, ToolOutput};
+    use egui::accesskit::Role;
+    use tokio::sync::oneshot;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let memory = Memory::at(home.path());
+    memory.write("- Lives in Delft.\n").unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().memory = Some(memory.clone());
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+
+    // A run that wants to remember something: the window asks you.
+    let ctx = h.ctx.clone();
+    let keep = memory.clone();
+    let run = move |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        let fact = "Is vegetarian.";
+        let call = ToolCall::Memory(MemoryCall::Remember { fact: fact.into() });
+        send(AgentEvent::Step {
+            number: 1,
+            action: Action::Tool(call.clone()),
+        });
+        let (answer, response) = oneshot::channel();
+        send(AgentEvent::ApprovalNeeded {
+            call: call.clone(),
+            answer,
+        });
+        assert!(response.await.unwrap());
+        keep.add(fact).unwrap();
+        send(AgentEvent::ToolResult {
+            call,
+            result: Ok(ToolOutput {
+                summary: format!("Remembered: {fact}"),
+                text: String::new(),
+                exit_code: None,
+            }),
+        });
+        Ok(Outcome::Finished {
+            summary: String::new(),
+        })
+    };
+    let app = h.state_mut();
+    let own = app.own.clone();
+    let task = Task::start("I don't eat meat", own, None, run, &app.handle, &ctx);
+    app.tasks.push(task);
+    app.current = Some(0);
+    wait_for(&mut h, "the question", |h| {
+        h.query_by_label("Remember this about you?").is_some()
+    });
+    h.get_by_label("Is vegetarian.");
+    picture(&mut h, "remember-approval");
+    h.get_by_label("Remember").click();
+    wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+    h.get_by_label("Anvil remembers: Is vegetarian.");
+
+    // Settings shows all of it, and what you write there is kept.
+    h.state_mut().settings_open = true;
+    frames(&mut h, 3);
+    h.get_by_role_and_label(Role::Switch, "Memory");
+    let shown = h
+        .get_by_role_and_label(Role::MultilineTextInput, "About you")
+        .value();
+    assert_eq!(
+        shown.as_deref(),
+        Some("- Lives in Delft.\n- Is vegetarian.\n")
+    );
+    picture(&mut h, "about-you-settings");
+    h.get_by_role_and_label(Role::MultilineTextInput, "About you")
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::MultilineTextInput, "About you")
+        .type_text("- Likes tea.\n");
+    frames(&mut h, 3);
+    assert!(memory.read().contains("- Likes tea."), "{}", memory.read());
+
+    // Off: the assistant isn't given it. In Developer mode it isn't shown.
+    h.get_by_role_and_label(Role::Switch, "Memory").click();
+    frames(&mut h, 3);
+    assert!(!h.state().prefs.remember);
+    assert!(h.query_by_label("About you").is_none());
+    h.state_mut().set_developer(true);
+    frames(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::Switch, "Memory").is_none());
+}

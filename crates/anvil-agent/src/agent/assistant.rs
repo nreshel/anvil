@@ -30,6 +30,7 @@ impl<B: Backend> Agent<B> {
     ) -> Result<Outcome, AgentError> {
         let mut system = prompt::assistant(&prompt::today());
         system.push_str(&self.extras.assistant_guidance());
+        system.push_str(&self.extras.about_you());
         system.push_str(&self.skills);
         // What the plugins' hooks said when the message came.
         if !self.project.guidance.trim().is_empty() {

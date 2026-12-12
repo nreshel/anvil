@@ -184,7 +184,9 @@ fn approved(call: &ToolCall, project: &Path) -> Result<bool> {
             return Ok(true);
         }
         // `act` runs the five tools only: there's no web and no plugin here.
-        ToolCall::Web(_) | ToolCall::Plugin(_) | ToolCall::Extra(_) => return Ok(false),
+        ToolCall::Web(_) | ToolCall::Plugin(_) | ToolCall::Memory(_) | ToolCall::Extra(_) => {
+            return Ok(false);
+        }
     };
     eprint!(
         "Anvil wants to {what} in {}. Allow? [y/N] ",

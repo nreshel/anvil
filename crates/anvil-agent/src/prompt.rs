@@ -74,6 +74,28 @@ pub fn assistant(today: &str) -> String {
     )
 }
 
+/// What the assistant knows about the user, at the end of its system prompt.
+pub fn about_you(known: &str) -> String {
+    if known.is_empty() {
+        return "\n\nYou know nothing about the user yet, beyond this chat.".into();
+    }
+    format!(
+        "\n\nWhat you know about the user, from earlier chats and from them. Use it when it \
+         helps, without repeating it back:\n{known}"
+    )
+}
+
+/// The assistant's memory, as a tool.
+pub const REMEMBER: &str = "\n- remember keeps one short fact about the user for later chats. Use \
+     it when they ask you to remember something, or tell you something about themselves that \
+     will still matter next week: what they like, who's who, what they're working toward. Not \
+     for passing things, and never for passwords or numbers to keep safe.";
+
+/// After `remember`.
+pub fn remembered(fact: &str) -> String {
+    format!("Saved for later chats: {fact}")
+}
+
 /// The assistant's tools, after its system prompt.
 pub const ASSISTANT_WEB: &str = "\n- web_search finds pages on the web, and web_read shows one. Use \
      them for what is recent, or what you aren't sure of. Give the addresses you used.";

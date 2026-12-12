@@ -280,6 +280,9 @@ fn draw(
                     let text = format!("You added the plugin `{what}`");
                     answered(ui, Icon::Check, t.good, &text)
                 }
+                Some(true) if *about == About::Memory => {
+                    answered(ui, Icon::Check, t.good, &format!("Anvil remembers: {what}"))
+                }
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
             };
@@ -777,6 +780,7 @@ fn wanted(tool: &str) -> &'static str {
         "edit" => "Wants to edit",
         "web_read" => "Wants to open",
         "add_plugin" => "Wants to add plugin",
+        "remember" => "Wants to remember",
         _ => "Wants to use",
     }
 }
@@ -1093,6 +1097,12 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
                 "It's given this:"
             },
         ),
+        About::Memory => (
+            Icon::Info,
+            "Remember this about you?".to_string(),
+            "Anvil keeps it for your next chats. You can change or remove it any time in \
+             Settings, under About you.",
+        ),
         About::Plugin { name, .. } => (
             Icon::Plug,
             format!("Add the plugin {name} to Anvil?"),
@@ -1127,6 +1137,7 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     ui.horizontal(|ui| {
         let yes = match about {
             About::Plugin { .. } => "Add plugin",
+            About::Memory => "Remember",
             _ => "Allow once",
         };
         if widgets::primary_button(ui, yes).clicked() {

@@ -24,7 +24,7 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anvil_agent::{
-    Agent, AgentError, AgentEvent, Approval, Outcome, RunningServers, Sandbox, Settings,
+    Agent, AgentError, AgentEvent, Approval, Memory, Outcome, RunningServers, Sandbox, Settings,
 };
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
@@ -136,6 +136,13 @@ pub struct Prefs {
     /// Anvil is an everyday assistant, and chats need no folder.
     #[serde(default = "developer_before")]
     pub developer: bool,
+    /// The assistant reads what it knows about you, and may add to it.
+    #[serde(default = "remember_by_default")]
+    pub remember: bool,
+}
+
+fn remember_by_default() -> bool {
+    true
 }
 
 /// Settings saved before there was a choice were a developer's: Anvil was a
@@ -167,6 +174,7 @@ impl Default for Prefs {
             plugins: Default::default(),
             web: Default::default(),
             developer: false,
+            remember: true,
         }
     }
 }
@@ -246,6 +254,10 @@ pub struct App {
     /// Anvil's own folder: where chats with no project work. It's where a
     /// first start outside a project put you too.
     own: PathBuf,
+    /// What the assistant knows about you (`~/.anvil/memory.md`).
+    memory: Option<Memory>,
+    /// It, as Settings shows it while it's open.
+    about_you: Option<String>,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -390,6 +402,8 @@ impl App {
             handle,
             servers: RunningServers::new(),
             own,
+            memory: Memory::home(),
+            about_you: None,
             config,
             config_error,
             config_path_missing,
@@ -867,6 +881,8 @@ impl App {
         let new_plugins = store.clone();
         let servers = self.servers.clone();
         let source = project.clone();
+        let memory = self.memory.clone();
+        let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -965,6 +981,7 @@ impl App {
                 .with_plugins(plugins, prefs.plugins.choices)
                 .with_store(new_plugins)
                 .with_running(servers)
+                .with_memory(memory)
                 .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);

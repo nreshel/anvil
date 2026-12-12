@@ -348,6 +348,8 @@ impl App {
 
     pub(super) fn settings(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
+            // Read again next time: the assistant may have added to it.
+            self.about_you = None;
             return;
         }
         let config_path: Option<PathBuf> = self.config.as_ref().map(|(_, path)| path.clone());
@@ -454,6 +456,11 @@ impl App {
         if on != self.prefs.developer {
             self.set_developer(on);
         }
+        // Only the assistant reads it.
+        if !self.prefs.developer {
+            ui.add_space(14.0);
+            self.about_you_settings(ui);
+        }
         let prefs = &mut self.prefs;
 
         ui.add_space(14.0);
@@ -528,6 +535,45 @@ impl App {
             }
         });
         ui.add_space(10.0);
+    }
+
+    /// What the assistant knows about you: whether it may, and the note
+    /// itself, saved as you type.
+    fn about_you_settings(&mut self, ui: &mut Ui) {
+        let t = theme::of(ui);
+        widgets::section(ui, "About you");
+        ui.add_space(6.0);
+        let help = "Anvil reads this in every chat, and asks before it adds to it";
+        setting(ui, "Memory", help, |ui| {
+            widgets::switch(ui, &mut self.prefs.remember, "Memory");
+        });
+        let Some(memory) = self.memory.clone() else {
+            return;
+        };
+        if !self.prefs.remember {
+            return;
+        }
+        ui.add_space(6.0);
+        let text = self.about_you.get_or_insert_with(|| memory.read());
+        let hint = "Nothing yet. Write what Anvil should know about you, or tell it in a chat.";
+        let field = ui.add(
+            TextEdit::multiline(text)
+                .hint_text(RichText::new(hint).color(t.text_3))
+                .desired_rows(5)
+                .desired_width(ui.available_width())
+                .margin(Margin::symmetric(9, 6)),
+        );
+        widgets::name_widget(&field, egui::Role::MultilineTextInput, "About you");
+        let saved = if field.changed() {
+            memory.write(text)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = saved {
+            self.error = Some(format!(
+                "Anvil couldn't save what it knows about you: {error}"
+            ));
+        }
     }
 
     /// The coding agent's settings, for Developer mode.

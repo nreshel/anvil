@@ -84,13 +84,15 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last three aren't in this type's schema, and serde never reads
+    // `skip`: the last four aren't in this type's schema, and serde never reads
     // one. A run offers them only if you switched them on (or ask for a plugin);
     // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
     Web(WebCall),
     #[serde(skip)]
     Plugin(PluginCall),
+    #[serde(skip)]
+    Memory(MemoryCall),
     #[serde(skip)]
     Extra(ExtraCall),
 }
@@ -116,6 +118,7 @@ impl Serialize for ToolCall {
             Self::RunCommand { command } => json!({"command": command}),
             Self::Web(call) => return call.serialize(serializer),
             Self::Plugin(call) => return call.serialize(serializer),
+            Self::Memory(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
         };
         let mut call = Map::new();
@@ -169,6 +172,19 @@ pub enum PluginCall {
     },
 }
 
+/// What the everyday assistant knows about you, for later chats.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryCall {
+    /// Keep one short fact about the user for later chats. They see it first,
+    /// and can change or remove it any time.
+    Remember {
+        /// The fact, in one short sentence about the user, like "Is vegetarian."
+        /// or "Their sister is called Dana."
+        fact: String,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -197,6 +213,7 @@ impl ToolCall {
             Self::Web(WebCall::WebSearch { .. }) => "web_search",
             Self::Web(WebCall::WebRead { .. }) => "web_read",
             Self::Plugin(PluginCall::AddPlugin { .. }) => "add_plugin",
+            Self::Memory(MemoryCall::Remember { .. }) => "remember",
             Self::Extra(call) => &call.name,
         }
     }
@@ -278,6 +295,7 @@ impl ToolCall {
                 require_text("description", description)?;
                 require_text("instructions", instructions)
             }
+            Self::Memory(MemoryCall::Remember { fact }) => require_text("fact", fact),
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
         }

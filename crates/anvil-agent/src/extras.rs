@@ -16,7 +16,9 @@ use anvil_context::TokenCounts;
 use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
-use anvil_tools::{ExtraCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall};
+use anvil_tools::{
+    ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -24,6 +26,7 @@ use tokio::task::JoinSet;
 
 use crate::action::Action;
 use crate::event::{AgentEvent, ServerNews};
+use crate::memory::Memory;
 use crate::plugins::{self, PluginError, Store};
 use crate::project::Project;
 use crate::running::RunningServers;
@@ -67,6 +70,8 @@ pub(crate) struct Extras {
     store: Option<Store>,
     /// It is, but this run may not change anything.
     look_only: bool,
+    /// What the assistant knows about you, which it may add to.
+    memory: Option<Memory>,
     servers: Vec<Started>,
     offered: Vec<Offered>,
     /// Where the servers go when the run ends. None: they're closed.
@@ -340,10 +345,27 @@ impl Extras {
         text
     }
 
+    /// Lets the assistant read and add to what it knows about you.
+    pub(crate) fn offer_memory(&mut self, memory: Option<Memory>) {
+        self.memory = memory;
+    }
+
+    /// What the assistant knows about you, for its system prompt. Empty
+    /// without memory.
+    pub(crate) fn about_you(&self) -> String {
+        let Some(memory) = &self.memory else {
+            return String::new();
+        };
+        prompt::about_you(&memory.for_model())
+    }
+
     /// What the assistant's system prompt says about them; empty if there
     /// are none.
     pub(crate) fn assistant_guidance(&self) -> String {
         let mut text = String::new();
+        if self.memory.is_some() {
+            text.push_str(prompt::REMEMBER);
+        }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
         }
@@ -386,7 +408,10 @@ impl Extras {
             // Only these: the project's own tools aren't the assistant's.
             match self.read(json)? {
                 Action::Tool(
-                    call @ (ToolCall::Web(_) | ToolCall::Plugin(_) | ToolCall::Extra(_)),
+                    call @ (ToolCall::Web(_)
+                    | ToolCall::Plugin(_)
+                    | ToolCall::Memory(_)
+                    | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
             }
@@ -398,7 +423,9 @@ impl Extras {
         let web = self.web.as_ref().and_then(|_| schema_of::<WebCall>().ok());
         let plugin = self.store.as_ref();
         let plugin = plugin.and_then(|_| schema_of::<PluginCall>().ok());
-        let schemas = web.into_iter().chain(plugin);
+        let memory = self.memory.as_ref();
+        let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
+        let schemas = memory.into_iter().chain(web).chain(plugin);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -425,6 +452,10 @@ impl Extras {
         if self.web.is_some() && ["web_search", "web_read"].contains(&name) {
             let call = WebCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Web(call)));
+        }
+        if self.memory.is_some() && name == "remember" {
+            let call = MemoryCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Memory(call)));
         }
         if self.store.is_some() && name == "add_plugin" {
             let PluginCall::AddPlugin {
@@ -511,6 +542,16 @@ impl Extras {
                         exit_code: None,
                     }),
                     Err(error) => Err(ToolError::Rejected(error.to_string())),
+                });
+            }
+            ToolCall::Memory(MemoryCall::Remember { fact }) => {
+                return Some(match self.memory.as_ref()?.add(fact) {
+                    Ok(fact) => Ok(ToolOutput {
+                        summary: format!("Remembered: {fact}"),
+                        text: prompt::remembered(&fact),
+                        exit_code: None,
+                    }),
+                    Err(why) => Err(ToolError::Rejected(why)),
                 });
             }
             ToolCall::Extra(call) => {

@@ -30,6 +30,7 @@ use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
+use crate::memory::Memory;
 use crate::plugins::{self, Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
@@ -158,6 +159,8 @@ pub struct Agent<B> {
     assistant: bool,
     /// For the assistant: the plugins' skills, as a conversation has them.
     skills: String,
+    /// For the assistant: what it knows about you.
+    memory: Option<Memory>,
 }
 
 /// What the verify command said.
@@ -225,6 +228,7 @@ impl<B: Backend> Agent<B> {
             extras: Extras::default(),
             assistant: false,
             skills: String::new(),
+            memory: None,
         }
     }
 
@@ -272,6 +276,13 @@ impl<B: Backend> Agent<B> {
     /// aren't offered. For Anvil without Developer mode.
     pub fn as_assistant(mut self, on: bool) -> Self {
         self.assistant = on;
+        self
+    }
+
+    /// What the assistant knows about you: it reads it, and may add to it
+    /// once you say yes. Only the assistant uses it.
+    pub fn with_memory(mut self, memory: Option<Memory>) -> Self {
+        self.memory = memory;
         self
     }
 
@@ -367,6 +378,9 @@ impl<B: Backend> Agent<B> {
         let texts = (asked.as_str(), self.conversation.as_str());
         self.extras
             .offer_plugins(self.store.take(), texts, !writable);
+        if self.assistant {
+            self.extras.offer_memory(self.memory.take());
+        }
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
         }
@@ -1302,7 +1316,7 @@ impl<B: Backend> Agent<B> {
                 false
             }
             // It changes what the model is told from now on, in other tasks too.
-            (_, ToolCall::Plugin(_)) => true,
+            (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.
