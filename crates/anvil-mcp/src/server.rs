@@ -136,6 +136,19 @@ impl Server {
         &self.tools
     }
 
+    /// Asks it again which tools it has. For one that kept running since an
+    /// earlier task: whether it still answers, and what it offers now.
+    pub async fn refresh(&mut self, wait: Duration) -> Result<(), McpError> {
+        let listed = tokio::time::timeout(wait, self.running.list_all_tools()).await;
+        match listed.map_err(|_| McpError::Slow(wait.as_secs()))? {
+            Ok(listed) => {
+                self.tools = listed.iter().map(tool).collect();
+                Ok(())
+            }
+            Err(error) => Err(self.said.explain(failed(&error)).await),
+        }
+    }
+
     /// Calls a tool. An error the tool reports is [`McpError::Refused`].
     pub async fn call(
         &self,
@@ -579,6 +592,26 @@ mod tests {
             assert!(asked.iter().all(|one| one.headers.iter().any(own)));
             server.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_kept_running_is_asked_again() {
+        let fake = FakeServer::new(two_tools(), |_, _| Ok(String::new()));
+        let mut server = connect(&at(&fake.start().unwrap())).await.unwrap();
+        let wait = Duration::from_secs(5);
+        server.refresh(wait).await.unwrap();
+        assert_eq!(server.tools().len(), 2);
+        let listed = |fake: &FakeServer| {
+            let asked = fake.asked();
+            asked
+                .iter()
+                .filter(|one| one.method == "tools/list")
+                .count()
+        };
+        assert_eq!(listed(&fake), 2);
+        // Gone in the meantime.
+        fake.set_down(true);
+        assert!(server.refresh(wait).await.is_err());
     }
 
     #[tokio::test]

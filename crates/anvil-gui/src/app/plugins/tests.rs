@@ -231,9 +231,12 @@ fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
     h.get_by_label("Set up clock");
     h.get_by_label("Nothing to install: it runs on the web.");
     h.get_by_label("From what you pasted.");
+    h.get_by_label("Keep it running between messages").click();
+    frames(&mut h, 3);
     picture(&mut h, "tool-server-pasted-setup");
     h.get_by_label("Add").click();
     wait_for(&mut h, "added server", |h| h.state().enabled("clock"));
+    assert!(Store::at(home.path()).list()[0].servers[0].keep);
     let file = fs::read_to_string(Store::at(home.path()).list()[0].dir.join(".mcp.json")).unwrap();
     assert!(
         file.contains("Bearer ${TOKEN}") && !file.contains("s3cret"),
@@ -265,7 +268,13 @@ fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
     assert_eq!(server.tools.len(), 2);
     assert_eq!(server.off, BTreeSet::from(["set_alarm".to_string()]));
     h.get_by_label("Allowed");
+    // Kept running, as you chose; and not any more.
+    h.get_by_label_contains("Stays up after a message");
     picture(&mut h, "tool-server-page");
+    h.get_by_label("Keep clock running").click();
+    frames(&mut h, 3);
+    assert!(!Store::at(home.path()).list()[0].servers[0].keep);
+    h.get_by_label("Starts with each message that uses it, and stops after.");
     h.get_by_label("Block").click();
     frames(&mut h, 3);
     h.get_by_label("Blocked");

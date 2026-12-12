@@ -23,7 +23,9 @@ mod workspace;
 
 use std::path::{Path, PathBuf};
 
-use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Settings};
+use anvil_agent::{
+    Agent, AgentError, AgentEvent, Approval, Outcome, RunningServers, Sandbox, Settings,
+};
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
@@ -227,6 +229,8 @@ pub struct App {
     /// Owned here so it lives as long as the window; taken on exit.
     runtime: Option<Runtime>,
     handle: Handle,
+    /// The plugins' tool servers, kept running between messages.
+    servers: RunningServers,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -361,6 +365,7 @@ impl App {
         let mut app = Self {
             runtime: Some(runtime),
             handle,
+            servers: RunningServers::new(),
             config,
             config_error,
             config_path_missing,
@@ -762,6 +767,7 @@ impl App {
         let enabled = prefs.plugins.on_in(&project);
         let store = self.plugins.store.clone();
         let new_plugins = store.clone();
+        let servers = self.servers.clone();
         let source = project.clone();
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
@@ -857,7 +863,8 @@ impl App {
                 .with_project(&source)
                 .with_web(prefs.web.search())
                 .with_plugins(plugins, prefs.plugins.choices)
-                .with_store(new_plugins);
+                .with_store(new_plugins)
+                .with_running(servers);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -1025,7 +1032,7 @@ impl App {
 
     /// Acts on the current task's changes.
     fn review(&mut self, request: Request) {
-        let handle = self.handle.clone();
+        let (handle, servers) = (self.handle.clone(), self.servers.clone());
         let Some(task) = self.current_task() else {
             return;
         };
@@ -1047,8 +1054,10 @@ impl App {
         };
         match request {
             Request::Reload => task.review.reload(sandbox, &handle),
-            Request::Apply if !task.running() => task.review.apply(sandbox, &handle),
-            Request::Discard if !task.running() => task.review.discard(sandbox, &handle),
+            Request::Apply if !task.running() => task.review.apply(sandbox, &servers, &handle),
+            Request::Discard if !task.running() => {
+                task.review.discard(sandbox, &servers, &handle);
+            }
             _ => {}
         }
     }
@@ -1269,6 +1278,11 @@ impl eframe::App for App {
         // Stop the runs (their commands too), then give them a moment.
         for task in &mut self.tasks {
             task.stop();
+        }
+        // The tool servers that kept running: a moment to stop by themselves.
+        if let Some(runtime) = &self.runtime {
+            let wait = std::time::Duration::from_secs(3);
+            let _ = runtime.block_on(tokio::time::timeout(wait, self.servers.shut_down()));
         }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(std::time::Duration::from_secs(2));

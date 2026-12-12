@@ -24,6 +24,9 @@ pub struct ToolServer {
     /// Its tools you switched off, by its own names for them: the model
     /// isn't given them.
     pub off: BTreeSet<String>,
+    /// You want it kept running between messages, instead of started for
+    /// each one ([`crate::RunningServers`]).
+    pub keep: bool,
 }
 
 impl ToolServer {
@@ -65,6 +68,7 @@ impl Plugin {
                         fingerprint: String::new(),
                         tools: Vec::new(),
                         off: BTreeSet::new(),
+                        keep: false,
                     });
                 }
             }

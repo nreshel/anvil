@@ -4,6 +4,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Value, json};
@@ -26,6 +27,8 @@ pub struct FakeServer {
     tools: Value,
     work: Arc<Work>,
     asked: Arc<Mutex<Vec<Asked>>>,
+    /// It hangs up on everyone: a server that stopped.
+    down: Arc<AtomicBool>,
 }
 
 impl FakeServer {
@@ -40,7 +43,14 @@ impl FakeServer {
             tools,
             work: Arc::new(work),
             asked: Arc::default(),
+            down: Arc::default(),
         }
+    }
+
+    /// Hangs up on everyone from now on (`true`), like a server that
+    /// stopped, or answers again.
+    pub fn set_down(&self, down: bool) {
+        self.down.store(down, Ordering::SeqCst);
     }
 
     /// Only the older protocol, with a greeting.
@@ -123,6 +133,9 @@ impl FakeServer {
     }
 
     fn talk(&self, stream: TcpStream) -> std::io::Result<()> {
+        if self.down.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut lines = Vec::new();
         loop {

@@ -23,6 +23,7 @@ mod lookup;
 mod plugins;
 mod project;
 mod prompt;
+mod running;
 mod sort;
 
 #[cfg(test)]
@@ -48,6 +49,7 @@ pub use plugins::{Lifted, lift_keys};
 pub use plugins::{ToolInfo, catalog, fit, keys, registry};
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
+pub use running::{IDLE, RunningServers};
 pub use sort::{
     Needs, Sorted, TaskKind, Weighed, needs, needs_request, needs_tools_anyway, sort, sort_request,
 };

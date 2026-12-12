@@ -223,6 +223,103 @@ async fn a_server_that_is_gone_does_not_stop_the_work() {
     assert!(matches!(run.outcome, Outcome::Finished { .. }));
 }
 
+/// A run in `project` that leaves its servers in `kept`.
+async fn play_kept(project: &Path, plugin: &Plugin, kept: &crate::RunningServers) -> Run {
+    let (script, requests) = script(vec![says(PLAN), says(DONE)]);
+    let settings = Settings {
+        approval: Approval::Auto,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project), settings)
+        .with_plugins(vec![plugin.clone()], BTreeMap::new())
+        .with_running(kept.clone());
+    listen(agent, "What time is it?", requests, yes()).await
+}
+
+#[tokio::test]
+async fn a_server_is_kept_for_the_next_message() {
+    // The older protocol greets: one greeting for each time it starts.
+    let fake = clock().older();
+    let starts = |fake: &FakeServer| {
+        let asked = fake.asked();
+        asked
+            .iter()
+            .filter(|one| one.method == "initialize")
+            .count()
+    };
+    let (dir, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut plugin = plugin(dir.path(), &fake.start().unwrap());
+    // Without your say, it's closed when the message is answered.
+    let kept = crate::RunningServers::new();
+    play_kept(project.path(), &plugin, &kept).await;
+    assert_eq!((starts(&fake), kept.len()), (1, 0));
+    plugin.servers[0].keep = true;
+    let started = |run: &Run| run.log.iter().any(|line| line == "Starting clock…");
+    let ready = |run: &Run| {
+        run.log
+            .iter()
+            .any(|line| line.starts_with("clock is ready"))
+    };
+
+    let first = play_kept(project.path(), &plugin, &kept).await;
+    assert!(started(&first) && ready(&first), "{:?}", first.log);
+    assert_eq!((starts(&fake), kept.len()), (2, 1));
+
+    // The next message takes it back, after asking which tools it has now.
+    let next = play_kept(project.path(), &plugin, &kept).await;
+    assert!(!started(&next) && ready(&next), "{:?}", next.log);
+    assert_eq!((starts(&fake), kept.len()), (2, 1));
+    assert!(offered(&next, 1).contains(&"clock__get_time".to_string()));
+
+    // Another folder gets one of its own.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = play_kept(elsewhere.path(), &plugin, &kept).await;
+    assert!(started(&other), "{:?}", other.log);
+    assert_eq!((starts(&fake), kept.len()), (3, 2));
+    kept.close_in(elsewhere.path()).await;
+    assert_eq!(kept.len(), 1);
+
+    // It stopped in the meantime: it's started again.
+    fake.set_down(true);
+    let stopped = play_kept(project.path(), &plugin, &kept).await;
+    assert!(started(&stopped), "{:?}", stopped.log);
+    assert!(
+        stopped
+            .log
+            .iter()
+            .any(|line| line.starts_with("clock can't be used"))
+    );
+    assert!(kept.is_empty());
+    fake.set_down(false);
+    play_kept(project.path(), &plugin, &kept).await;
+    assert_eq!((starts(&fake), kept.len()), (4, 1));
+
+    // Closed when its plugin changes, and once Anvil closes.
+    kept.close_plugin("time").await;
+    assert!(kept.is_empty());
+    kept.shut_down().await;
+    let last = play_kept(project.path(), &plugin, &kept).await;
+    assert!(ready(&last));
+    assert!(kept.is_empty());
+}
+
+#[tokio::test]
+async fn a_server_that_waits_too_long_is_closed() {
+    let (dir, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut plugin = plugin(dir.path(), &clock().start().unwrap());
+    plugin.servers[0].keep = true;
+    let kept = crate::RunningServers::with_idle(Duration::from_millis(50));
+    play_kept(project.path(), &plugin, &kept).await;
+    assert_eq!(kept.len(), 1);
+    for _ in 0..40 {
+        if kept.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(kept.is_empty());
+}
+
 /// What Exa answers, as far as Anvil needs it.
 fn search_engine() -> FakeServer {
     let any = json!({"type": "object"});

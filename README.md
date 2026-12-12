@@ -511,7 +511,8 @@ Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and B
 3. Folders, for a server that works in folders you choose.
 4. **Try it** starts it once and lists its tools, each with a switch. Switch off the ones you
    don't need: the line under them says what the tools on would take with it.
-5. On in this project only, or in every project. **Add** counts as your yes to start it.
+5. On in this project only, or in every project, and whether it keeps running between
+   messages. **Add** counts as your yes to start it.
 
 Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
 every project: **In every project** on its page.
@@ -550,6 +551,9 @@ task would use now:
   Past that, the page warns you; it doesn't stop you.
 - Each suggested server gets a badge: **Fits this model**, **Fits with fewer tools on**, or
   **Too many for this model**, from its page's tool count and a rough guess of their size.
+- In Auto, the short "words or tools?" question before a message is told what the tools that
+  are on do (from the last **Try it**), not only the servers' names, so a question one of them
+  is for goes to the agent.
 - A plugin's page has a switch for each of its servers' tools, once it was tried. A tool
   that's off isn't given to the model. The switches are kept in Anvil's record of the plugin
   (`~/.anvil/plugins/<name>.json`), not its files, so they need no new yes, and an update
@@ -557,8 +561,16 @@ task would use now:
 
 - Anvil shows the command or address before it starts anything, and asks again if it changes.
   **Try it** starts it once and lists its tools.
-- A tool server runs on your computer with your rights, outside the sandbox. It runs only
-  while a task does.
+- A tool server runs on your computer with your rights, outside the sandbox. It starts with
+  each task that uses it, in that task's folder (a chat's sandbox, or the project), and stops
+  when the task ends.
+- **Keep running between messages**, a switch on the server's card (and in the setup steps),
+  keeps one up instead: the next message doesn't wait for it, and it keeps what it had open,
+  like a page in a browser or a connection to a database. It takes memory while it waits, so
+  it's off until you switch it on, one server at a time. The next task in the same folder asks
+  it which tools it has now and goes on; one that stopped is started again. It's closed after
+  15 minutes without a task, when you switch it or its plugin off, block, update or remove it,
+  before its chat's sandbox is applied or discarded, and when you quit Anvil.
 - Every call to such a tool asks, with everything it's about to send. **Always allow** remembers
   that one tool. In Ask mode the model only gets tools that say they change nothing.
 - Tool descriptions take up the model's context. They get at most a quarter of the budget;

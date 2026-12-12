@@ -11,7 +11,7 @@ use anvil_llm::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::plugins::Plugin;
+use crate::plugins::{Plugin, ToolServer};
 
 /// Enough for a short reasoning and the answer. A model that needs more is
 /// lost, and the caller then stays on the everyday model.
@@ -98,6 +98,10 @@ pub struct Weighed {
 /// The end of the chat so far that the question shows: enough for "and
 /// now the next one", not the whole chat again.
 const EARLIER_CHARS: usize = 1500;
+/// Tools named for each server, and the characters of what each one does:
+/// enough to tell what a server is for, without a long prompt.
+const TOOLS_SHOWN: usize = 6;
+const TOOL_CHARS: usize = 70;
 
 const NEEDS: &str = "You sort messages for Anvil, an assistant app on the user's computer. You \
      don't answer the message; you only say what answering it needs.\n\
@@ -163,13 +167,22 @@ pub fn needs_request(
             with_files.join("\n")
         ));
     }
-    let servers: Vec<&str> = plugins
+    // What their tools do: "time" alone says less than "get_current_time
+    // (the time in a time zone)".
+    let servers: Vec<String> = plugins
         .iter()
-        .flat_map(|plugin| &plugin.servers)
-        .map(|server| server.spec.name.as_str())
+        .flat_map(|plugin| {
+            plugin
+                .servers
+                .iter()
+                .map(|server| server_line(plugin, server))
+        })
         .collect();
     if !servers.is_empty() {
-        about.push_str(&format!("Plugins with tools: {}.\n\n", servers.join(", ")));
+        about.push_str(&format!(
+            "Plugins with tools. A message one of their tools is for needs tools:\n{}\n\n",
+            servers.join("\n")
+        ));
     }
     let earlier = end_of(earlier.trim(), EARLIER_CHARS);
     if !earlier.is_empty() {
@@ -187,6 +200,46 @@ pub fn needs_request(
         sampling,
         ..ChatRequest::default()
     }
+}
+
+/// One line about a tool server: its tools that are on and what they do, as
+/// far as Anvil knows them (it was tried, or set up), or else what its plugin
+/// is for.
+fn server_line(plugin: &Plugin, server: &ToolServer) -> String {
+    let name = &server.spec.name;
+    let tools: Vec<String> = server
+        .tools_on()
+        .take(TOOLS_SHOWN)
+        .map(|tool| match first_sentence(&tool.description, TOOL_CHARS) {
+            about if about.is_empty() => tool.name.clone(),
+            about => format!("{} ({about})", tool.name),
+        })
+        .collect();
+    if tools.is_empty() {
+        let about = first_sentence(&plugin.description, 160);
+        return match about.is_empty() {
+            true => format!("- {name}"),
+            false => format!("- {name}: {about}"),
+        };
+    }
+    let more = server.tools_on().count() - tools.len();
+    let more = match more {
+        0 => String::new(),
+        more => format!("; and {more} more"),
+    };
+    format!("- {name}: {}{more}", tools.join("; "))
+}
+
+/// The first sentence of `text`, at most `max` characters, on one line.
+fn first_sentence(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let end = line.find(". ").map_or(line.len(), |at| at + 1);
+    let sentence = &line[..end];
+    if sentence.chars().count() <= max {
+        return sentence.to_string();
+    }
+    let cut: String = sentence.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// Asks the model what `task` needs. Use [`needs_tools_anyway`] first.
@@ -216,6 +269,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tools_description_is_cut_to_its_first_sentence() {
+        assert_eq!(
+            first_sentence("Reads a file. Then more.", 70),
+            "Reads a file."
+        );
+        assert_eq!(first_sentence("Version 1.2 of it", 70), "Version 1.2 of it");
+        assert_eq!(
+            first_sentence("Searches   the\nweb", 70),
+            "Searches the web"
+        );
+        assert_eq!(first_sentence("abcdef ghij", 6), "abcdef…");
+        assert_eq!(first_sentence("", 6), "");
+    }
+
+    #[test]
     fn the_question_names_skills_and_tools() {
         let dir = tempfile::tempdir().unwrap();
         let skill = dir.path().join("tutor");
@@ -238,12 +306,32 @@ mod tests {
         )
         .unwrap();
         std::fs::write(filled.join("skills/pdf/fill.py"), "").unwrap();
-        let plugins = [Plugin::read(&skill), Plugin::read(&filled)];
+        let mut plugins = [Plugin::read(&skill), Plugin::read(&filled)];
+        // What it said its tools are, the last time it was tried.
+        let tool = |name: &str, description: &str| crate::ToolInfo {
+            name: name.into(),
+            title: name.into(),
+            description: description.into(),
+            tokens: 100,
+        };
+        let clock = &mut plugins[0].servers[0];
+        clock.tools = vec![
+            tool(
+                "get_time",
+                "The time in a city.\nGive its   name. Or a zone.",
+            ),
+            tool("set_alarm", "Wakes you."),
+        ];
+        clock.off.insert("set_alarm".into());
         let earlier = format!("{}\nUser: hi\nAssistant: hello", "x".repeat(3000));
         let request = needs_request("Translate: hi", &earlier, &plugins, Sampling::default());
         let asked = &request.messages[1].content;
         assert!(asked.contains("- tutor: Teaches Japanese."), "{asked}");
-        assert!(asked.contains("Plugins with tools: clock."), "{asked}");
+        assert!(
+            asked.contains("needs tools:\n- clock: get_time (The time in a city.)\n"),
+            "{asked}"
+        );
+        assert!(!asked.contains("set_alarm"), "{asked}");
         // The skill with a script of its own is one that needs tools.
         let files = asked.find("own files or scripts").unwrap();
         assert!(

@@ -34,6 +34,8 @@ pub(super) struct Setup {
     pub(super) off: BTreeSet<String>,
     /// On in every project, not only this one.
     pub(super) everywhere: bool,
+    /// Kept running between messages.
+    pub(super) keep: bool,
 }
 
 /// Its tools, or why it doesn't work.
@@ -53,6 +55,7 @@ impl Setup {
             tried: None,
             off: BTreeSet::new(),
             everywhere: false,
+            keep: false,
         }
     }
 
@@ -215,7 +218,7 @@ impl App {
             Some(Ok(tools)) => tools.clone(),
             _ => Vec::new(),
         };
-        let off = setup.off.clone();
+        let (off, keep) = (setup.off.clone(), setup.keep);
         let server = spec.name.clone();
         self.plugin_job(ctx, move |store| {
             let mut plugin = store.set_up(&name, &about, &[spec], &keys)?;
@@ -224,6 +227,9 @@ impl App {
             }
             if !off.is_empty() {
                 plugin = store.switch_off(&plugin.name, &server, &off)?;
+            }
+            if keep {
+                plugin = store.keep_running(&plugin.name, &server, true)?;
             }
             Ok(Finished::SetUp {
                 plugin: Box::new(plugin),
@@ -317,6 +323,8 @@ impl App {
                 ui.radio_value(&mut setup.everywhere, false, here);
             }
             ui.radio_value(&mut setup.everywhere, true, "In every project");
+            ui.checkbox(&mut setup.keep, "Keep it running between messages")
+                .on_hover_text(super::KEEP_HELP);
             ui.horizontal(|ui| {
                 ui.label("Name");
                 let hint = RichText::new(&entry.id).color(t.text_3);

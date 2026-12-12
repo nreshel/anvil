@@ -754,6 +754,12 @@ fn a_servers_tools_are_remembered_and_switched_off_without_a_new_yes() {
     assert!(!store.edited("clock"));
     let record = fs::read_to_string(home.path().join("plugins/clock.json")).unwrap();
     assert!(record.contains("convert_time"), "{record}");
+    // Kept running between messages: no new yes either.
+    assert!(!server.keep);
+    let kept = store.keep_running("clock", "time", true).unwrap();
+    assert!(kept.servers[0].keep && store.list()[0].servers[0].keep);
+    assert_eq!(kept.servers[0].fingerprint, plugin.servers[0].fingerprint);
+    store.keep_running("clock", "time", false).unwrap();
 
     // All on and never tried: nothing's left to remember.
     store.switch_off("clock", "time", &BTreeSet::new()).unwrap();

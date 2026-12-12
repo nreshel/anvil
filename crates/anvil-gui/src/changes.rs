@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use anvil_agent::Sandbox;
+use anvil_agent::{RunningServers, Sandbox};
 use anvil_sandbox::{Applied, ChangeKind, SandboxError, undo_apply};
 use eframe::egui::text::CCursor;
 use eframe::egui::{
@@ -217,11 +217,14 @@ impl Review {
     /// Applies what you accepted, if the sandbox is still as you reviewed it:
     /// taking out a rejected part writes the file as it was then, which must
     /// not undo an edit made since.
-    pub fn apply(&mut self, sandbox: &Sandbox, runtime: &Handle) {
+    pub fn apply(&mut self, sandbox: &Sandbox, servers: &RunningServers, runtime: &Handle) {
         let decisions: Vec<Decision> = self.files.iter().filter_map(FileChange::decision).collect();
         let (sandbox, seen) = (sandbox.clone(), self.revision.clone());
+        let (servers, handle) = (servers.clone(), runtime.clone());
         self.settling = true;
         self.working = Some(background(runtime, move || {
+            // Applying removes the sandbox: nothing may work in it then.
+            handle.block_on(servers.close_in(&sandbox.project()));
             // Edits from outside the window (a shell, another editor) become
             // a snapshot too, so comparing revisions is enough.
             sandbox.snapshot("Last changes")?;
@@ -233,10 +236,12 @@ impl Review {
         }));
     }
 
-    pub fn discard(&mut self, sandbox: &Sandbox, runtime: &Handle) {
+    pub fn discard(&mut self, sandbox: &Sandbox, servers: &RunningServers, runtime: &Handle) {
         let sandbox = sandbox.clone();
+        let (servers, handle) = (servers.clone(), runtime.clone());
         self.settling = true;
         self.working = Some(background(runtime, move || {
+            handle.block_on(servers.close_in(&sandbox.project()));
             sandbox.discard()?;
             Ok(Finished::Discarded)
         }));

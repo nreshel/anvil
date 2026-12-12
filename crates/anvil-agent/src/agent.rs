@@ -33,6 +33,7 @@ use crate::extras::Extras;
 use crate::plugins::{Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
+use crate::running::RunningServers;
 
 /// What may run without asking you (`[agent] approval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +146,9 @@ pub struct Agent<B> {
     choices: BTreeMap<String, Choice>,
     web: Option<Web>,
     store: Option<Store>,
+    /// Where the plugins' servers wait for the next run. None: they're
+    /// closed when this one ends.
+    kept: Option<RunningServers>,
     /// Web search and the plugins' tools, once the run has started.
     extras: Extras,
 }
@@ -210,8 +214,16 @@ impl<B: Backend> Agent<B> {
             choices: BTreeMap::new(),
             web: None,
             store: None,
+            kept: None,
             extras: Extras::default(),
         }
+    }
+
+    /// Takes the plugins' servers from `kept` when they're waiting there,
+    /// and leaves them there when the run ends, for the next one.
+    pub fn with_running(mut self, kept: RunningServers) -> Self {
+        self.kept = Some(kept);
+        self
     }
 
     /// Lets the model search the web and read pages.
@@ -277,7 +289,8 @@ impl<B: Backend> Agent<B> {
         let result = self.start(task, &events, &cancel).await;
         // However it ended, and before anyone hears that it did: a tool
         // server works in the project's folder (or the sandbox's), and Windows
-        // won't delete a folder that's in use.
+        // won't delete a folder that's in use. One that's kept stays until
+        // the folder is about to go ([`RunningServers::close_in`]).
         std::mem::take(&mut self.extras).close().await;
         let outcome = result?;
         send(&events, AgentEvent::Done(outcome.clone()));
@@ -317,6 +330,7 @@ impl<B: Backend> Agent<B> {
             &self.project,
             &self.toolbox,
             !writable,
+            self.kept.as_ref(),
             events,
             cancel,
         )
