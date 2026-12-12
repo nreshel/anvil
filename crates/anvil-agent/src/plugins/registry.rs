@@ -425,7 +425,7 @@ impl Asks {
 }
 
 /// A name usable as a place: `X-API-Key` is `X_API_KEY`.
-fn place_of(name: &str) -> String {
+pub(super) fn place_of(name: &str) -> String {
     let place: String = name
         .chars()
         .map(|c| {

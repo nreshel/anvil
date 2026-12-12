@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anvil_agent::{
-    Choice, Connection, Found, HookRequest, Origin, Plugin, ServerSpec, Standing, Store, ToolInfo,
-    ToolServer, catalog, look_in_folder, look_in_git, servers_in,
+    Choice, Connection, Found, HookRequest, Lifted, Origin, Plugin, ServerSpec, Standing, Store,
+    ToolInfo, ToolServer, catalog, lift_keys, look_in_folder, look_in_git, servers_in,
 };
 use eframe::egui::{
     self, Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui,
@@ -988,16 +988,25 @@ impl App {
                 let modal = dialogs::modal(ctx, "connect tools", None).show(ctx, |ui| {
                     Frame::new().inner_margin(24).show(ui, |ui| {
                         ui.set_width(480.0);
-                        if let Some(servers) = connect_form(ui, given, name) {
-                            let name = match name.trim() {
-                                "" => servers[0].name.clone(),
-                                own => own.to_string(),
-                            };
-                            let project = self.prefs.project.clone();
-                            self.plugin_job(ctx, move |store| {
-                                let plugin = store.connect(&name, &servers)?;
-                                Ok(Finished::Connected(Box::new(plugin), project))
-                            });
+                        if let Some(lifted) = connect_form(ui, given, name) {
+                            if let [server] = lifted.servers.as_slice() {
+                                // One: the same steps as a suggested one.
+                                let entry = lifted.entry(server);
+                                let keys = lifted.keys.clone();
+                                self.set_up_with(ctx, entry, keys, name.trim().to_string());
+                            } else {
+                                let name = match name.trim() {
+                                    "" => lifted.servers[0].name.clone(),
+                                    own => own.to_string(),
+                                };
+                                let project = self.prefs.project.clone();
+                                self.plugin_job(ctx, move |store| {
+                                    let (about, keys) = (lifted.about(), &lifted.keys);
+                                    let plugin =
+                                        store.set_up(&name, &about, &lifted.servers, keys)?;
+                                    Ok(Finished::Connected(Box::new(plugin), project))
+                                });
+                            }
                             close = true;
                         }
                     });
@@ -1197,7 +1206,9 @@ impl App {
 }
 
 /// The form for a tool server. Its servers, once you press Add.
-fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Vec<ServerSpec>> {
+/// The form for tool servers you paste. Their servers, with their keys
+/// taken out, once you press Next (one) or Add (more).
+fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Lifted> {
     let t = theme::of(ui);
     let quiet = |text: &str| RichText::new(text).size(13.0).color(t.text_2);
     ui.label(theme::semibold("Connect a tool server").size(20.0));
@@ -1224,9 +1235,11 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Ve
             ui.add(Label::new(RichText::new(error.to_string()).size(13.0).color(t.warn)).wrap());
         }
         Some(Ok(servers)) => {
+            let lifted = lift_keys(servers);
+            let servers = &lifted.servers;
             let room = ui.ctx().content_rect().height() * 0.35;
             ScrollArea::vertical().max_height(room).show(ui, |ui| {
-                for server in &servers {
+                for server in servers {
                     describe_server(ui, server);
                     ui.add_space(8.0);
                 }
@@ -1240,11 +1253,19 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Ve
                 "What the model asks its tools goes there: only add one you trust."
             };
             ui.add(Label::new(quiet(warning)).wrap());
-            if servers.iter().any(|one| !one.connection.given().is_empty()) {
-                let text = "Keys in it are kept on this computer as plain text. Write ${NAME} \
-                            to use an environment variable instead.";
+            if !lifted.keys.is_empty() {
+                let names: Vec<&str> = lifted.keys.keys().map(String::as_str).collect();
+                let store = if cfg!(target_os = "macos") {
+                    "the Keychain"
+                } else {
+                    "the system's key store"
+                };
+                let text = format!(
+                    "Its keys go to {store}, not the plugin's files: {}.",
+                    names.join(", ")
+                );
                 ui.add_space(4.0);
-                ui.add(Label::new(quiet(text)).wrap());
+                ui.add(Label::new(quiet(&text)).wrap());
             }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -1253,12 +1274,17 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Ve
                 let field = ui.add(TextEdit::singleline(name).hint_text(hint));
                 widgets::name_widget(&field, egui::Role::TextInput, "Plugin name");
             });
-            ready = Some(servers);
+            ready = Some(lifted);
         }
     }
     ui.add_space(14.0);
     ui.horizontal(|ui| {
-        let add = ui.add_enabled_ui(ready.is_some(), |ui| widgets::primary_button(ui, "Add"));
+        // One server is set up step by step; more are added together.
+        let one = ready
+            .as_ref()
+            .is_none_or(|lifted| lifted.servers.len() == 1);
+        let label = if one { "Next" } else { "Add" };
+        let add = ui.add_enabled_ui(ready.is_some(), |ui| widgets::primary_button(ui, label));
         if ui.button("Cancel").clicked() {
             ui.close();
         }

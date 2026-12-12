@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anvil_agent::ToolInfo;
-use anvil_agent::catalog::Entry;
+use anvil_agent::catalog::{self, Entry};
 use anvil_agent::fit::Load;
 use eframe::egui::{self, Align, Button, Frame, Label, Layout, RichText, ScrollArea, TextEdit, Ui};
 use tokio::sync::oneshot;
@@ -42,7 +42,8 @@ type Tried = Result<Vec<ToolInfo>, String>;
 impl Setup {
     fn new(entry: Entry) -> Self {
         Self {
-            found: entry.needs.is_none().then_some(true),
+            // On the web: nothing to look for.
+            found: entry.command().is_none().then_some(true),
             entry,
             name: String::new(),
             keys: BTreeMap::new(),
@@ -55,6 +56,15 @@ impl Setup {
         }
     }
 
+    /// The program it starts, as you'd type it: `npx`, or what you pasted.
+    fn program(&self) -> Option<String> {
+        let command = self.entry.command()?;
+        Some(match self.entry.needs {
+            Some(needs) => needs.program().into(),
+            None => command.into(),
+        })
+    }
+
     fn name(&self) -> String {
         match self.name.trim() {
             "" => self.entry.id.clone(),
@@ -64,11 +74,14 @@ impl Setup {
 
     /// What it still needs before it can be added, in words. None: nothing.
     pub(super) fn missing(&self) -> Option<String> {
-        if let Some(needs) = self.entry.needs {
-            match self.found {
-                None => return Some(format!("Looking for {}…", needs.program())),
-                Some(false) => return Some(format!("Install {} first.", needs.comes_with())),
-                Some(true) => {}
+        if let Some(program) = self.program() {
+            match (self.found, self.entry.needs) {
+                (None, _) => return Some(format!("Looking for {program}…")),
+                (Some(false), Some(needs)) => {
+                    return Some(format!("Install {} first.", needs.comes_with()));
+                }
+                (Some(false), None) => return Some(format!("{program} isn't on this computer.")),
+                (Some(true), _) => {}
             }
         }
         if let Some(key) = self.entry.missing(&self.keys).first() {
@@ -117,7 +130,21 @@ enum Asked {
 impl App {
     /// Opens the setup of a server from the list.
     pub(super) fn set_up(&mut self, ctx: &egui::Context, entry: Entry) {
+        self.set_up_with(ctx, entry, BTreeMap::new(), String::new());
+    }
+
+    /// Opens the setup of a server with these keys filled in, by their
+    /// places, and this name: one you pasted.
+    pub(super) fn set_up_with(
+        &mut self,
+        ctx: &egui::Context,
+        entry: Entry,
+        keys: BTreeMap<String, String>,
+        name: String,
+    ) {
         let mut setup = Setup::new(entry);
+        setup.keys = keys;
+        setup.name = name;
         setup.everywhere = self.prefs.project.is_none();
         self.look_for_program(ctx, &mut setup);
         self.plugins.dialog = Some(Dialog::Setup(Box::new(setup)));
@@ -126,14 +153,16 @@ impl App {
     /// Looks for the program it needs, away from the window's thread: the
     /// shell is asked where programs are.
     fn look_for_program(&self, ctx: &egui::Context, setup: &mut Setup) {
-        let Some(needs) = setup.entry.needs else {
+        let Some(program) = setup.program() else {
             return;
         };
+        let needs = setup.entry.needs;
         let (done, looking) = oneshot::channel();
         (setup.found, setup.looking) = (None, Some(looking));
         let ctx = ctx.clone();
         self.handle.spawn_blocking(move || {
-            let _ = done.send(needs.installed());
+            let found = needs.map_or_else(|| catalog::found(&program), |needs| needs.installed());
+            let _ = done.send(found);
             ctx.request_repaint();
         });
     }
@@ -241,9 +270,11 @@ impl App {
         ui.label(theme::semibold(format!("Set up {}", entry.name)).size(20.0));
         ui.add_space(4.0);
         ui.add(Label::new(quiet(&entry.about)).wrap());
-        ui.horizontal_wrapped(|ui| {
-            ui.hyperlink_to(RichText::new("Its page").size(13.0), &entry.page);
-        });
+        if !entry.page.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.hyperlink_to(RichText::new("Its page").size(13.0), &entry.page);
+            });
+        }
         if let Some(note) = &entry.note {
             ui.add(Label::new(RichText::new(note).size(13.0).color(t.warn)).wrap());
         }
@@ -294,7 +325,7 @@ impl App {
             });
         });
         ui.add_space(12.0);
-        let warning = if entry.needs.is_some() {
+        let warning = if entry.command().is_some() {
             "It starts when a task does, with your rights and outside the sandbox. Each tool \
              call asks first, until you say always."
         } else {
@@ -328,6 +359,8 @@ impl App {
         let text = if setup.entry.needs.is_some() {
             "Starts it once and asks which tools it has. The first time, it downloads itself, \
              which can take a minute."
+        } else if setup.entry.command().is_some() {
+            "Starts it once and asks which tools it has."
         } else {
             "Connects once and asks which tools it has."
         };
@@ -492,8 +525,13 @@ fn needs_step(ui: &mut Ui, setup: &Setup) -> bool {
     let t = theme::of(ui);
     let quiet = |text: &str| RichText::new(text).size(13.0).color(t.text_2);
     let Some(needs) = setup.entry.needs else {
-        ui.label("Nothing to install: it runs on the web.");
-        return false;
+        return match setup.program() {
+            Some(program) => program_step(ui, setup, &program),
+            None => {
+                ui.label("Nothing to install: it runs on the web.");
+                false
+            }
+        };
     };
     let mut again = false;
     match setup.found {
@@ -539,6 +577,34 @@ fn needs_step(ui: &mut Ui, setup: &Setup) -> bool {
     again
 }
 
+/// Whether a program you pasted is on this computer. True: look again.
+fn program_step(ui: &mut Ui, setup: &Setup, program: &str) -> bool {
+    let t = theme::of(ui);
+    let mut again = false;
+    match setup.found {
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Looking for {program}…"));
+            });
+        }
+        Some(true) => {
+            ui.horizontal(|ui| {
+                widgets::icon(ui, Icon::Check, 14.0, t.good);
+                ui.label(format!("{program} is on this computer."));
+            });
+        }
+        Some(false) => {
+            let text = format!("{program} isn't on this computer, or isn't on the PATH.");
+            ui.add(Label::new(RichText::new(text).color(t.warn)).wrap());
+            again = ui.button("Check again").clicked();
+            let text = "Installed, and still not found? Restart Anvil.";
+            ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_2)).wrap());
+        }
+    }
+    again
+}
+
 fn keys_step(ui: &mut Ui, setup: &mut Setup) {
     let t = theme::of(ui);
     let quiet = |text: &str| RichText::new(text).size(13.0).color(t.text_2);
@@ -558,7 +624,9 @@ fn keys_step(ui: &mut Ui, setup: &mut Setup) {
                 .desired_width(300.0);
             let field = ui.add(field);
             widgets::name_widget(&field, egui::Role::PasswordInput, &key.label);
-            ui.hyperlink_to("Get one", &key.link);
+            if !key.link.is_empty() {
+                ui.hyperlink_to("Get one", &key.link);
+            }
         });
         ui.add_space(4.0);
     }

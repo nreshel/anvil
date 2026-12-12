@@ -43,6 +43,7 @@ pub use plugins::{
     Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
     Store, ToolServer, Unused, Wants, for_conversation, look_in_folder, look_in_git, servers_in,
 };
+pub use plugins::{Lifted, lift_keys};
 /// Tool servers to suggest, and the system's key store for their keys.
 pub use plugins::{ToolInfo, catalog, fit, keys, registry};
 pub use project::{project_files, project_skills};

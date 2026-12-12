@@ -766,6 +766,34 @@ fn a_servers_tools_are_remembered_and_switched_off_without_a_new_yes() {
     ));
 }
 
+#[test]
+fn servers_pasted_together_keep_their_keys_out_of_their_files() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let pasted = r#"{"mcpServers": {
+        "search": {"command": "npx", "args": ["-y", "search-mcp"], "env": {"SEARCH_API_KEY": "k-1"}},
+        "docs": {"type": "http", "url": "https://docs.example/mcp?token=k-2"}
+    }}"#;
+    let lifted = lift_keys(servers_in(pasted).unwrap());
+    let plugin = store
+        .set_up("both", &lifted.about(), &lifted.servers, &lifted.keys)
+        .unwrap();
+    let file = fs::read_to_string(plugin.dir.join(".mcp.json")).unwrap();
+    assert!(!file.contains("k-1") && !file.contains("k-2"), "{file}");
+    assert_eq!(keys::get("both", "SEARCH_API_KEY").as_deref(), Some("k-1"));
+    assert_eq!(keys::get("both", "TOKEN").as_deref(), Some("k-2"));
+    let docs = plugin
+        .servers
+        .iter()
+        .find(|s| s.spec.name == "docs")
+        .unwrap();
+    let anvil_mcp::Connection::Http { url, .. } = plugin.connection(docs, home.path()).unwrap()
+    else {
+        panic!("it's a website");
+    };
+    assert_eq!(url, "https://docs.example/mcp?token=k-2");
+}
+
 #[tokio::test]
 async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
     let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {

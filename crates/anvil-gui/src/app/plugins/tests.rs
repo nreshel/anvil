@@ -179,6 +179,7 @@ fn reading_a_script_keeps_approval_pending_and_the_answer_survives_reload() {
 
 #[test]
 fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
+    anvil_agent::keys::keep_in_memory();
     let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {
         Ok(String::new())
     });
@@ -211,20 +212,50 @@ fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
     h.get_by_label_contains("outside the sandbox");
     h.get_by_label("uvx mcp-server-time");
     h.get_by_label("It gets API_KEY");
+    // The key isn't kept in the plugin's files.
+    h.get_by_label_contains("not the plugin's files: API_KEY.");
     picture(&mut h, "tool-server-form");
 
-    field(
-        &mut h,
-        &format!(r#"{{"mcpServers": {{"clock": {{"url": "{address}"}}}}}}"#),
+    // One server: on to the same steps as a suggested one, its key filled in.
+    let pasted = format!(
+        r#"{{"mcpServers": {{"clock": {{"url": "{address}",
+            "headers": {{"Authorization": "Bearer s3cret"}}}}}}}}"#
     );
+    field(&mut h, &pasted);
+    h.get_by_label("Next").click();
+    frames(&mut h, 3);
+    let Some(Dialog::Setup(setup)) = &h.state().plugins.dialog else {
+        panic!("the setup is open");
+    };
+    assert_eq!(setup.keys["TOKEN"], "s3cret");
+    h.get_by_label("Set up clock");
+    h.get_by_label("Nothing to install: it runs on the web.");
+    h.get_by_label("From what you pasted.");
+    picture(&mut h, "tool-server-pasted-setup");
     h.get_by_label("Add").click();
     wait_for(&mut h, "added server", |h| h.state().enabled("clock"));
+    let file = fs::read_to_string(Store::at(home.path()).list()[0].dir.join(".mcp.json")).unwrap();
+    assert!(
+        file.contains("Bearer ${TOKEN}") && !file.contains("s3cret"),
+        "{file}"
+    );
+    assert_eq!(
+        anvil_agent::keys::get("clock", "TOKEN").as_deref(),
+        Some("s3cret")
+    );
     // You saw what it is: that's a yes, for this address.
     h.get_by_label("Allowed");
     assert!(!h.state().needs_approval(&h.state().plugins.installed[0]));
     h.get_by_label("Try it").click();
     wait_for(&mut h, "answer", |h| h.state().plugins.tried.is_some());
     h.get_by_label("It works.");
+    // It started with the key from the key store.
+    let sent = fake.asked().into_iter().flat_map(|asked| asked.headers);
+    let sent: Vec<String> = sent.map(|line| line.to_lowercase()).collect();
+    assert!(
+        sent.contains(&"authorization: bearer s3cret".to_string()),
+        "{sent:?}"
+    );
     h.get_by_label_contains("2 of 2 tools on");
     // A tool you switch off is remembered, and isn't a change to approve.
     h.get_by_label("set alarm").click();

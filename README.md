@@ -488,6 +488,16 @@ a database, control a browser. On the Plugins page, **Connect a tool server** ta
 a program's page tells you to paste: a JSON block, a command (`npx -y some-server`), an
 address, or a `claude mcp add` line. A plugin with an `.mcp.json` brings its own.
 
+Keys in what you paste don't go into the plugin's files. Anvil takes out the values of
+environment variables, headers, options (`--api-key abc`, `--token=abc`) and an address's
+query (`?api_key=abc`) whose names say they're secret: KEY, TOKEN, SECRET, PASSWORD, AUTH and
+the like, not a key's file or folder. Each becomes a place, `${BRAVE_API_KEY}`, and its value
+goes to the system's key store; for `Authorization: Bearer abc` only the token does. A place you
+wrote yourself stays, filled from your environment. One pasted server then goes through the same
+steps as a suggested one (**Next**): whether its program is on this computer, its keys (filled
+in, so you can check them), **Try it** with its tools' switches, and where it's on. Several in
+one paste are added together.
+
 **Suggested tool servers**, further down the Plugins page, are a short list that comes with
 Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and Brave Search.
 **Set up** walks through one:

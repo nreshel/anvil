@@ -77,6 +77,12 @@ fn secret() -> bool {
     true
 }
 
+/// Whether `program` is on this computer, found the way a server's command
+/// is. Asks your shell, so it takes a moment: not on the window's thread.
+pub fn found(program: &str) -> bool {
+    anvil_mcp::find_program(program).is_some()
+}
+
 /// A program that starts tool servers, which has to be installed first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -99,7 +105,7 @@ impl Needs {
     /// Whether it's installed, found the way a server's command is. Asks
     /// your shell, so it takes a moment: not on the window's thread.
     pub fn installed(self) -> bool {
-        anvil_mcp::find_program(self.program()).is_some()
+        found(self.program())
     }
 
     /// What you install to get it.
@@ -191,6 +197,11 @@ impl Entry {
             Connection::Http { headers, .. } => headers.retain(|_, value| used(value)),
         }
         Ok(spec)
+    }
+
+    /// The program it starts. None: it's on the web.
+    pub fn command(&self) -> Option<&str> {
+        self.server["command"].as_str()
     }
 
     /// About how many tools it has and what they take, before it's tried.

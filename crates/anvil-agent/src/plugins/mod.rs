@@ -36,7 +36,7 @@ use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub use pasted::servers_in;
+pub use pasted::{Lifted, lift_keys, servers_in};
 pub(crate) use run::Active;
 pub use run::{HookRequest, Wants, for_conversation};
 pub use servers::{ToolInfo, ToolServer};
