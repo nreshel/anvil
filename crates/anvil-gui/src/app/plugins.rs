@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anvil_agent::{
-    Choice, Connection, Found, HookRequest, Origin, Plugin, ServerSpec, Standing, Store,
+    Choice, Connection, Found, HookRequest, Origin, Plugin, ServerSpec, Standing, Store, ToolInfo,
     ToolServer, catalog, look_in_folder, look_in_git, servers_in,
 };
 use eframe::egui::{
@@ -125,7 +125,7 @@ pub(super) struct Manager {
 }
 
 /// A tool server's tools, or why it doesn't work.
-type Tried = Result<Vec<String>, String>;
+type Tried = Result<Vec<ToolInfo>, String>;
 
 impl Manager {
     pub fn new(store: Option<Store>) -> Self {
@@ -238,8 +238,13 @@ impl App {
         if let Some((key, job)) = &mut self.plugins.trying {
             match job.try_recv() {
                 Ok(tried) => {
+                    // Its tools are in its record now: the page shows them.
+                    let saw = tried.is_ok();
                     self.plugins.tried = Some((std::mem::take(key), tried));
                     self.plugins.trying = None;
+                    if saw {
+                        self.plugins.refresh();
+                    }
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {}
                 Err(_) => self.plugins.trying = None,
@@ -563,6 +568,7 @@ impl App {
             });
         });
         ui.add_space(18.0);
+        self.tools_meter(ui);
         let query = self.plugins.search.trim().to_lowercase();
         let (enabled, disabled): (Vec<_>, Vec<_>) = installed
             .iter()
@@ -790,11 +796,8 @@ impl App {
                 Some((_, Ok(tools))) if tools.is_empty() => {
                     ui.label("It works, but has no tools.");
                 }
-                Some((_, Ok(tools))) => {
-                    let s = if tools.len() == 1 { "" } else { "s" };
-                    let text = format!("It has {} tool{s}: {}", tools.len(), tools.join(", "));
-                    let text = RichText::new(text).size(13.0).color(t.text_2);
-                    ui.add(Label::new(text).selectable(true).wrap());
+                Some((_, Ok(_))) => {
+                    ui.label(RichText::new("It works.").color(t.good));
                 }
                 Some((_, Err(why))) => {
                     let text = RichText::new(format!("It doesn't work: {why}."));
@@ -803,6 +806,8 @@ impl App {
                 }
                 None => {}
             }
+            ui.add_space(4.0);
+            self.tool_switches(ui, plugin, server);
         });
     }
 
@@ -814,9 +819,17 @@ impl App {
         self.plugins.trying = Some((plugin.server_key(server), job));
         self.plugins.tried = None;
         let (ctx, plugin, server) = (ctx.clone(), plugin.clone(), server.clone());
+        let store = self.plugins.store.clone();
         self.handle.spawn(async move {
             let tried = plugin.try_server(&server, &project).await;
-            let _ = done.send(tried.map_err(|error| error.to_string()));
+            let mut tried = tried.map_err(|error| error.to_string());
+            // Remembered, for its switches and the meter.
+            if let (Ok(tools), Some(store)) = (&tried, store)
+                && let Err(error) = store.saw_tools(&plugin.name, &server.spec.name, tools)
+            {
+                tried = Err(error.to_string());
+            }
+            let _ = done.send(tried);
             ctx.request_repaint();
         });
     }
@@ -1252,3 +1265,4 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Ve
 mod install;
 #[cfg(test)]
 mod tests;
+mod tools;

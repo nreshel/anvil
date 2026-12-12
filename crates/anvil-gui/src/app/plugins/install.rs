@@ -2,14 +2,16 @@
 //! after the other: what it needs installed, its keys, its folders, a try,
 //! and where it's on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anvil_agent::ToolInfo;
 use anvil_agent::catalog::Entry;
+use anvil_agent::fit::Load;
 use eframe::egui::{self, Align, Button, Frame, Label, Layout, RichText, ScrollArea, TextEdit, Ui};
 use tokio::sync::oneshot;
 
+use super::tools::{meter, tool_list};
 use super::{Dialog, Finished};
 use crate::app::{App, Mode, dialogs, folder_name};
 use crate::theme;
@@ -28,6 +30,8 @@ pub(super) struct Setup {
     looking: Option<oneshot::Receiver<bool>>,
     trying: Option<oneshot::Receiver<Tried>>,
     pub(super) tried: Option<Tried>,
+    /// Its tools you switched off, by its own names for them.
+    pub(super) off: BTreeSet<String>,
     /// On in every project, not only this one.
     pub(super) everywhere: bool,
 }
@@ -46,6 +50,7 @@ impl Setup {
             looking: None,
             trying: None,
             tried: None,
+            off: BTreeSet::new(),
             everywhere: false,
         }
     }
@@ -170,24 +175,28 @@ impl App {
         let project = self.prefs.project.clone();
         let everywhere = setup.everywhere || project.is_none();
         let (example, about) = (setup.entry.example.clone(), setup.entry.about.clone());
+        // What trying it found, and what you switched off.
+        let tools = match &setup.tried {
+            Some(Ok(tools)) => tools.clone(),
+            _ => Vec::new(),
+        };
+        let off = setup.off.clone();
+        let server = spec.name.clone();
         self.plugin_job(ctx, move |store| {
-            let plugin = Box::new(store.set_up(&name, &about, &[spec], &keys)?);
+            let mut plugin = store.set_up(&name, &about, &[spec], &keys)?;
+            if !tools.is_empty() {
+                plugin = store.saw_tools(&plugin.name, &server, &tools)?;
+            }
+            if !off.is_empty() {
+                plugin = store.switch_off(&plugin.name, &server, &off)?;
+            }
             Ok(Finished::SetUp {
-                plugin,
+                plugin: Box::new(plugin),
                 project,
                 everywhere,
                 example,
             })
         });
-    }
-
-    /// Room for tools in the prompt of the model a task would use now, in
-    /// tokens: a quarter of its budget. None without a model.
-    fn tool_room(&self) -> Option<usize> {
-        let (config, _) = self.config.as_ref()?;
-        let profile = config.profiles.get(&self.next_profile()?)?;
-        let budget = usize::try_from(config.context_for(profile).budget_tokens).ok()?;
-        Some(budget / 4)
     }
 
     /// The setup's window. True once it's done with.
@@ -305,8 +314,9 @@ impl App {
         asked
     }
 
-    /// The button that tries it, and what came of it. True: try it now.
-    fn try_step(&self, ui: &mut Ui, setup: &Setup) -> bool {
+    /// The button that tries it, what came of it, and its tools to switch
+    /// off. True: try it now.
+    fn try_step(&self, ui: &mut Ui, setup: &mut Setup) -> bool {
         let t = theme::of(ui);
         let quiet = |text: &str| RichText::new(text).size(13.0).color(t.text_2);
         let text = if setup.entry.needs.is_some() {
@@ -331,27 +341,28 @@ impl App {
                 ui.label("It works, but has no tools.");
             }
             Some(Ok(tools)) => {
-                let tokens: usize = tools.iter().map(|tool| tool.tokens).sum();
                 let s = if tools.len() == 1 { "" } else { "s" };
-                let size = match self.tool_room() {
-                    Some(room) => {
-                        format!("about {tokens} of the {room} tokens this model has for tools")
-                    }
-                    None => format!("about {tokens} tokens of every message"),
-                };
-                let text = format!("It works: {} tool{s}, {size}.", tools.len());
+                let text = format!("It works: {} tool{s}.", tools.len());
                 ui.add(Label::new(RichText::new(text).color(t.good)).wrap());
-                if self.tool_room().is_some_and(|room| tokens > room) {
-                    let text = "That's more than fits: the tools the task needs least will be \
-                                left out.";
-                    ui.add(Label::new(RichText::new(text).size(13.0).color(t.warn)).wrap());
-                }
-                for tool in tools {
-                    let text = match tool.description.trim() {
-                        "" => tool.title.clone(),
-                        about => format!("{}: {about}", tool.title),
-                    };
-                    ui.add(Label::new(quiet(&text)).wrap());
+                let text = "Switch off the ones you don't need: every tool that's on goes into \
+                            every message, and fewer tools help a model pick the right one.";
+                ui.add(Label::new(quiet(text)).wrap());
+                ui.add_space(4.0);
+                tool_list(ui, tools, &mut setup.off);
+                ui.add_space(6.0);
+                let chosen: Load = tools
+                    .iter()
+                    .filter(|tool| !setup.off.contains(&tool.name))
+                    .collect();
+                match self.tool_model() {
+                    Some(model) => {
+                        let (on, _) = self.tools_on_here();
+                        meter(ui, &model, on + chosen, "With it: ");
+                    }
+                    None => {
+                        let text = format!("About {} tokens of every message.", chosen.tokens);
+                        ui.add(Label::new(quiet(&text)).wrap());
+                    }
                 }
             }
             Some(Err(why)) => {
@@ -433,6 +444,10 @@ impl App {
             facts.push(format!("{tools} tools"));
         }
         ui.add(Label::new(RichText::new(facts.join(" · ")).small().color(t.text_2)).wrap());
+        if !added {
+            ui.add_space(6.0);
+            self.fit_badge(ui, entry.load());
+        }
         ui.add_space(8.0);
         let idle = !added && self.plugins.job.is_none();
         let label = if added { "Added" } else { "Set up" };

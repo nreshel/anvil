@@ -499,12 +499,30 @@ Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and B
    plugin's `.mcp.json` only names them, like `${GITHUB_TOKEN}`. Removing the plugin deletes
    them. A rebuilt Anvil may make macOS ask once whether it may read them.
 3. Folders, for a server that works in folders you choose.
-4. **Try it** starts it once and lists its tools, with about how much of the model's room for
-   tools they take.
+4. **Try it** starts it once and lists its tools, each with a switch. Switch off the ones you
+   don't need: the line under them says what the tools on would take with it.
 5. On in this project only, or in every project. **Add** counts as your yes to start it.
 
 Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
 every project: **In every project** on its page.
+
+**Fitting the model you use.** Every tool that's on goes into every message, and a small model
+picks the wrong tool more often when it has many. So Anvil measures tools against the model a
+task would use now:
+
+- The top of the Plugins page shows how many tools are on here and about how much of the
+  model's room for tools (a quarter of its budget) they take. A server that wasn't tried yet
+  isn't counted until you press **Try it** on its plugin's page.
+- How many tools a model handles well is guessed from the size in its name: about 10 under
+  15B ("Qwen3.5-9B"), about 25 under 40B, and no limit above that or when the name gives no
+  size, as with models in the cloud. A mixture of experts ("30B-A3B") counts as in between.
+  Past that, the page warns you; it doesn't stop you.
+- Each suggested server gets a badge: **Fits this model**, **Fits with fewer tools on**, or
+  **Too many for this model**, from its page's tool count and a rough guess of their size.
+- A plugin's page has a switch for each of its servers' tools, once it was tried. A tool
+  that's off isn't given to the model. The switches are kept in Anvil's record of the plugin
+  (`~/.anvil/plugins/<name>.json`), not its files, so they need no new yes, and an update
+  keeps them.
 
 - Anvil shows the command or address before it starts anything, and asks again if it changes.
   **Try it** starts it once and lists its tools.

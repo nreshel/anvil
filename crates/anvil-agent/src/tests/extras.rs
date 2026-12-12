@@ -156,6 +156,35 @@ async fn a_task_that_only_reads_gets_the_tools_that_only_look() {
 }
 
 #[tokio::test]
+async fn a_tool_you_switched_off_is_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut plugin = plugin(dir.path(), &clock().start().unwrap());
+    plugin.servers[0].off.insert("set_alarm".into());
+    let setup = Setup {
+        approval: Approval::Auto,
+        answers: yes(),
+        plugin: Some(plugin),
+        web: None,
+    };
+    let run = play(
+        setup,
+        vec![
+            says(PLAN),
+            says(r#"{"tool": "clock__set_alarm", "at": "7:00"}"#),
+            says(DONE),
+        ],
+    )
+    .await;
+    assert!(offered(&run, 1).contains(&"clock__get_time".to_string()));
+    assert!(!offered(&run, 1).contains(&"clock__set_alarm".to_string()));
+    let told = run.told(2);
+    assert!(
+        told.contains("unknown variant `clock__set_alarm`"),
+        "{told}"
+    );
+}
+
+#[tokio::test]
 async fn a_server_you_say_no_to_is_never_contacted() {
     let dir = tempfile::tempdir().unwrap();
     let fake = clock();

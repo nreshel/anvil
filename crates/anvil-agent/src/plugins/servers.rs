@@ -3,11 +3,12 @@
 //! Reading one starts nothing. Each needs your yes first, like a hook, and
 //! asks again when its settings or the plugin's code changed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
 use anvil_mcp::{Connection, Limits, McpError, Server, ServerSpec, config};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -18,6 +19,20 @@ pub struct ToolServer {
     pub spec: ServerSpec,
     /// Identifies its settings together with the code it can run (a hash).
     pub fingerprint: String,
+    /// The tools it had when it was last tried. Empty: it wasn't yet.
+    pub tools: Vec<ToolInfo>,
+    /// Its tools you switched off, by its own names for them: the model
+    /// isn't given them.
+    pub off: BTreeSet<String>,
+}
+
+impl ToolServer {
+    /// The tools it had when it was last tried that are on.
+    pub fn tools_on(&self) -> impl Iterator<Item = &ToolInfo> {
+        self.tools
+            .iter()
+            .filter(|tool| !self.off.contains(&tool.name))
+    }
 }
 
 impl Plugin {
@@ -48,6 +63,8 @@ impl Plugin {
                     self.servers.push(ToolServer {
                         spec,
                         fingerprint: String::new(),
+                        tools: Vec::new(),
+                        off: BTreeSet::new(),
                     });
                 }
             }
@@ -82,16 +99,14 @@ impl Plugin {
         filled(&server.spec, [&self.dir, &self.data, project], &keys)
     }
 
-    /// Starts a server, asks what tools it has, and ends it again. The names
-    /// of those tools, for people.
+    /// Starts a server, asks what tools it has, and ends it again.
     pub async fn try_server(
         &self,
         server: &ToolServer,
         project: &Path,
-    ) -> Result<Vec<String>, McpError> {
+    ) -> Result<Vec<ToolInfo>, McpError> {
         let connection = self.connection(server, project)?;
-        let tools = tools_of(&server.spec.name, &connection, project).await?;
-        Ok(tools.into_iter().map(|tool| tool.title).collect())
+        tools_of(&server.spec.name, &connection, project).await
     }
 }
 
@@ -128,9 +143,12 @@ pub(super) fn filled(
 
 /// A tool a server has, for people, and about how much of every prompt it
 /// takes once it's on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolInfo {
+    /// The server's own name for it.
+    pub name: String,
     pub title: String,
+    #[serde(default)]
     pub description: String,
     pub tokens: usize,
 }
@@ -142,6 +160,7 @@ impl ToolInfo {
         let name = crate::extras::named(&format!("{server}__{}", tool.name));
         let (shown, _) = crate::extras::entry(&name, &tool.description, &tool.schema);
         Self {
+            name: tool.name.clone(),
             title: tool.title.clone(),
             description: tool.description.lines().next().unwrap_or_default().into(),
             tokens: shown.to_string().chars().count().div_ceil(4),

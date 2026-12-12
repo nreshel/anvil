@@ -365,7 +365,7 @@ impl<B: Backend> Agent<B> {
     /// every request. A quarter of the budget at most, because some servers
     /// have a hundred. Returns the tokens they take.
     async fn fit_tools(&mut self, task: &str, counts: &mut TokenCounts, events: &Events) -> usize {
-        let room = self.settings.budget_tokens / 4;
+        let room = crate::plugins::fit::room(self.settings.budget_tokens);
         let (used, left_out) = self.extras.fit(task, room, counts, &self.backend).await;
         if !left_out.is_empty() {
             let text = prompt::tools_left_out(&left_out, room);

@@ -8,7 +8,7 @@
 //! Installing only copies files. Nothing from the plugin runs, git included:
 //! no hooks, no submodules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,21 @@ struct Record {
     /// A hash of its files as they were installed, to notice your own changes.
     #[serde(default)]
     installed: String,
+    /// What Anvil knows about its tool servers, by their names. Here, not in
+    /// the plugin's files: changing it changes nothing you approved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    servers: BTreeMap<String, Notes>,
+}
+
+/// About one of a plugin's tool servers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Notes {
+    /// The tools it had when it was last tried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ToolInfo>,
+    /// The ones you switched off.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    off: BTreeSet<String>,
 }
 
 /// What went wrong, in words for you.
@@ -423,6 +438,12 @@ impl Store {
         plugin.data = self.data(name);
         if let Some(record) = self.recorded(name) {
             plugin.origin = record.origin;
+            for server in &mut plugin.servers {
+                if let Some(notes) = record.servers.get(&server.spec.name) {
+                    server.tools.clone_from(&notes.tools);
+                    server.off.clone_from(&notes.off);
+                }
+            }
         }
         plugin
     }
@@ -444,7 +465,7 @@ impl Store {
         let new = self.copy(&plugin.dir, &name)?;
         let place = self.folder().join(&name);
         fs::rename(&new, &place).map_err(failed("write", &place))?;
-        self.write_record(&name, &plugin.origin)?;
+        self.write_record(&name, &plugin.origin, BTreeMap::new())?;
         Ok(self.read(&name))
     }
 
@@ -478,14 +499,52 @@ impl Store {
         Ok(to)
     }
 
-    fn write_record(&self, name: &str, origin: &Origin) -> Result<()> {
+    fn write_record(
+        &self,
+        name: &str,
+        origin: &Origin,
+        servers: BTreeMap<String, Notes>,
+    ) -> Result<()> {
         let record = Record {
             origin: origin.clone(),
             installed: contents(&self.folder().join(name)),
+            servers,
         };
+        self.save_record(name, &record)
+    }
+
+    fn save_record(&self, name: &str, record: &Record) -> Result<()> {
         let path = self.record(name);
-        let text = serde_json::to_string_pretty(&record).unwrap_or_default();
+        let text = serde_json::to_string_pretty(record).unwrap_or_default();
         fs::write(&path, text).map_err(failed("write", &path))
+    }
+
+    /// Remembers the tools a plugin's server has, as trying it found them.
+    pub fn saw_tools(&self, name: &str, server: &str, tools: &[ToolInfo]) -> Result<Plugin> {
+        self.note(name, server, |notes| notes.tools = tools.to_vec())
+    }
+
+    /// Switches these tools of a plugin's server off, and the others on.
+    /// `off` goes by the server's own names for them.
+    pub fn switch_off(&self, name: &str, server: &str, off: &BTreeSet<String>) -> Result<Plugin> {
+        self.note(name, server, |notes| notes.off.clone_from(off))
+    }
+
+    fn note(&self, name: &str, server: &str, change: impl FnOnce(&mut Notes)) -> Result<Plugin> {
+        self.check(name)?;
+        let mut record = self.recorded(name).unwrap_or_else(|| Record {
+            // Put in its folder by hand.
+            origin: Origin::Here,
+            installed: contents(&self.folder().join(name)),
+            servers: BTreeMap::new(),
+        });
+        let notes = record.servers.entry(server.to_string()).or_default();
+        change(notes);
+        if notes.tools.is_empty() && notes.off.is_empty() {
+            record.servers.remove(server);
+        }
+        self.save_record(name, &record)?;
+        Ok(self.read(name))
     }
 
     /// You changed files in it since it was installed: an update would
@@ -523,7 +582,9 @@ impl Store {
         if let Err(error) = fs::remove_dir_all(&old) {
             tracing::warn!(%error, name, "an old version of the plugin is left over");
         }
-        self.write_record(name, &newest.origin)?;
+        // What you switched off stays off.
+        let notes = self.recorded(name).map(|record| record.servers);
+        self.write_record(name, &newest.origin, notes.unwrap_or_default())?;
         Ok(changed)
     }
 
@@ -687,7 +748,7 @@ impl Store {
             }
             fs::write(&path, text).map_err(failed("write", &path))?;
         }
-        self.write_record(slug, &Origin::Here)?;
+        self.write_record(slug, &Origin::Here, BTreeMap::new())?;
         Ok(self.read(slug))
     }
 

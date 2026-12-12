@@ -112,19 +112,19 @@ impl Extras {
         // done. Dropping the set (you pressed stop) stops them all.
         let mut starting = JoinSet::new();
         for (index, (plugin, server, connection)) in allowed.into_iter().enumerate() {
-            let name = server.spec.name;
+            let (name, off) = (server.spec.name, server.off);
             send(AgentEvent::Server(ServerNews::Starting {
                 server: name.clone(),
             }));
             let (folder, cancel) = (folder.clone(), cancel.clone());
             starting.spawn(async move {
                 let opened = Server::connect(&connection, &folder, limits, &cancel).await;
-                (index, plugin, name, opened)
+                (index, plugin, name, off, opened)
             });
         }
         let mut opened = Vec::new();
         while let Some(done) = starting.join_next().await {
-            let Ok((index, plugin, server, result)) = done else {
+            let Ok((index, plugin, server, off, result)) = done else {
                 continue;
             };
             match result {
@@ -133,7 +133,7 @@ impl Extras {
                         server: server.clone(),
                         tools: running.tools().iter().map(|t| t.title.clone()).collect(),
                     }));
-                    opened.push((index, plugin, server, running));
+                    opened.push((index, plugin, server, off, running));
                 }
                 Err(McpError::Cancelled) => {}
                 Err(error) => send(AgentEvent::Server(ServerNews::Failed {
@@ -149,8 +149,8 @@ impl Extras {
             web,
             ..Self::default()
         };
-        for (_, plugin, server, running) in opened {
-            extras.add(&plugin, &server, running, read_only);
+        for (_, plugin, server, off, running) in opened {
+            extras.add(&plugin, &server, running, &off, read_only);
         }
         extras
     }
@@ -193,9 +193,18 @@ impl Extras {
         fits.err().map(ToolError::Rejected)
     }
 
-    fn add(&mut self, plugin: &str, server: &str, running: Server, read_only: bool) {
+    /// Offers the tools of a server that's running, but not the ones in
+    /// `off`: you switched those off.
+    fn add(
+        &mut self,
+        plugin: &str,
+        server: &str,
+        running: Server,
+        off: &BTreeSet<String>,
+        read_only: bool,
+    ) {
         for tool in running.tools() {
-            if read_only && !tool.read_only {
+            if (read_only && !tool.read_only) || off.contains(&tool.name) {
                 continue;
             }
             let short = named(&format!("{server}__{}", tool.name));

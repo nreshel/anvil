@@ -6,6 +6,7 @@
       "about": "The time now anywhere in the world, and converting between time zones.",
       "needs": "uvx",
       "tools": 3,
+      "tokens": 350,
       "example": "What time is it in Tokyo right now?",
       "page": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
       "server": { "command": "uvx", "args": ["mcp-server-time"] }
@@ -15,6 +16,7 @@
       "name": "Context7",
       "about": "Up-to-date documentation and examples for programming libraries, so answers about code don't rely on old memory.",
       "tools": 2,
+      "tokens": 900,
       "keys": [
         {
           "name": "CONTEXT7_API_KEY",
@@ -37,6 +39,7 @@
       "name": "DeepWiki",
       "about": "Ask questions about any public GitHub repository, and read the docs written for it.",
       "tools": 3,
+      "tokens": 350,
       "example": "Use DeepWiki: how does the repository emilk/egui lay out windows?",
       "page": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
       "server": { "type": "http", "url": "https://mcp.deepwiki.com/mcp" }
@@ -48,6 +51,7 @@
       "needs": "npx",
       "folders": "Folders it may read and change",
       "tools": 15,
+      "tokens": 2600,
       "example": "List the PDFs in my Downloads folder.",
       "page": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
       "server": {
@@ -61,6 +65,7 @@
       "about": "Remembers people, facts and preferences across chats, in a small file on this computer.",
       "needs": "npx",
       "tools": 9,
+      "tokens": 1700,
       "note": "Its tools take lists of things at once, which smaller models often get wrong.",
       "example": "Remember that my favourite editor is Zed.",
       "page": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
@@ -100,6 +105,7 @@
       "about": "Web, news, image and local search from Brave's own index.",
       "needs": "npx",
       "tools": 9,
+      "tokens": 2800,
       "keys": [
         {
           "name": "BRAVE_API_KEY",

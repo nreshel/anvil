@@ -15,6 +15,8 @@ use anvil_mcp::{Connection, ServerSpec, config};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::fit::Load;
+
 /// What stands for the folders you chose, in a command's arguments.
 const FOLDERS: &str = "<folders>";
 
@@ -34,9 +36,12 @@ pub struct Entry {
     /// It works in folders you choose: what to ask.
     #[serde(default)]
     pub folders: Option<String>,
-    /// How many tools it has, by its own page. Trying it tells for sure.
+    /// How many tools it has, by its own page, and about how many tokens of
+    /// every prompt they take: a rough guess. Trying it tells for sure.
     #[serde(default)]
     pub tools: Option<usize>,
+    #[serde(default)]
+    pub tokens: Option<usize>,
     /// Something worth knowing before you add it.
     #[serde(default)]
     pub note: Option<String>,
@@ -178,6 +183,18 @@ impl Entry {
             Connection::Http { headers, .. } => headers.retain(|_, value| used(value)),
         }
         Ok(spec)
+    }
+
+    /// About how many tools it has and what they take, before it's tried.
+    /// None: its page doesn't say.
+    pub fn load(&self) -> Option<Load> {
+        // What a tool takes on average, when the list doesn't say.
+        const TOOL: usize = 170;
+        let tools = self.tools?;
+        Some(Load {
+            tools,
+            tokens: self.tokens.unwrap_or(tools * TOOL),
+        })
     }
 
     /// The keys it can't do without that `keys` has no value for.

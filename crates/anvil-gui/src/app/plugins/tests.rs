@@ -224,7 +224,16 @@ fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
     assert!(!h.state().needs_approval(&h.state().plugins.installed[0]));
     h.get_by_label("Try it").click();
     wait_for(&mut h, "answer", |h| h.state().plugins.tried.is_some());
-    h.get_by_label("It has 2 tools: Get the time, set alarm");
+    h.get_by_label("It works.");
+    h.get_by_label_contains("2 of 2 tools on");
+    // A tool you switch off is remembered, and isn't a change to approve.
+    h.get_by_label("set alarm").click();
+    frames(&mut h, 3);
+    h.get_by_label_contains("1 of 2 tools on");
+    let server = &Store::at(home.path()).list()[0].servers[0];
+    assert_eq!(server.tools.len(), 2);
+    assert_eq!(server.off, BTreeSet::from(["set_alarm".to_string()]));
+    h.get_by_label("Allowed");
     picture(&mut h, "tool-server-page");
     h.get_by_label("Block").click();
     frames(&mut h, 3);
@@ -311,8 +320,14 @@ fn a_server_from_the_list_is_set_up_step_by_step() {
         "its tools",
         |h| matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.tried.is_some()),
     );
-    h.get_by_label_contains("It works: 2 tools, about");
-    h.get_by_label_contains("Get the time");
+    h.get_by_label("It works: 2 tools.");
+    h.get_by_label("set alarm").scroll_to_me();
+    // Until it has scrolled there: a click lands where it is on screen.
+    frames(&mut h, 30);
+    h.get_by_label("set alarm").click();
+    frames(&mut h, 2);
+    // Without a model, only what it takes.
+    h.get_by_label_contains("tokens of every message.");
     let sent = fake.asked().into_iter().flat_map(|asked| asked.headers);
     let sent: Vec<String> = sent.map(|line| line.to_lowercase()).collect();
     assert!(sent.contains(&"authorization: bearer secret-1".to_string()));
@@ -328,6 +343,9 @@ fn a_server_from_the_list_is_set_up_step_by_step() {
     assert!(h.state().prefs.plugins.everywhere.contains("docs"));
     assert!(!h.state().needs_approval(&h.state().plugins.installed[0]));
     assert_eq!(store.list()[0].description, "Answers from the docs.");
+    let server = &store.list()[0].servers[0];
+    assert_eq!(server.tools.len(), 2);
+    assert_eq!(server.off, BTreeSet::from(["set_alarm".to_string()]));
     let file = fs::read_to_string(store.list()[0].dir.join(".mcp.json")).unwrap();
     assert!(!file.contains("secret-1"), "{file}");
     assert_eq!(
@@ -356,6 +374,68 @@ fn a_server_from_the_list_is_set_up_step_by_step() {
     assert!(!h.state().enabled("docs"));
     h.state_mut().prefs.plugins.forget("docs");
     assert!(h.state().prefs.plugins.everywhere.is_empty());
+}
+
+#[test]
+fn the_tools_that_are_on_are_measured_against_the_model() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let servers = servers_in("https://tools.example/mcp").unwrap();
+    let plugin = store.connect("many", &servers).unwrap();
+    let server = plugin.servers[0].spec.name.clone();
+    let tools: Vec<ToolInfo> = (1..=30)
+        .map(|n| ToolInfo {
+            name: format!("tool_{n}"),
+            title: format!("Tool {n}"),
+            description: format!("Does thing {n}."),
+            tokens: 100,
+        })
+        .collect();
+    store.saw_tools("many", &server, &tools).unwrap();
+
+    let mut h = crate::app::ui_tests::demo_with_config(project.path());
+    h.state_mut().prefs.profile = Some("gpt-oss-20b".into());
+    let model = h
+        .state()
+        .tool_model()
+        .expect("the sample config has a model");
+    assert_eq!(model.room.tools, Some(25), "{}", model.name);
+    h.state_mut().plugins = Manager::new(Some(Store::at(home.path())));
+    let on = &mut h.state_mut().prefs.plugins.enabled;
+    on.entry(project.path().to_path_buf())
+        .or_default()
+        .insert("many".into());
+    h.state_mut().show_plugins();
+    frames(&mut h, 3);
+    // Thirty is more than a model of 20B handles well.
+    let room = model.room.tokens;
+    h.get_by_label_contains(&format!("30 tools on, about 3000 of the {room} tokens"));
+    h.get_by_label_contains("handles about 25 tools well");
+    // The suggested ones would fit by themselves, not with all thirty.
+    let badges =
+        |h: &egui_kittest::Harness<'_, App>, text: &str| h.query_all_by_label(text).count();
+    assert!(badges(&h, "Fits with fewer tools on") > 0);
+    assert_eq!(badges(&h, "Fits this model"), 0);
+    picture(&mut h, "tool-meter");
+
+    h.state_mut().plugins.selected = Some("many".into());
+    frames(&mut h, 3);
+    h.get_by_label_contains("30 of 30 tools on");
+    h.get_by_label("All off").click();
+    frames(&mut h, 3);
+    h.get_by_label_contains("0 of 30 tools on");
+    h.get_by_label("Tool 1").click();
+    frames(&mut h, 3);
+    h.get_by_label_contains("1 of 30 tools on, about 100 tokens");
+    assert_eq!(store.list()[0].servers[0].off.len(), 29);
+
+    h.state_mut().plugins.selected = None;
+    frames(&mut h, 3);
+    h.get_by_label_contains("1 tool on, about 100 of the");
+    assert!(h.query_by_label_contains("handles about").is_none());
+    assert!(badges(&h, "Fits this model") > 0);
+    assert_eq!(badges(&h, "Fits with fewer tools on"), 0);
 }
 
 #[test]

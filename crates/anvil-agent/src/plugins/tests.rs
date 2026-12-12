@@ -718,6 +718,54 @@ fn a_tool_server_is_ready_to_connect_and_asks_again_when_it_changes() {
     assert_eq!(now(&changed), Standing::Changed);
 }
 
+#[test]
+fn a_servers_tools_are_remembered_and_switched_off_without_a_new_yes() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let servers = servers_in("uvx mcp-server-time").unwrap();
+    let plugin = store.connect("clock", &servers).unwrap();
+    assert!(plugin.servers[0].tools.is_empty());
+    let tool = |name: &str, tokens| ToolInfo {
+        name: name.into(),
+        title: name.replace('_', " "),
+        description: String::new(),
+        tokens,
+    };
+    let tools = [tool("get_time", 120), tool("convert_time", 200)];
+    let seen = store.saw_tools("clock", "time", &tools).unwrap();
+    assert_eq!(seen.servers[0].tools, tools);
+
+    let off = BTreeSet::from(["convert_time".to_string()]);
+    let switched = store.switch_off("clock", "time", &off).unwrap();
+    let server = &store.list()[0].servers[0];
+    assert_eq!(server.off, off);
+    assert_eq!(switched.servers[0], *server);
+    let on: fit::Load = server.tools_on().collect();
+    assert_eq!(
+        on,
+        fit::Load {
+            tools: 1,
+            tokens: 120
+        }
+    );
+    // It's in Anvil's record of the plugin, not its files: what you allowed
+    // stays allowed.
+    assert_eq!(server.fingerprint, plugin.servers[0].fingerprint);
+    assert!(!store.edited("clock"));
+    let record = fs::read_to_string(home.path().join("plugins/clock.json")).unwrap();
+    assert!(record.contains("convert_time"), "{record}");
+
+    // All on and never tried: nothing's left to remember.
+    store.switch_off("clock", "time", &BTreeSet::new()).unwrap();
+    store.saw_tools("clock", "time", &[]).unwrap();
+    let record = fs::read_to_string(home.path().join("plugins/clock.json")).unwrap();
+    assert!(!record.contains("servers"), "{record}");
+    assert!(matches!(
+        store.switch_off("gone", "time", &off),
+        Err(PluginError::Missing(_))
+    ));
+}
+
 #[tokio::test]
 async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
     let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {
@@ -740,6 +788,7 @@ async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
         }],
         folders: None,
         tools: None,
+        tokens: None,
         note: None,
         example: "What's new?".into(),
         page: "https://a.example".into(),

@@ -17,6 +17,7 @@
 //! - `keys`: the keys servers need, in the system's key store.
 
 pub mod catalog;
+pub mod fit;
 pub mod keys;
 mod pasted;
 mod run;
