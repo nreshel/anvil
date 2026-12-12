@@ -97,6 +97,28 @@ impl Command {
         }
     }
 
+    /// Only there in Developer mode: the side panel, files, the changes and
+    /// the coding modes.
+    pub fn for_developers(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            TogglePanel
+                | ShowChanges
+                | ShowFiles
+                | ShowTerminal
+                | ShowSetup
+                | GoToFile
+                | SaveFile
+                | Apply
+                | Discard
+                | UndoApply
+                | ModeAsk
+                | ModeAgent
+                | ModeAuto
+        )
+    }
+
     /// The keys that do the same, without the palette.
     pub fn shortcut(self) -> Option<String> {
         let letter = match self {

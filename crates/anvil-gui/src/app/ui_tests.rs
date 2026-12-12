@@ -1271,3 +1271,72 @@ fn a_selection_holds_while_you_scroll_and_shift_click() {
     picture(&mut h, "select-3-back-up");
     assert!(copied(&mut h).contains("Paragraph 77 of the answer"));
 }
+
+#[test]
+fn without_developer_mode_anvil_is_an_everyday_assistant() {
+    use egui::accesskit::Role;
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    // Anvil's own folder: made when it's first needed.
+    let own = home.path().join("workspace");
+    let mut h = demo(project.path());
+    h.state_mut().own = own.clone();
+    frames(&mut h, 3);
+    // A folder named at the start is a project: Developer mode.
+    assert!(h.state().prefs.developer);
+    h.get_by_role_and_label(Role::ComboBox, "Project");
+    h.get_by_label("Side panel");
+
+    // Switched off in Settings: what's for developers goes.
+    h.state_mut().settings_open = true;
+    frames(&mut h, 3);
+    h.get_by_label("Verify command");
+    h.get_by_role_and_label(Role::Switch, "Developer mode")
+        .click();
+    frames(&mut h, 3);
+    assert!(!h.state().prefs.developer);
+    assert!(h.query_by_label("Verify command").is_none());
+    assert!(h.query_by_label("Coding model").is_none());
+    h.get_by_label("Theme");
+    picture(&mut h, "everyday-settings");
+    h.state_mut().settings_open = false;
+    frames(&mut h, 3);
+    assert_eq!(h.state().prefs.project.as_ref(), Some(&own));
+    assert!(own.is_dir());
+    h.get_by_label("How can Anvil help?");
+    h.get_by_label("Help me plan my week");
+    assert!(h.query_by_label("Side panel").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, "Project")
+            .is_none()
+    );
+    assert!(h.query_by_label_contains("@ pins a file").is_none());
+    // The assistant decides how to answer, and asks before any command.
+    assert_eq!(h.state().mode(), super::Mode::Auto);
+    assert!(h.query_by_label("Agent").is_none());
+    picture(&mut h, "everyday-home");
+    // The side panel's keys and commands do nothing now.
+    let ctx = h.ctx.clone();
+    h.state_mut().run(crate::palette::Command::ShowFiles, &ctx);
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Side panel").is_none());
+
+    // A chat works in Anvil's own folder, with no project to pick.
+    h.state_mut().composer = "Help me plan my week".into();
+    h.get_by_label("Send").click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().tasks[0].project, own);
+    h.state_mut().tasks[0].stop();
+
+    // Back on: projects again, and Anvil's own folder is "No project".
+    h.state_mut().set_developer(true);
+    frames(&mut h, 3);
+    let picker = h.get_by_role_and_label(Role::ComboBox, "Project");
+    picker.click();
+    frames(&mut h, 3);
+    picture(&mut h, "developer-projects");
+    assert_eq!(h.state().place_name(&own), "No project");
+    assert_eq!(
+        h.state().place_name(project.path()),
+        super::folder_name(project.path())
+    );
+}

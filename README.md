@@ -371,6 +371,26 @@ cargo run -p anvil-gui -- --demo     # a scripted run with fake events: no model
 cargo run -p anvil-gui               # the real thing, on the current folder
 ```
 
+### Everyday assistant, or Developer mode
+
+**Developer mode**, a switch in Settings, decides what the window shows:
+
+- **Off**, Anvil is an everyday assistant. Chats need no project folder: they work in Anvil's
+  own folder (`~/.anvil/model-setup/workspace`, where a first start outside a project puts you
+  too). There's no mode to pick: Anvil answers in words, or uses tools when a message needs
+  them (as Auto does), with the everyday model, and asks before it changes anything or runs any
+  command. There's no sandbox, side panel, file browser or terminal, and Settings shows only
+  what everyone needs. Plugins have one switch each, **Use it**; tool servers come from the
+  suggested list and the MCP Registry.
+- **On**, everything below is there: projects, the modes, the sandbox and its changes, files,
+  the terminal, the agent's settings, and pasting a tool server's settings. **No project** in the
+  project list goes back to Anvil's own folder.
+
+It's off for someone new, and on for anyone who used Anvil before there was a switch, who
+starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
+Switching keeps everything: chats from projects wait in the list until Developer mode is on
+again.
+
 Type what you want done and press Enter. Under the text you pick
 the mode (**Chat** only talks, and offers to switch when you want something done; **Ask**
 only reads, **Agent** edits and asks before commands, **Auto** runs the allowed commands too). In

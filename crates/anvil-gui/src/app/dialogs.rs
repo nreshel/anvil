@@ -265,7 +265,10 @@ impl App {
                 });
             line(ui);
 
-            let found = palette::matching(&palette.query);
+            let mut found = palette::matching(&palette.query);
+            if !self.prefs.developer {
+                found.retain(|(command, _)| !command.for_developers());
+            }
             let (up, down, enter) = ui.input(|input| {
                 (
                     input.key_pressed(Key::ArrowUp),
@@ -402,7 +405,6 @@ impl App {
         config_path: Option<&Path>,
         defaults: Option<&(u32, String)>,
     ) {
-        let t = theme::of(ui);
         if cfg!(any(target_os = "macos", windows)) && !self.demo {
             widgets::section(ui, "Models");
             ui.add_space(6.0);
@@ -442,6 +444,19 @@ impl App {
         });
 
         ui.add_space(14.0);
+        widgets::section(ui, "Developer mode");
+        ui.add_space(6.0);
+        let mut on = self.prefs.developer;
+        let help = "Projects, the coding modes, a sandbox to review, files and a terminal";
+        setting(ui, "Developer mode", help, |ui| {
+            widgets::switch(ui, &mut on, "Developer mode");
+        });
+        if on != self.prefs.developer {
+            self.set_developer(on);
+        }
+        let prefs = &mut self.prefs;
+
+        ui.add_space(14.0);
         if let Some((config, _)) = &self.config
             && let Some(route) = &config.route
         {
@@ -456,12 +471,69 @@ impl App {
                     config,
                 );
             });
-            divider(ui);
-            setting(ui, "Coding model", "Code changes and tests", |ui| {
-                role_picker(ui, "Coding model", &mut prefs.coding, &route.coding, config);
-            });
+            if prefs.developer {
+                divider(ui);
+                setting(ui, "Coding model", "Code changes and tests", |ui| {
+                    role_picker(ui, "Coding model", &mut prefs.coding, &route.coding, config);
+                });
+            }
             ui.add_space(14.0);
         }
+        if prefs.developer {
+            self.agent_settings(ui, defaults);
+        }
+        self.web_settings(ui);
+
+        let prefs = &mut self.prefs;
+        if prefs.developer {
+            commands_that_never_ask(ui, &mut prefs.always);
+        }
+        if !prefs.plugins.tools.is_empty() {
+            ui.add_space(14.0);
+            widgets::section(ui, "Plugin tools that never ask");
+            ui.add_space(6.0);
+        }
+        prefs.plugins.tools.retain(|key| {
+            let mut keep = true;
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(ui, Icon::Trash, "Ask about this tool again").clicked()
+                    {
+                        keep = false;
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        // "time/clock/get_time", without the hash behind it.
+                        let name = key.rsplit_once(' ').map_or(key.as_str(), |(name, _)| name);
+                        let text = RichText::new(name).monospace();
+                        ui.add(Label::new(text).truncate());
+                    });
+                });
+            });
+            keep
+        });
+
+        if !self.prefs.developer {
+            ui.add_space(10.0);
+            return;
+        }
+        ui.add_space(14.0);
+        widgets::section(ui, "Configuration");
+        ui.add_space(6.0);
+        let help = config_path.map_or("Not found".to_string(), |path| path.display().to_string());
+        setting(ui, "anvil.toml", &help, |ui| {
+            if let Some(path) = config_path
+                && ui.button("Open").clicked()
+            {
+                super::open_file(path);
+            }
+        });
+        ui.add_space(10.0);
+    }
+
+    /// The coding agent's settings, for Developer mode.
+    fn agent_settings(&mut self, ui: &mut Ui, defaults: Option<&(u32, String)>) {
+        let t = theme::of(ui);
+        let prefs = &mut self.prefs;
         widgets::section(ui, "Agent");
         ui.add_space(6.0);
         let default = defaults.map_or(30, |(steps, _)| *steps);
@@ -503,71 +575,38 @@ impl App {
         });
 
         ui.add_space(14.0);
-        self.web_settings(ui);
-
-        let prefs = &mut self.prefs;
-        ui.add_space(14.0);
-        widgets::section(ui, "Commands that never ask");
-        ui.add_space(6.0);
-        let mut remove = None;
-        for (index, command) in prefs.always.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(ui, Icon::Trash, "Ask about this one again").clicked() {
-                        remove = Some(index);
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let text = RichText::new(command).monospace();
-                        ui.add(Label::new(text).truncate());
-                    });
-                });
-            });
-        }
-        if let Some(index) = remove {
-            prefs.always.remove(index);
-        }
-        if prefs.always.is_empty() {
-            let text = "None. \"Always allow\" on a command's card adds it here.";
-            ui.label(RichText::new(text).size(13.0).color(t.text_3));
-        }
-
-        if !prefs.plugins.tools.is_empty() {
-            ui.add_space(14.0);
-            widgets::section(ui, "Plugin tools that never ask");
-            ui.add_space(6.0);
-        }
-        prefs.plugins.tools.retain(|key| {
-            let mut keep = true;
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(ui, Icon::Trash, "Ask about this tool again").clicked()
-                    {
-                        keep = false;
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        // "time/clock/get_time", without the hash behind it.
-                        let name = key.rsplit_once(' ').map_or(key.as_str(), |(name, _)| name);
-                        let text = RichText::new(name).monospace();
-                        ui.add(Label::new(text).truncate());
-                    });
-                });
-            });
-            keep
-        });
-
-        ui.add_space(14.0);
-        widgets::section(ui, "Configuration");
-        ui.add_space(6.0);
-        let help = config_path.map_or("Not found".to_string(), |path| path.display().to_string());
-        setting(ui, "anvil.toml", &help, |ui| {
-            if let Some(path) = config_path
-                && ui.button("Open").clicked()
-            {
-                super::open_file(path);
-            }
-        });
-        ui.add_space(10.0);
     }
+}
+
+/// The commands you said always to allow, each with a way to take it back.
+fn commands_that_never_ask(ui: &mut Ui, always: &mut Vec<String>) {
+    let t = theme::of(ui);
+    ui.add_space(14.0);
+    widgets::section(ui, "Commands that never ask");
+    ui.add_space(6.0);
+    let mut remove = None;
+    for (index, command) in always.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_button(ui, Icon::Trash, "Ask about this one again").clicked() {
+                    remove = Some(index);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let text = RichText::new(command).monospace();
+                    ui.add(Label::new(text).truncate());
+                });
+            });
+        });
+    }
+    if let Some(index) = remove {
+        always.remove(index);
+    }
+    if always.is_empty() {
+        let text = "None. \"Always allow\" on a command's card adds it here.";
+        ui.label(RichText::new(text).size(13.0).color(t.text_3));
+    }
+
+    ui.add_space(14.0);
 }
 
 /// A setting: its name and what it does on the left, its control on the

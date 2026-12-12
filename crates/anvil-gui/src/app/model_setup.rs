@@ -300,6 +300,10 @@ impl App {
                             } else {
                                 Mode::Agent
                             };
+                            // A model for code: you write code.
+                            if setup.purpose == Purpose::Coding {
+                                self.prefs.developer = true;
+                            }
                             setup.passed = Some(format!(
                                 "{}\n\nIn the model list it's called {}.",
                                 verified.summary,

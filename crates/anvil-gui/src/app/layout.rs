@@ -35,6 +35,13 @@ const IDEAS: [&str; 4] = [
     "Find a bug and fix it",
     "Add a test for ",
 ];
+/// The same, for the everyday assistant.
+const EVERYDAY_IDEAS: [&str; 4] = [
+    "Help me plan my week",
+    "Make a packing list for ",
+    "Write an email that says ",
+    "Explain simply: ",
+];
 
 /// The least the thread and the side panel can do with.
 const THREAD_MIN: f32 = 420.0;
@@ -84,7 +91,7 @@ impl App {
         let on_task = self.current.is_some_and(|index| index < self.tasks.len());
         let room = ui.available_width();
         self.narrow = room < THREAD_MIN + PANEL_MIN;
-        if !self.narrow && !self.plugins.open {
+        if !self.narrow && !self.plugins.open && self.prefs.developer {
             let mut show = *self.panel_shown();
             egui::Panel::right("side-panel")
                 .resizable(true)
@@ -103,7 +110,7 @@ impl App {
             .show(ui, |ui| {
                 if self.plugins.open {
                     self.plugin_page(ui);
-                } else if self.narrow && self.panel_over {
+                } else if self.narrow && self.panel_over && self.prefs.developer {
                     self.workspace_panel(ui);
                 } else if on_task {
                     self.task(ui, ctx);
@@ -138,7 +145,12 @@ impl App {
                     self.news(ui);
                     self.composer(ui, ctx);
                     ui.add_space(6.0);
-                    hints(ui, "@ pins a file  ·  Enter sends  ·  Shift+Enter for a new line  ·  Esc stops");
+                    let keys = "Enter sends  ·  Shift+Enter for a new line  ·  Esc stops";
+                    if self.prefs.developer {
+                        hints(ui, &format!("@ pins a file  ·  {keys}"));
+                    } else {
+                        hints(ui, keys);
+                    }
                 });
             });
         self.thread(ui);
@@ -233,6 +245,14 @@ impl App {
     /// waits in there. For a right-to-left layout.
     fn corner(&mut self, ui: &mut Ui) -> Option<Command> {
         let t = theme::of(ui);
+        let every = format!("Every command ({})", keys('K'));
+        // The side panel is for developers.
+        if !self.prefs.developer {
+            if widgets::icon_button(ui, Icon::Search, &every).clicked() {
+                self.palette = Some(Palette::default());
+            }
+            return None;
+        }
         let shown = *self.panel_shown();
         let (added, removed) = match self.current.and_then(|index| self.tasks.get(index)) {
             Some(task) => task.review.totals(),
@@ -254,7 +274,6 @@ impl App {
             .inner
             .on_hover_text(format!("Show or hide the side panel ({})", keys('B')));
         widgets::name_widget(&toggle, egui::Role::Button, "Side panel");
-        let every = format!("Every command ({})", keys('K'));
         if widgets::icon_button(ui, Icon::Search, &every).clicked() {
             self.palette = Some(Palette::default());
         }
@@ -303,8 +322,11 @@ impl App {
             command = Some(Command::NewTask);
         }
         ui.add_space(16.0);
-        self.project_picker(ui);
-        ui.add_space(16.0);
+        // Chats need no project without Developer mode.
+        if self.prefs.developer {
+            self.project_picker(ui);
+            ui.add_space(16.0);
+        }
         self.task_list(ui);
         if let Some(command) = command {
             self.run(command, ctx);
@@ -320,7 +342,7 @@ impl App {
             .prefs
             .project
             .as_deref()
-            .map_or("none".to_string(), folder_name);
+            .map_or("none".to_string(), |project| self.place_name(project));
         let mut chosen = None;
         let picker = widgets::picker("project")
             .selected_text(shown)
@@ -328,7 +350,19 @@ impl App {
             .truncate()
             .show_ui(ui, |ui| {
                 ui.set_min_width(240.0);
-                for project in &self.prefs.projects {
+                // Anvil's own folder: chats about anything.
+                let own = self.prefs.project.as_ref() == Some(&self.own);
+                let none = Button::selectable(own, "No project").right_text(
+                    RichText::new("everyday chats")
+                        .size(12.0)
+                        .color(theme::of(ui).text_3),
+                );
+                if ui.add(none).clicked() {
+                    chosen = std::fs::create_dir_all(&self.own)
+                        .is_ok()
+                        .then(|| self.own.clone());
+                }
+                for project in self.prefs.projects.iter().filter(|p| **p != self.own) {
                     let current = self.prefs.project.as_ref() == Some(project);
                     let item = Button::selectable(current, folder_name(project)).right_text(
                         RichText::new(parent_name(project))
@@ -375,16 +409,23 @@ impl App {
                 });
             }
         });
-        if self.tasks.is_empty() {
+        // Without Developer mode, only the chats that need no project.
+        let shown = |task: &&Task| self.prefs.developer || task.project == self.own;
+        let count = self.tasks.iter().filter(shown).count();
+        if count == 0 {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                let text = "Nothing yet. Describe a task to start one.";
+                let text = if self.prefs.developer {
+                    "Nothing yet. Describe a task to start one."
+                } else {
+                    "Nothing yet. Ask something to start one."
+                };
                 ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_3)).wrap());
             });
             return;
         }
         let mut projects: Vec<PathBuf> = Vec::new();
-        for task in &self.tasks {
+        for task in self.tasks.iter().filter(shown) {
             if !projects.contains(&task.project) {
                 projects.push(task.project.clone());
             }
@@ -400,7 +441,7 @@ impl App {
                 if grouped {
                     let id = ui.make_persistent_id(project);
                     open = ui.data(|data| data.get_temp(id)).unwrap_or(true);
-                    let name = folder_name(project);
+                    let name = self.place_name(project);
                     let (header, ()) = widgets::row(ui, false, 26.0, &name, |ui| {
                         let icon = if open {
                             Icon::ChevronDown
@@ -508,23 +549,36 @@ impl App {
                 ui.add_space(18.0);
             }
             ui.vertical_centered(|ui| {
-                ui.label(theme::semibold("What should Anvil do?").size(26.0));
-                ui.add_space(4.0);
-                let project = self
-                    .prefs
-                    .project
-                    .as_deref()
-                    .map_or("no project yet".to_string(), folder_name);
-                let mode = self.prefs.mode;
-                let text = format!("in `{project}`  ·  {}", mode.help());
-                ui.add(Label::new(widgets::inline_code(ui, &text, 13.5, t.text_2)).wrap());
+                if self.prefs.developer {
+                    ui.label(theme::semibold("What should Anvil do?").size(26.0));
+                    ui.add_space(4.0);
+                    let project = self
+                        .prefs
+                        .project
+                        .as_deref()
+                        .map_or("no project yet".to_string(), |p| self.place_name(p));
+                    let mode = self.prefs.mode;
+                    let text = format!("in `{project}`  ·  {}", mode.help());
+                    ui.add(Label::new(widgets::inline_code(ui, &text, 13.5, t.text_2)).wrap());
+                } else {
+                    ui.label(theme::semibold("How can Anvil help?").size(26.0));
+                    ui.add_space(4.0);
+                    let text = "Ask a question, plan something, or get help writing. It asks \
+                                before it changes anything.";
+                    ui.add(Label::new(RichText::new(text).size(13.5).color(t.text_2)).wrap());
+                }
             });
             ui.add_space(22.0);
             self.news(ui);
             self.composer(ui, ctx);
             ui.add_space(14.0);
             let mut idea = None;
-            let chips = IDEAS.map(|text| {
+            let ideas = if self.prefs.developer {
+                IDEAS
+            } else {
+                EVERYDAY_IDEAS
+            };
+            let chips = ideas.map(|text| {
                 // One that ends with a space wants you to finish it.
                 let shown = match text.strip_suffix(' ') {
                     Some(start) => format!("{start}…"),
@@ -537,7 +591,7 @@ impl App {
                 .iter()
                 .map(|(_, label)| text_width(ui, label) + 24.0)
                 .sum();
-            let wide = wide + 8.0 * (IDEAS.len() - 1) as f32;
+            let wide = wide + 8.0 * (ideas.len() - 1) as f32;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 ui.spacing_mut().button_padding.x = 12.0;
@@ -558,7 +612,12 @@ impl App {
                 cursor_to_end(ctx, &self.composer);
             }
             ui.add_space(20.0);
-            let text = "@ pins a file  ·  Enter sends  ·  Shift+Enter for a new line";
+            let text = "Enter sends  ·  Shift+Enter for a new line";
+            let text = if self.prefs.developer {
+                format!("@ pins a file  ·  {text}")
+            } else {
+                text.to_string()
+            };
             hints(ui, &format!("{text}  ·  {} commands", keys('K')));
         });
         let used = ui.cursor().top() - top;
@@ -630,8 +689,10 @@ impl App {
                     .show(ui, |ui| {
                         let hint = if self.current.is_some() {
                             "Send a follow-up…"
-                        } else {
+                        } else if self.prefs.developer {
                             "Describe a task…"
+                        } else {
+                            "Ask anything…"
                         };
                         let hint = RichText::new(hint).color(t.text_3);
                         let field = TextEdit::multiline(&mut self.composer)
@@ -690,7 +751,10 @@ impl App {
         let config = self.config.as_ref();
         let chat = config.is_some_and(|(config, _)| super::from_setup(config, Purpose::Chat));
         let choices = if chat { &modes[..] } else { &modes[1..] };
-        widgets::segmented(ui, &mut self.prefs.mode, choices);
+        // The assistant decides for itself without Developer mode.
+        if self.prefs.developer {
+            widgets::segmented(ui, &mut self.prefs.mode, choices);
+        }
         self.model_picker(ui);
     }
 

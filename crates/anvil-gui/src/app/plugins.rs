@@ -356,6 +356,22 @@ impl App {
         let Some(project) = self.prefs.project.as_ref() else {
             return;
         };
+        // Without Developer mode there's one place: on is on.
+        if !self.prefs.developer {
+            let mut on = self.enabled(name);
+            if widgets::switch(ui, &mut on, &format!("Enable {name}")).changed() {
+                let plugins = &mut self.prefs.plugins;
+                let here = plugins.enabled.entry(project.clone()).or_default();
+                if on {
+                    here.insert(name.into());
+                } else {
+                    here.remove(name);
+                    plugins.everywhere.remove(name);
+                    self.stop_servers(name);
+                }
+            }
+            return;
+        }
         if self.prefs.plugins.everywhere.contains(name) {
             let switch = ui.add_enabled_ui(false, |ui| {
                 widgets::switch(ui, &mut true, &format!("Enable {name}"))
@@ -691,12 +707,15 @@ impl App {
         ui.weak(format!("{}{version}{tokens}", p.origin.shown()));
         ui.horizontal_wrapped(|ui| {
             self.plugin_switch(ui, &p.name);
-            if let Some(project) = self.prefs.project.as_deref() {
-                ui.label(format!("Use in {}", folder_name(project)));
+            if !self.prefs.developer {
+                ui.label("Use it");
+            } else if let Some(project) = self.prefs.project.as_deref() {
+                ui.label(format!("Use in {}", self.place_name(project)));
             }
             let everywhere = &mut self.prefs.plugins.everywhere;
             let mut on = everywhere.contains(&p.name);
-            if ui.checkbox(&mut on, "In every project").changed() {
+            // Projects are for developers.
+            if self.prefs.developer && ui.checkbox(&mut on, "In every project").changed() {
                 if on {
                     everywhere.insert(p.name.clone());
                 } else {
@@ -1016,9 +1035,13 @@ impl App {
                             }
                         });
                         ui.add_space(12.0);
-                        ui.label("Tool server (MCP)");
-                        connect = ui.button("Connect a tool server…").clicked();
-                        ui.add_space(12.0);
+                        // Pasting a server's settings is for developers: the
+                        // suggested ones and the registry's are set up for you.
+                        if self.prefs.developer {
+                            ui.label("Tool server (MCP)");
+                            connect = ui.button("Connect a tool server…").clicked();
+                            ui.add_space(12.0);
+                        }
                         ui.label("Create a plugin with a starter skill");
                         ui.horizontal(|ui| {
                             ui.add(TextEdit::singleline(name).hint_text("Plugin name"));
@@ -1119,7 +1142,7 @@ impl App {
                         } else if let Some(project) = self.prefs.project.as_deref() {
                             ui.label(format!(
                                 "Install and enable in {}. Hooks and tool servers ask for approval.",
-                                folder_name(project)
+                                self.place_name(project)
                             ));
                         }
                         ui.horizontal(|ui| {

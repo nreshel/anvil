@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 
 use super::tools::{meter, tool_list};
 use super::{Dialog, Finished};
-use crate::app::{App, Mode, dialogs, folder_name};
+use crate::app::{App, Mode, dialogs};
 use crate::theme;
 use crate::widgets::{self, Icon, Tone};
 
@@ -148,7 +148,8 @@ impl App {
         let mut setup = Setup::new(entry);
         setup.keys = keys;
         setup.name = name;
-        setup.everywhere = self.prefs.project.is_none();
+        // Without Developer mode there are no projects: it's on for you.
+        setup.everywhere = self.prefs.project.is_none() || !self.prefs.developer;
         self.look_for_program(ctx, &mut setup);
         self.plugins.dialog = Some(Dialog::Setup(Box::new(setup)));
     }
@@ -317,12 +318,16 @@ impl App {
             if self.try_step(ui, setup) {
                 asked = Asked::Try;
             }
-            heading(ui, "Where it's on");
-            if let Some(project) = self.prefs.project.as_deref() {
-                let here = format!("Only in {}", folder_name(project));
-                ui.radio_value(&mut setup.everywhere, false, here);
+            if self.prefs.developer {
+                heading(ui, "Where it's on");
+                if let Some(project) = self.prefs.project.as_deref() {
+                    let here = format!("Only in {}", self.place_name(project));
+                    ui.radio_value(&mut setup.everywhere, false, here);
+                }
+                ui.radio_value(&mut setup.everywhere, true, "In every project");
+            } else {
+                heading(ui, "How it runs");
             }
-            ui.radio_value(&mut setup.everywhere, true, "In every project");
             ui.checkbox(&mut setup.keep, "Keep it running between messages")
                 .on_hover_text(super::KEEP_HELP);
             ui.horizontal(|ui| {
