@@ -696,3 +696,134 @@ fn the_tool_to_add_a_plugin_is_offered_when_one_is_wanted() {
     ));
     assert!(wants_a_plugin("I want a plugin that quizzes me", ""));
 }
+
+/// The everyday assistant, with the clock plugin's tools or none.
+async fn assist(plugin: Option<Plugin>, answers: Answers, replies: Vec<ChatResponse>) -> Run {
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(replies);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_plugins(plugin.into_iter().collect(), BTreeMap::new())
+        .with_context("User: Hi\n\nAssistant: Hello!".into(), String::new())
+        .as_assistant(true);
+    listen(agent, "What time is it in Delft?", requests, answers).await
+}
+
+#[tokio::test]
+async fn the_assistant_answers_in_words_and_has_none_of_the_projects_tools() {
+    let run = assist(None, yes(), vec![says("Around noon, I'd guess.")]).await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 done",
+            "done Finished { summary: \"Around noon, I'd guess.\" }"
+        ]
+    );
+    // No tools: no question about them, only the answer, in words.
+    assert_eq!(run.requests.len(), 1);
+    assert_eq!(run.requests[0].output, anvil_llm::Output::Text);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.starts_with("You are Anvil, a personal assistant."),
+        "{system}"
+    );
+    assert!(!system.contains("coding agent") && !system.contains("read_file"));
+    let asked = run.told(0);
+    assert!(
+        asked.starts_with("Previous conversation:\nUser: Hi"),
+        "{asked}"
+    );
+    assert!(asked.ends_with("What time is it in Delft?"), "{asked}");
+}
+
+#[tokio::test]
+async fn the_assistant_uses_a_plugins_tool_then_answers_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = plugin(dir.path(), &clock().start().unwrap());
+    let run = assist(
+        Some(plugin),
+        yes(),
+        vec![
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            says(r#"{"tool": "answer"}"#),
+            says("It's 12:00 in Delft."),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "hook? when a task starts",
+            "Starting clock…",
+            "clock is ready: 2 tools",
+            "step 1 clock__get_time",
+            "approval clock__get_time",
+            "result clock__get_time ok",
+            "step 2 done",
+            "done Finished { summary: \"It's 12:00 in Delft.\" }",
+        ]
+    );
+    // Its choices: the plugin's tools, or to answer. Not the project's.
+    assert_eq!(
+        offered(&run, 0),
+        ["clock__get_time", "clock__set_alarm", "answer"]
+    );
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("From the plugins the user turned on: clock__get_time, clock__set_alarm"),
+        "{system}"
+    );
+    assert!(run.told(0).ends_with(crate::prompt::USE_A_TOOL));
+    assert!(run.told(1).contains("It's 12:00 in \"Delft\"."));
+    assert!(run.told(1).ends_with(crate::prompt::USE_ANOTHER));
+    // The answer: in words, with what the tool said in front of it.
+    assert_eq!(run.requests[2].output, anvil_llm::Output::Text);
+    let last = run.told(2);
+    assert!(last.contains("It's 12:00 in \"Delft\"."), "{last}");
+    assert!(last.ends_with(crate::prompt::ANSWER_WITH_RESULTS), "{last}");
+}
+
+#[tokio::test]
+async fn the_assistant_answers_without_a_tool_you_said_no_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = clock();
+    let plugin = plugin(dir.path(), &fake.start().unwrap());
+    let answers = Answers {
+        refuse_tools: true,
+        ..yes()
+    };
+    let run = assist(
+        Some(plugin),
+        answers,
+        vec![
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            // Asking for it again ends the tools: it answers.
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            says("I can't tell without the clock."),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.log[3..],
+        [
+            "step 1 clock__get_time",
+            "approval clock__get_time",
+            "result clock__get_time error",
+            "step 2 done",
+            "done Finished { summary: \"I can't tell without the clock.\" }",
+        ]
+    );
+    assert!(run.told(1).contains(crate::prompt::SAID_NO));
+    // Nothing was asked of the server but its list of tools.
+    assert!(
+        fake.asked()
+            .iter()
+            .all(|one| one.params["name"] != "get_time")
+    );
+    // What it answers from: the tool's refusal.
+    let last = run.told(2);
+    assert!(last.contains(crate::prompt::SAID_NO), "{last}");
+}

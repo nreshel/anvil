@@ -340,6 +340,59 @@ impl Extras {
         text
     }
 
+    /// What the assistant's system prompt says about them; empty if there
+    /// are none.
+    pub(crate) fn assistant_guidance(&self) -> String {
+        let mut text = String::new();
+        if self.web.is_some() {
+            text.push_str(prompt::ASSISTANT_WEB);
+        }
+        if self.store.is_some() {
+            text.push_str(prompt::ADD_PLUGIN);
+        }
+        if !self.offered.is_empty() {
+            let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
+            text.push_str(&prompt::assistant_tools(&names));
+        }
+        text
+    }
+
+    /// For the assistant: one of these tools, or None to answer now. None
+    /// at all when there are no tools to choose from.
+    pub(crate) fn choice_form(
+        &self,
+    ) -> Result<Option<Form<'_, Option<ToolCall>>>, StructuredError> {
+        let extra = self.offered.iter().map(|offered| offered.schema.clone());
+        let mut list: Vec<Value> = self.own_schemas().into_iter().chain(extra).collect();
+        if list.is_empty() {
+            return Ok(None);
+        }
+        list.push(json!({
+            "description": "Answer now: no tool is needed, or you have what you need.",
+            "type": "object",
+            "properties": {"tool": {"type": "string", "const": "answer"}},
+            "additionalProperties": false,
+            "required": ["tool"],
+        }));
+        let schema = json!({
+            "description": "A tool to use before you answer, or answer.",
+            "oneOf": list,
+        });
+        Ok(Some(Form::new("next", schema, |json| {
+            let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            if value["tool"] == "answer" {
+                return Ok(None);
+            }
+            // Only these: the project's own tools aren't the assistant's.
+            match self.read(json)? {
+                Action::Tool(
+                    call @ (ToolCall::Web(_) | ToolCall::Plugin(_) | ToolCall::Extra(_)),
+                ) => Ok(Some(call)),
+                _ => Err("Use one of the tools listed, or answer.".into()),
+            }
+        })))
+    }
+
     /// The schemas of the ones Anvil brings itself.
     fn own_schemas(&self) -> Vec<Value> {
         let web = self.web.as_ref().and_then(|_| schema_of::<WebCall>().ok());

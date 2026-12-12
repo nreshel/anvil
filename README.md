@@ -377,11 +377,13 @@ cargo run -p anvil-gui               # the real thing, on the current folder
 
 - **Off**, Anvil is an everyday assistant. Chats need no project folder: they work in Anvil's
   own folder (`~/.anvil/model-setup/workspace`, where a first start outside a project puts you
-  too). There's no mode to pick: Anvil answers in words, or uses tools when a message needs
-  them (as Auto does), with the everyday model, and asks before it changes anything or runs any
-  command. There's no sandbox, side panel, file browser or terminal, and Settings shows only
-  what everyone needs. Plugins have one switch each, **Use it**; tool servers come from the
-  suggested list and the MCP Registry.
+  too). There's no mode to pick, and no plan or steps to read: it answers in plain words, shown
+  as they arrive, with the everyday model. Before it answers it may use a tool or two: web
+  search, if the globe is on, and the tools of the plugins you turned on. Each asks you first,
+  unless you said to always allow it. It has none of the coding agent's tools (files and
+  commands), and says so when you ask for work on code. There's no sandbox, side panel, file
+  browser or terminal, and Settings shows only what everyone needs. Plugins have one switch
+  each, **Use it**; tool servers come from the suggested list and the MCP Registry.
 - **On**, everything below is there: projects, the modes, the sandbox and its changes, files,
   the terminal, the agent's settings, and pasting a tool server's settings. **No project** in the
   project list goes back to Anvil's own folder.

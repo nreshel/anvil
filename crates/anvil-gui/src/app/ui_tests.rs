@@ -1325,11 +1325,14 @@ fn without_developer_mode_anvil_is_an_everyday_assistant() {
     h.get_by_label("Send").click();
     frames(&mut h, 3);
     assert_eq!(h.state().tasks[0].project, own);
+    // The assistant's answer is a chat's: words, not a task's steps.
+    assert!(h.state().answers_in_words());
     h.state_mut().tasks[0].stop();
 
     // Back on: projects again, and Anvil's own folder is "No project".
     h.state_mut().set_developer(true);
     frames(&mut h, 3);
+    assert!(!h.state().answers_in_words());
     let picker = h.get_by_role_and_label(Role::ComboBox, "Project");
     picker.click();
     frames(&mut h, 3);

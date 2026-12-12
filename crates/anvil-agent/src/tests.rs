@@ -104,6 +104,8 @@ pub(crate) fn toolbox(project: &Path) -> Toolbox {
 #[derive(Clone, Default)]
 struct Answers {
     approve: bool,
+    /// Says no to the tools, but yes to the rest.
+    refuse_tools: bool,
     more_steps: bool,
     /// After failed checks that made no progress: let the model go on?
     keep_fixing: bool,
@@ -200,7 +202,9 @@ async fn listen(
                 format!("step {number} {}", json["tool"].as_str().unwrap())
             }
             AgentEvent::ApprovalNeeded { call, answer } => {
-                answer.send(answers.approve).unwrap();
+                answer
+                    .send(answers.approve && !answers.refuse_tools)
+                    .unwrap();
                 format!("approval {}", call.name())
             }
             AgentEvent::ToolResult { call, result } => {

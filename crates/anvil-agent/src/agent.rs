@@ -30,10 +30,12 @@ use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
-use crate::plugins::{Choice, Moment, Plugin, Store};
+use crate::plugins::{self, Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
 use crate::running::RunningServers;
+
+mod assistant;
 
 /// What may run without asking you (`[agent] approval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +153,11 @@ pub struct Agent<B> {
     kept: Option<RunningServers>,
     /// Web search and the plugins' tools, once the run has started.
     extras: Extras,
+    /// The everyday assistant: no plan or steps, and none of the project's
+    /// tools. See [`Agent::as_assistant`].
+    assistant: bool,
+    /// For the assistant: the plugins' skills, as a conversation has them.
+    skills: String,
 }
 
 /// What the verify command said.
@@ -216,6 +223,8 @@ impl<B: Backend> Agent<B> {
             store: None,
             kept: None,
             extras: Extras::default(),
+            assistant: false,
+            skills: String::new(),
         }
     }
 
@@ -254,6 +263,15 @@ impl<B: Backend> Agent<B> {
         }
         self.plugins = plugins;
         self.choices = choices;
+        self
+    }
+
+    /// Answers like an everyday assistant, not a coding agent: it may use
+    /// a tool or two (the web, the plugins' tools), then answers in plain
+    /// words, shown as they arrive. The project's tools (files, commands)
+    /// aren't offered. For Anvil without Developer mode.
+    pub fn as_assistant(mut self, on: bool) -> Self {
+        self.assistant = on;
         self
     }
 
@@ -317,11 +335,22 @@ impl<B: Backend> Agent<B> {
         if !self.plugins.is_empty() {
             let plugins = std::mem::take(&mut self.plugins);
             let choices = std::mem::take(&mut self.choices);
+            // The assistant can't read a skill's file: it gets them whole, as
+            // a conversation does, and none of the agent's offers to read one.
+            let (guidance, skills) = (
+                self.project.guidance.len(),
+                plugins::for_conversation(&plugins),
+            );
             let command = self
                 .project
                 .plug_in(plugins, choices, &task, &self.toolbox, events);
             if let Some(text) = command {
                 task = text;
+            }
+            if self.assistant {
+                self.skills = skills;
+                self.project.guidance.truncate(guidance);
+                self.project.at_hand.clear();
             }
         }
         let writable = self.settings.approval != Approval::ReadOnly;
@@ -355,7 +384,11 @@ impl<B: Backend> Agent<B> {
         // One cache for every token count of the run.
         let mut counts = TokenCounts::new();
         let tool_tokens = self.fit_tools(&task, &mut counts, events).await;
-        let result = self.work(&task, tool_tokens, counts, events, cancel).await;
+        let result = if self.assistant {
+            self.assist(&task, events, cancel).await
+        } else {
+            self.work(&task, tool_tokens, counts, events, cancel).await
+        };
         if writable
             && !cancel.is_cancelled()
             && let Ok(Outcome::Finished { summary }) = &result

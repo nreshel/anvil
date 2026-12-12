@@ -524,6 +524,12 @@ impl App {
         }
     }
 
+    /// A new task's answer is a chat's, in words, not a task's steps: in
+    /// Chat mode, and from the assistant.
+    fn answers_in_words(&self) -> bool {
+        self.mode() == Mode::Chat || !self.prefs.developer
+    }
+
     /// Switches Developer mode. Off, chats go to Anvil's own folder, and
     /// what's for developers is out of sight. Nothing is lost either way.
     pub(super) fn set_developer(&mut self, on: bool) {
@@ -914,28 +920,30 @@ impl App {
                 .map_err(|error| AgentError::Model(error.to_string()))?
             };
             // Chat answers in words. So does Auto when words will do: a coding
-            // agent's plan and steps only got in the way there.
+            // agent's plan and steps only got in the way there. Without
+            // Developer mode, the assistant decides for itself.
             let message = talk::Message {
                 task: &task_text,
                 earlier: &context,
                 attached: &attached.text,
                 project: &source,
             };
-            let talks = match prefs.mode {
-                Mode::Chat => true,
-                Mode::Auto => {
-                    talk::words_will_do(
-                        &client,
-                        &message,
-                        &plugins,
-                        &settings,
-                        stops_thinking,
-                        &cancel,
-                    )
-                    .await
-                }
-                Mode::Ask | Mode::Agent => false,
-            };
+            let talks = prefs.developer
+                && match prefs.mode {
+                    Mode::Chat => true,
+                    Mode::Auto => {
+                        talk::words_will_do(
+                            &client,
+                            &message,
+                            &plugins,
+                            &settings,
+                            stops_thinking,
+                            &cancel,
+                        )
+                        .await
+                    }
+                    Mode::Ask | Mode::Agent => false,
+                };
             if talks {
                 let hand_over = prefs.mode == Mode::Auto;
                 let web = prefs.web.search();
@@ -956,7 +964,8 @@ impl App {
                 .with_web(prefs.web.search())
                 .with_plugins(plugins, prefs.plugins.choices)
                 .with_store(new_plugins)
-                .with_running(servers);
+                .with_running(servers)
+                .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -965,7 +974,7 @@ impl App {
         let mut task = Task::start(text, project, sandbox, run, &self.handle, ctx);
         task.thread.items.extend(notes.into_iter().map(Item::Note));
         task.reads_only = self.mode().reads_only();
-        task.thread.plain = self.mode() == Mode::Chat;
+        task.thread.plain = self.answers_in_words();
         Ok(task)
     }
 
