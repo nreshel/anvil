@@ -38,6 +38,9 @@ pub struct Shape {
     /// How often a token goes through the layers. More than 1 for models that
     /// repeat some of them.
     pub passes: f64,
+    /// It has extra layers that guess the next few tokens ("multi-token
+    /// prediction"). The model then checks them all at once, which is faster.
+    pub mtp: bool,
 }
 
 impl Default for Shape {
@@ -50,6 +53,7 @@ impl Default for Shape {
             experts_used: 0.0,
             table_share: 0.0,
             passes: 1.0,
+            mtp: false,
         }
     }
 }
@@ -65,8 +69,9 @@ impl Shape {
 #[derive(Debug, Clone, Default)]
 pub struct About {
     pub name: Option<String>,
-    /// True for models that only compare or search texts.
-    pub searches: bool,
+    /// True for files you can't talk to: models that only compare or search
+    /// texts, and those that only guess ahead for another one.
+    pub helper: bool,
     /// How it's compressed: a number from llama.cpp's `llama_ftype`.
     pub file_type: Option<u64>,
     pub shape: Option<Shape>,
@@ -101,7 +106,7 @@ pub fn about(path: &Path) -> Option<About> {
         _ => None,
     };
     let kind = text("general.architecture")?;
-    let searches = ["bert", "embed", "t5encoder", "clip"]
+    let helper = ["bert", "embed", "t5encoder", "clip", "-assistant"]
         .iter()
         .any(|word| kind.contains(word))
         || values.contains_key(&format!("{kind}.pooling_type"));
@@ -111,7 +116,7 @@ pub fn about(path: &Path) -> Option<About> {
     };
     Some(About {
         name: text("general.name"),
-        searches,
+        helper,
         file_type,
         no_template: matches!(template, Ok(None)),
         brings_sampling,
@@ -132,8 +137,9 @@ fn shape(kind: &str, values: &BTreeMap<String, Value>) -> Option<Shape> {
         Value::List(list) => list.iter().max().copied(),
         Value::Text(_) => None,
     };
-    // Extra layers at the end that guess ahead: not used here.
-    let layers = number("block_count")?.checked_sub(number("nextn_predict_layers").unwrap_or(0))?;
+    // Extra layers at the end that guess ahead. `probe` counts their memory.
+    let ahead = number("nextn_predict_layers").unwrap_or(0);
+    let layers = number("block_count")?.checked_sub(ahead)?;
     if layers == 0 || layers > MAX_LIST {
         return None;
     }
@@ -205,6 +211,7 @@ fn shape(kind: &str, values: &BTreeMap<String, Value>) -> Option<Shape> {
         experts_used,
         table_share: 0.0,
         passes: repeats as f64 / layers as f64,
+        mtp: ahead > 0,
     })
 }
 
@@ -528,8 +535,8 @@ pub(super) mod tests {
         );
         assert_eq!(gemma.cache_per_token, 4 * 1024 * 2);
         assert_eq!(gemma.cache_fixed, 2 * 16 * 512 * 2 * (1024 + 512));
-        // Qwen 3.8: three of four layers keep a summary, and the last one,
-        // which guesses ahead, isn't used.
+        // Qwen 3.8: three of four layers keep a summary, and the last one only
+        // guesses ahead.
         let qwen = shape(
             "qwen35",
             &[
@@ -544,6 +551,7 @@ pub(super) mod tests {
             ],
         );
         assert_eq!((qwen.cache_per_token, qwen.cache_fixed), (65536, 0));
+        assert!(qwen.mtp && !gemma.mtp);
         // Inkling 2 goes through the middle of its layers three times, and
         // remembers each time apart.
         let repeats = [
@@ -562,10 +570,12 @@ pub(super) mod tests {
     fn a_file_says_which_model_it_is_and_whether_it_can_chat() {
         let qwen = read(&header("qwen2", "Qwen2.5 7B Instruct", QWEN_7B)).unwrap();
         assert_eq!(qwen.name.as_deref(), Some("Qwen2.5 7B Instruct"));
-        assert!(!qwen.searches);
-        assert!(read(&header("nomic-bert", "", QWEN_7B)).unwrap().searches);
+        assert!(!qwen.helper);
+        assert!(read(&header("nomic-bert", "", QWEN_7B)).unwrap().helper);
+        let ahead = header("gemma4-assistant", "", QWEN_7B);
+        assert!(read(&ahead).unwrap().helper);
         let pooling = [QWEN_7B, &[("pooling_type", &[1])]].concat();
-        assert!(read(&header("qwen3", "", &pooling)).unwrap().searches);
+        assert!(read(&header("qwen3", "", &pooling)).unwrap().helper);
     }
 
     #[test]

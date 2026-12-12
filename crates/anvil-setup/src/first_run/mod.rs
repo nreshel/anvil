@@ -12,7 +12,7 @@ use anvil_config::{BackendKind, Config, Profile};
 use anyhow::{Context, Result, ensure};
 pub use list::Rating;
 use list::{Files, List, Model};
-pub use probe::{Verified, configure};
+pub use probe::{Verified, configure, download};
 pub use rank::{Outlook, Place, Setting};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -88,6 +88,8 @@ pub struct Download {
     /// Where its files are described.
     pub page: String,
     files: Vec<Asset>,
+    /// A small extra file that makes its replies faster, if it has one.
+    mtp: Option<Asset>,
     shape: gguf::Shape,
     chat: Rating,
     coding: Rating,
@@ -101,6 +103,7 @@ impl Download {
             license: model.license.clone(),
             page: model.page.clone(),
             files: files.parts.clone(),
+            mtp: model.mtp.clone(),
             shape: model.shape,
             chat: model.chat.clone(),
             coding: model.coding.clone(),
@@ -136,6 +139,8 @@ pub struct Local {
     pub bytes: u64,
     /// The profile that already uses this file, with the settings you chose.
     settings: Option<Box<Profile>>,
+    /// What the list has for it, as in `Download`.
+    mtp: Option<Asset>,
     about: gguf::About,
 }
 
@@ -172,6 +177,7 @@ impl Local {
             path,
             bytes,
             settings: None,
+            mtp: None,
         })
     }
 }
@@ -197,11 +203,54 @@ impl Candidate {
     pub fn existing(&self) -> bool {
         matches!(self, Self::Existing(_))
     }
+    /// True for a mixture of experts: a token reads only a small part of it, so
+    /// it's fast for its size.
+    pub fn experts(&self) -> bool {
+        self.shape().is_some_and(|shape| shape.expert_share > 0.0)
+    }
+    /// The file that guesses ahead for it, if that's a file of its own.
+    fn mtp_file(&self) -> Option<&Asset> {
+        match self {
+            Self::Existing(m) => m.mtp.as_ref(),
+            Self::Download(m) => m.mtp.as_ref(),
+        }
+        .filter(|_| !self.shape().is_some_and(|shape| shape.mtp))
+    }
+    /// True if it can guess several tokens ahead (multi-token prediction).
+    pub fn mtp(&self) -> bool {
+        self.mtp_file().is_some() || self.shape().is_some_and(|shape| shape.mtp)
+    }
     /// True if the file has no chat template, and your settings don't name one.
     /// More free memory wouldn't help then.
     pub fn needs_another_copy(&self) -> bool {
         matches!(self, Self::Existing(model) if model.about.no_template
             && !model.settings.as_ref().is_some_and(|s| s.chat_template_file.is_some()))
+    }
+}
+
+/// What keeps a model from running here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    /// The file has no chat template (`Candidate::needs_another_copy`).
+    Copy,
+    /// This much memory, which other programs could free. A model can be
+    /// downloaded before they do (`download`).
+    Memory(u64),
+    /// This much memory, and the apps you have open don't use that much
+    /// (`Assessment::closable`). After a restart it might be there.
+    Scarce(u64),
+    /// More memory than this computer could free.
+    TooLarge,
+    Disk,
+}
+
+impl Obstacle {
+    /// The memory a model lacks, if that's all it lacks.
+    pub fn missing(self) -> Option<u64> {
+        match self {
+            Self::Memory(missing) | Self::Scarce(missing) => Some(missing),
+            Self::Copy | Self::TooLarge | Self::Disk => None,
+        }
     }
 }
 
@@ -211,6 +260,9 @@ pub struct Assessment {
     pub gpu: String,
     pub ram: u64,
     pub available: u64,
+    /// What the apps you have open use, so closing them would free it. `None`
+    /// where Anvil can't tell: then it assumes what's usual.
+    pub closable: Option<u64>,
     pub vram: u64,
     /// Bytes per second the GPU reads from its own memory, and the rest of the
     /// computer from RAM.
@@ -427,7 +479,7 @@ impl Assessment {
             }
         }
         let mut seen = BTreeSet::new();
-        local.retain(|m| !m.about.searches && seen.insert(m.path.clone()));
+        local.retain(|m| !m.about.helper && seen.insert(m.path.clone()));
         for model in &mut local {
             list.complete(model);
         }
@@ -449,6 +501,7 @@ impl Assessment {
             gpu: gpu.name,
             ram: system.total_memory(),
             available,
+            closable: None,
             vram: gpu.free,
             gpu_speed: gpu_speed(gpu.total),
             // Measuring takes half a GiB for a moment.
@@ -477,7 +530,7 @@ impl Assessment {
 
     /// The same computer, measured again: other programs come and go while
     /// you choose, and during a long download.
-    fn measured_again(mut self) -> Result<Self> {
+    pub fn measured_again(mut self) -> Result<Self> {
         let mut system = System::new()?;
         system.refresh_memory();
         self.available = free_ram(&system);
@@ -528,6 +581,21 @@ impl Assessment {
             })
     }
     pub fn download_bytes(&self, c: &Candidate) -> u64 {
+        self.needed_bytes(c) + self.mtp_bytes(c)
+    }
+    /// The file that makes it faster, unless the disk has no room for that too:
+    /// the model runs without it.
+    fn mtp_to_get<'a>(&self, c: &'a Candidate) -> Option<&'a Asset> {
+        let file = c.mtp_file()?;
+        let bytes = file.remaining(&self.root.join("models"));
+        (self.disk >= self.needed_bytes(c) + bytes + GIB).then_some(file)
+    }
+    /// How much of a download that file is.
+    pub fn mtp_bytes(&self, c: &Candidate) -> u64 {
+        self.mtp_to_get(c)
+            .map_or(0, |file| file.remaining(&self.root.join("models")))
+    }
+    fn needed_bytes(&self, c: &Candidate) -> u64 {
         let runtime = if self.selected_runtime(c).is_some()
             || install::binary(&self.root, &self.runtime).is_some()
         {
@@ -545,20 +613,52 @@ impl Assessment {
                     .sum(),
             }
     }
-    pub fn problem(&self, c: &Candidate) -> Option<&'static str> {
+    /// True for a model Anvil downloaded that never passed its test: setup was
+    /// left there, most likely for want of memory.
+    pub fn unfinished(&self, c: &Candidate) -> bool {
+        matches!(c, Candidate::Existing(model)
+            if model.settings.is_none() && model.path.starts_with(self.root.join("models")))
+    }
+
+    pub fn obstacle(&self, c: &Candidate) -> Option<Obstacle> {
         if c.needs_another_copy() {
-            return Some(
-                "This file has no chat template, so llama.cpp can't talk to it. Choose another \
-                 copy or model.",
-            );
+            return Some(Obstacle::Copy);
         }
-        if self.spare_ram() < self.least_ram(c) {
-            Some("Too little free memory. Close other apps or choose a smaller model.")
-        } else if self.disk < self.download_bytes(c) + GIB {
-            Some("Too little free disk space for installation.")
+        let needed = self.least_ram(c);
+        let missing = needed.saturating_sub(self.spare_ram());
+        // Memory comes last: it doesn't keep you from downloading the model.
+        if needed > self.most_ram() {
+            Some(Obstacle::TooLarge)
+        } else if self.disk < self.needed_bytes(c) + GIB {
+            Some(Obstacle::Disk)
+        } else if self.closable.is_some_and(|apps| missing > apps) {
+            Some(Obstacle::Scarce(missing))
+        } else if missing > 0 {
+            Some(Obstacle::Memory(missing))
         } else {
             None
         }
+    }
+
+    pub fn problem(&self, c: &Candidate) -> Option<&'static str> {
+        Some(match self.obstacle(c)? {
+            Obstacle::Copy => {
+                "This file has no chat template, so llama.cpp can't talk to it. Choose another \
+                 copy or model."
+            }
+            Obstacle::Memory(_) => {
+                "Too little free memory. Close other apps or choose a smaller model."
+            }
+            Obstacle::Scarce(_) => {
+                "Too little memory, even with your open apps closed. It might fit after a \
+                 restart. A smaller model is the safer choice."
+            }
+            Obstacle::TooLarge => {
+                "This model needs more memory than this computer could free. Choose a smaller \
+                 one."
+            }
+            Obstacle::Disk => "Too little free disk space for installation.",
+        })
     }
 }
 
@@ -659,6 +759,7 @@ fn collect_ggufs(dir: &Path, depth: usize, local: &mut Vec<Local>) {
             if !["mmproj", "embedding", "reranker"]
                 .iter()
                 .any(|tag| name.contains(tag))
+                && !list::is_mtp(&name)
             {
                 local.push(model);
             }

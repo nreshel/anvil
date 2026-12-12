@@ -91,6 +91,9 @@ pub enum AgentEvent {
     Reasoning(String),
     /// A piece of the reply as it streams in (JSON, under a schema).
     Token(String),
+    /// A piece of the answer to the user, in plain words, as it streams in.
+    /// The `Step` with done that follows has all of it.
+    Answer(String),
     /// The model's plan.
     Plan(Vec<String>),
     /// Step `number` begins: what the model chose to do.

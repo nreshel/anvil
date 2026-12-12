@@ -344,6 +344,54 @@ fn a_new_plugin_starts_with_one_skill() {
     ));
 }
 
+#[test]
+fn a_skill_the_model_wrote_becomes_a_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let about = "Teaches Japanese: words, grammar and quizzes.";
+    let steps = "# Japanese\n\n1. Ask what they know.\n---\n2. Teach five words.";
+    let plugin = store.add("Learn Japanese", about, steps).unwrap();
+    assert_eq!(
+        (plugin.name.as_str(), plugin.problem),
+        ("learn-japanese", None)
+    );
+    assert_eq!(plugin.description, about);
+    let skill = &plugin.skills[0];
+    assert_eq!(
+        (skill.name.as_str(), skill.description.as_str()),
+        ("learn-japanese", about)
+    );
+    assert!(skill.offered && skill.typed);
+    let file = std::fs::read_to_string(plugin.dir.join(&skill.path)).unwrap();
+    assert_eq!(super::body(&file), steps);
+
+    let long = "x".repeat(12_001);
+    for (name, about, steps, error) in [
+        (
+            "learn japanese",
+            about,
+            steps,
+            PluginError::Taken("learn-japanese".into()),
+        ),
+        ("??", about, steps, PluginError::Name),
+        (
+            "new",
+            about,
+            long.as_str(),
+            PluginError::TooLong("skill", 12_000),
+        ),
+        (
+            "new",
+            &long[..501],
+            steps,
+            PluginError::TooLong("description", 500),
+        ),
+    ] {
+        assert_eq!(store.add(name, about, steps).unwrap_err(), error);
+    }
+    assert_eq!(store.list().len(), 1);
+}
+
 fn git(root: &Path, args: &[&str]) {
     let status = std::process::Command::new("git")
         .args(["-c", "user.name=anvil", "-c", "user.email=anvil@localhost"])
@@ -668,4 +716,232 @@ fn a_tool_server_is_ready_to_connect_and_asks_again_when_it_changes() {
     let now = |plugin: &Plugin| Plugin::standing(&plugin.servers[0].fingerprint, Some(&allowed));
     assert_eq!(now(&plugin), Standing::Allowed);
     assert_eq!(now(&changed), Standing::Changed);
+}
+
+#[test]
+fn a_servers_tools_are_remembered_and_switched_off_without_a_new_yes() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let servers = servers_in("uvx mcp-server-time").unwrap();
+    let plugin = store.connect("clock", &servers).unwrap();
+    assert!(plugin.servers[0].tools.is_empty());
+    let tool = |name: &str, tokens| ToolInfo {
+        name: name.into(),
+        title: name.replace('_', " "),
+        description: String::new(),
+        tokens,
+    };
+    let tools = [tool("get_time", 120), tool("convert_time", 200)];
+    let seen = store.saw_tools("clock", "time", &tools).unwrap();
+    assert_eq!(seen.servers[0].tools, tools);
+
+    let off = BTreeSet::from(["convert_time".to_string()]);
+    let switched = store.switch_off("clock", "time", &off).unwrap();
+    let server = &store.list()[0].servers[0];
+    assert_eq!(server.off, off);
+    assert_eq!(switched.servers[0], *server);
+    let on: fit::Load = server.tools_on().collect();
+    assert_eq!(
+        on,
+        fit::Load {
+            tools: 1,
+            tokens: 120
+        }
+    );
+    // It's in Anvil's record of the plugin, not its files: what you allowed
+    // stays allowed.
+    assert_eq!(server.fingerprint, plugin.servers[0].fingerprint);
+    assert!(!store.edited("clock"));
+    let record = fs::read_to_string(home.path().join("plugins/clock.json")).unwrap();
+    assert!(record.contains("convert_time"), "{record}");
+
+    // All on and never tried: nothing's left to remember.
+    store.switch_off("clock", "time", &BTreeSet::new()).unwrap();
+    store.saw_tools("clock", "time", &[]).unwrap();
+    let record = fs::read_to_string(home.path().join("plugins/clock.json")).unwrap();
+    assert!(!record.contains("servers"), "{record}");
+    assert!(matches!(
+        store.switch_off("gone", "time", &off),
+        Err(PluginError::Missing(_))
+    ));
+}
+
+#[test]
+fn servers_pasted_together_keep_their_keys_out_of_their_files() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let pasted = r#"{"mcpServers": {
+        "search": {"command": "npx", "args": ["-y", "search-mcp"], "env": {"SEARCH_API_KEY": "k-1"}},
+        "docs": {"type": "http", "url": "https://docs.example/mcp?token=k-2"}
+    }}"#;
+    let lifted = lift_keys(servers_in(pasted).unwrap());
+    let plugin = store
+        .set_up("both", &lifted.about(), &lifted.servers, &lifted.keys)
+        .unwrap();
+    let file = fs::read_to_string(plugin.dir.join(".mcp.json")).unwrap();
+    assert!(!file.contains("k-1") && !file.contains("k-2"), "{file}");
+    assert_eq!(keys::get("both", "SEARCH_API_KEY").as_deref(), Some("k-1"));
+    assert_eq!(keys::get("both", "TOKEN").as_deref(), Some("k-2"));
+    let docs = plugin
+        .servers
+        .iter()
+        .find(|s| s.spec.name == "docs")
+        .unwrap();
+    let anvil_mcp::Connection::Http { url, .. } = plugin.connection(docs, home.path()).unwrap()
+    else {
+        panic!("it's a website");
+    };
+    assert_eq!(url, "https://docs.example/mcp?token=k-2");
+}
+
+#[tokio::test]
+async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
+    let fake = anvil_mcp::testing::FakeServer::new(anvil_mcp::testing::two_tools(), |_, _| {
+        Ok(String::new())
+    });
+    let address = fake.start().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let entry = catalog::Entry {
+        id: "docs".into(),
+        name: "Docs".into(),
+        about: "Answers about docs.".into(),
+        needs: None,
+        keys: vec![catalog::Key {
+            name: "DOCS_TOKEN".into(),
+            label: "Token".into(),
+            link: "https://a.example/keys".into(),
+            how: "Copy it.".into(),
+            optional: false,
+            secret: true,
+        }],
+        folders: None,
+        tools: None,
+        tokens: None,
+        note: None,
+        example: "What's new?".into(),
+        page: "https://a.example".into(),
+        server: serde_json::json!({
+            "url": address,
+            "headers": {"Authorization": "Bearer ${DOCS_TOKEN}"},
+        }),
+    };
+    let keys = BTreeMap::from([("DOCS_TOKEN".to_string(), " secret-1 ".to_string())]);
+    let spec = entry.spec("docs", &[], &keys).unwrap();
+
+    // Tried before it's set up: the key goes with it, and nothing stays.
+    let tools = store
+        .try_new("My docs", &spec, &keys, home.path())
+        .await
+        .unwrap();
+    let titles: Vec<_> = tools.iter().map(|tool| tool.title.as_str()).collect();
+    assert_eq!(titles, ["Get the time", "set alarm"]);
+    assert!(tools.iter().all(|tool| tool.tokens > 10), "{tools:?}");
+    let sent = |key: &str| {
+        let header = format!("authorization: bearer {key}");
+        let asked = fake.asked().into_iter().flat_map(|asked| asked.headers);
+        asked.into_iter().any(|line| line.to_lowercase() == header)
+    };
+    assert!(sent("secret-1"));
+    assert!(!home.path().join("plugin-data/my-docs").exists());
+    assert!(store.list().is_empty());
+
+    // Set up: the file names the key, the key store has it.
+    let plugin = store
+        .set_up("My docs", "Docs.", std::slice::from_ref(&spec), &keys)
+        .unwrap();
+    let file = fs::read_to_string(plugin.dir.join(".mcp.json")).unwrap();
+    assert!(
+        file.contains("Bearer ${DOCS_TOKEN}") && !file.contains("secret"),
+        "{file}"
+    );
+    assert_eq!(plugin.description, "Docs.");
+    assert_eq!(
+        keys::get("my-docs", "DOCS_TOKEN").as_deref(),
+        Some("secret-1")
+    );
+    let connection = plugin.connection(&plugin.servers[0], home.path()).unwrap();
+    let anvil_mcp::Connection::Http { headers, .. } = connection else {
+        panic!("it's a website");
+    };
+    assert_eq!(headers["Authorization"], "Bearer secret-1");
+
+    // A name that's taken keeps the first one's key.
+    let other = BTreeMap::from([("DOCS_TOKEN".to_string(), "secret-2".to_string())]);
+    let again = store.set_up("my docs", "Docs.", &[spec], &other);
+    assert!(matches!(again, Err(PluginError::Taken(_))), "{again:?}");
+    assert_eq!(
+        keys::get("my-docs", "DOCS_TOKEN").as_deref(),
+        Some("secret-1")
+    );
+
+    // Removing it takes the key with it.
+    store.remove("my-docs").unwrap();
+    assert_eq!(keys::get("my-docs", "DOCS_TOKEN"), None);
+}
+
+/// Chat can't open files: the skills of the plugins that are on come whole.
+#[test]
+fn chat_gets_the_skills_of_the_plugins_that_are_on() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let steps = "# Japanese\n\n1. Translate the message.\n2. Ask a quiz question.";
+    let tutor = store
+        .add("Learn Japanese", "A Japanese tutor.", steps)
+        .unwrap();
+    let text = super::for_conversation(std::slice::from_ref(&tutor));
+    assert!(text.contains("Plugins the user turned on"), "{text}");
+    assert!(text.contains("The skill learn-japanese"), "{text}");
+    assert!(text.contains("A Japanese tutor."), "{text}");
+    assert!(text.contains("2. Ask a quiz question."), "{text}");
+    assert!(!text.contains("name:"), "no frontmatter: {text}");
+    assert_eq!(super::for_conversation(&[]), "");
+
+    // Past the room, a skill is named and left out, not cut.
+    let long = "Say it again. ".repeat(650);
+    let one = store.add("Big one", "Long.", &long).unwrap();
+    let two = store.add("Big two", "Long.", &long).unwrap();
+    let text = super::for_conversation(&[tutor, one, two]);
+    assert!(text.contains("2. Ask a quiz question."), "{text}");
+    assert!(text.contains("The skill big-one"), "{text}");
+    assert!(!text.contains("The skill big-two"), "{text}");
+    assert!(text.contains("Too long to use here: big-two."), "{text}");
+}
+
+/// A short skill comes whole, said to be instructions: small models took
+/// "read it, then follow it" for a program to find and run. A long one, or
+/// one that names files of its own, is offered to read.
+#[test]
+fn a_short_skill_comes_whole_and_a_long_one_is_offered() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let tutor = store
+        .add(
+            "Learn Japanese",
+            "A Japanese tutor.",
+            "1. Translate.\n2. Quiz.",
+        )
+        .unwrap();
+    let long = "Say it again. ".repeat(200);
+    let big = store.add("Big one", "Long.", &long).unwrap();
+    let files = store
+        .add("Files", "Names files.", "Read ${CLAUDE_SKILL_DIR}/more.md.")
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let toolbox = toolbox(project.path());
+    let active = super::Active::new(vec![tutor, big, files], Default::default());
+    let start = active.start("Translate: hello", &Default::default(), &toolbox);
+    // The short one goes right before the task, where small models heed it.
+    let (text, at_hand) = (&start.guidance, &start.at_hand);
+    assert!(at_hand.contains("not a program"), "{at_hand}");
+    assert!(
+        at_hand.contains("The skill learn-japanese of the plugin learn-japanese (A Japanese tutor.):\n1. Translate.\n2. Quiz."),
+        "{at_hand}"
+    );
+    assert!(!text.contains("learn-japanese"), "{text}");
+    assert!(text.contains("not a program"), "{text}");
+    assert!(text.contains("big-one: Long. (@big-one/"), "{text}");
+    assert!(text.contains("files: Names files. (@files/"), "{text}");
+    assert!(!text.contains("Say it again."), "{text}");
+    assert!(start.used.is_empty());
 }

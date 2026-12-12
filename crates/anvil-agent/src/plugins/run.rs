@@ -20,8 +20,16 @@ use crate::{AgentEvent, Events};
 /// Characters of standing instructions from all plugins together, of one
 /// skill, and of the list the model picks skills from.
 const ALWAYS: usize = 6000;
-const SKILL: usize = 12_000;
+pub(super) const SKILL: usize = 12_000;
 const OFFERS: usize = 2000;
+/// A skill this short comes whole in the prompt, up to this much in all.
+const SHORT_SKILL: usize = 2500;
+const SHORT_SKILLS: usize = 5000;
+/// What Chat has room for, of all the plugins together.
+const CONVERSATION: usize = 16_000;
+/// After a skill that was read: small models look for a way to "run" it.
+const FOLLOW: &str = "\nThat's the whole skill: steps for you. Follow them yourself now, with the tools you \
+     have; there's nothing to start or install.";
 /// Characters of one hook's output that reach the model.
 const FEEDBACK: usize = 3000;
 
@@ -40,6 +48,8 @@ pub(crate) struct Active {
 #[derive(Debug, Default)]
 pub(crate) struct Start {
     pub(crate) guidance: String,
+    /// Short skills, whole: they go right before the task.
+    pub(crate) at_hand: String,
     /// The task, if you typed a command: what it stands for.
     pub(crate) task: Option<String>,
     /// Skills that were loaded, each with its plugin's name.
@@ -90,6 +100,63 @@ enum Part {
 }
 
 /// How the model is told about a skill: one line.
+/// What Chat (a conversation, with no tools) gets of the plugins that are on:
+/// what they add to every message, and their skills whole, since the model
+/// can't open files there. Their tools, hooks and commands need another mode.
+pub fn for_conversation(plugins: &[Plugin]) -> String {
+    let mut room = CONVERSATION;
+    let mut text = String::new();
+    let mut left_out = Vec::new();
+    let mut add = |part: String, name: &str, text: &mut String| {
+        if part.chars().count() <= room {
+            room -= part.chars().count();
+            text.push_str(&part);
+        } else {
+            left_out.push(name.to_string());
+        }
+    };
+    for plugin in plugins {
+        let name = &plugin.name;
+        if let Some(always) = &plugin.always {
+            let part = format!(
+                "\nFrom the plugin {name}, for every message:\n{}\n",
+                always.text.trim()
+            );
+            add(part, name, &mut text);
+        }
+        for skill in plugin.skills.iter().filter(|skill| skill.offered) {
+            let Some(body) = plugin
+                .inside(&skill.path)
+                .and_then(|path| text::read(&path))
+            else {
+                continue;
+            };
+            let body: String = text::split(&body).1.trim().chars().take(SKILL).collect();
+            let about = skill.description.trim();
+            let part = format!(
+                "\nThe skill {} from the plugin {name} ({about}). When the user's message fits it, \
+                 answer the way it says:\n{body}\n",
+                skill.name
+            );
+            add(part, &skill.name, &mut text);
+        }
+    }
+    if text.is_empty() && left_out.is_empty() {
+        return String::new();
+    }
+    let mut all = format!(
+        "\n\nPlugins the user turned on for this project. They are part of how you answer here \
+         in Chat too.\n{text}"
+    );
+    if !left_out.is_empty() {
+        all.push_str(&format!(
+            "\nToo long to use here: {}. They work in Ask, Agent and Auto.\n",
+            left_out.join(", ")
+        ));
+    }
+    all
+}
+
 pub(super) fn offer(plugin: &Plugin, skill: &Skill) -> String {
     let description: String = skill.description.chars().take(160).collect();
     format!(
@@ -163,12 +230,24 @@ impl Active {
         }
 
         let mut offers = String::new();
+        let mut short = String::new();
         for plugin in &self.plugins {
             for skill in &plugin.skills {
                 let first = command.is_none() && start.task.is_none() && wanted(plugin, skill);
                 let named = first || mentioned(task, plugin, skill, taken);
                 let implied = skill.offered && implied(task, &skill.name);
                 if !named && !implied {
+                    // A short skill comes whole: small models took "read
+                    // it, then follow it" for a program to find and run.
+                    if let Some(text) = skill
+                        .offered
+                        .then(|| self.short_skill(plugin, skill, toolbox))
+                        .flatten()
+                        .filter(|text| short.len() + text.len() <= SHORT_SKILLS)
+                    {
+                        short.push_str(&text);
+                        continue;
+                    }
                     if skill.offered {
                         let offer = offer(plugin, skill);
                         if offers.len() + offer.len() <= OFFERS {
@@ -199,14 +278,44 @@ impl Active {
                 }
             }
         }
+        if !short.is_empty() {
+            start.at_hand = format!(
+                "Plugins the user turned on, with their skills. A skill is instructions for you, \
+                 not a program: there's nothing to run, call, install, look up or ask about. Using \
+                 a plugin means doing what its skill says yourself. When the task fits a skill, \
+                 your plan is one step: done, with the answer written the way the skill says, its \
+                 format too. Asked what you can do, name them too.\n{short}\n"
+            );
+        }
         if !offers.is_empty() {
             start.guidance.push_str(
-                "\nSkills you can use: if one fits the task, read its SKILL.md with read_file \
-                 first, then follow it.\n",
+                "\nMore skills you can use, from plugins the user turned on. A skill is \
+                 instructions for you, not a program: there's nothing to run, call or install. If \
+                 one fits the task, read its SKILL.md with read_file first, then do what it says \
+                 yourself. Asked what you can do, name them too.\n",
             );
             start.guidance.push_str(&offers);
         }
         start
+    }
+
+    /// A skill short enough to give whole, that names no files of its own:
+    /// its text.
+    fn short_skill(&self, plugin: &Plugin, skill: &Skill, toolbox: &Toolbox) -> Option<String> {
+        if !skill.files.is_empty() {
+            return None;
+        }
+        let text = text::read(&plugin.inside(&skill.path)?)?;
+        let body = text::split(&text).1.trim();
+        if body.chars().count() > SHORT_SKILL || body.contains("${") {
+            return None;
+        }
+        let body = fill(body, plugin, &skill.path, toolbox);
+        let about: String = skill.description.chars().take(160).collect();
+        Some(format!(
+            "\nThe skill {} of the plugin {} ({about}):\n{body}\n",
+            skill.name, plugin.name
+        ))
     }
 
     /// A skill's text, ready for the prompt.
@@ -222,7 +331,7 @@ impl Active {
         let body: String = body.chars().take(SKILL).collect();
         let body = fill(&body, plugin, &skill.path, toolbox);
         Some(format!(
-            "\nThe skill {}, to follow for this task. {}\n{body}\n",
+            "\nThe skill {}, to follow for this task.{}\n{body}\n",
             skill.name,
             place(plugin, &skill.path, toolbox)
         ))
@@ -241,7 +350,8 @@ impl Active {
         };
         *shown = fill(shown, plugin, file, toolbox);
         if file.ends_with("SKILL.md") {
-            shown.push_str(&format!("\n{}", place(plugin, file, toolbox)));
+            shown.push_str(&place(plugin, file, toolbox));
+            shown.push_str(FOLLOW);
         }
     }
 
@@ -509,11 +619,17 @@ fn implied(task: &str, name: &str) -> bool {
 }
 
 /// Where a skill's own files are, for read_file and for commands.
+///
+/// Nothing if the skill has no other files: then it only sends a small model
+/// looking for some.
 fn place(plugin: &Plugin, path: &str, toolbox: &Toolbox) -> String {
     let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    if text::children(&plugin.dir.join(folder)).len() < 2 {
+        return String::new();
+    }
     let slash = if folder.is_empty() { "" } else { "/" };
     format!(
-        "Files it names are in @{}{slash}{folder} (read_file); in a command line, that folder \
+        "\nFiles it names are in @{}{slash}{folder} (read_file); in a command line, that folder \
          is {}",
         plugin.name,
         shell_path(&toolbox.settings().shell, &plugin.dir.join(folder))
@@ -579,6 +695,7 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
             ),
             ToolCall::Web(WebCall::WebSearch { query }) => ("WebSearch", json!({"query": query})),
             ToolCall::Web(WebCall::WebRead { url, .. }) => ("WebFetch", json!({"url": url})),
+            ToolCall::Plugin(call) => ("add_plugin", json!(call)),
             ToolCall::Extra(call) => {
                 extra = format!("mcp__{}", call.name);
                 (extra.as_str(), json!(call.arguments))

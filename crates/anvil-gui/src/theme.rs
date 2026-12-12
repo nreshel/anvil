@@ -198,7 +198,30 @@ pub fn semibold(text: impl Into<String>) -> RichText {
     RichText::new(text).family(semibold_family())
 }
 
-fn fonts() -> FontDefinitions {
+/// The system's Japanese font, for text Anvil's own fonts have no letters for:
+/// without it they'd be empty boxes. It also has most Chinese characters.
+const JAPANESE: [&str; 3] = [
+    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+    "C:/Windows/Fonts/YuGothM.ttc",
+    "C:/Windows/Fonts/msgothic.ttc",
+];
+
+/// `fonts` with the system's Japanese font after all others, if there is one.
+fn with_japanese(mut fonts: FontDefinitions) -> FontDefinitions {
+    let Some(data) = JAPANESE.iter().find_map(|path| std::fs::read(path).ok()) else {
+        return fonts;
+    };
+    let name = "Japanese";
+    let data = Arc::new(FontData::from_owned(data));
+    fonts.font_data.insert(name.into(), data);
+    for family in fonts.families.values_mut() {
+        family.push(name.into());
+    }
+    fonts
+}
+
+/// The fonts that come with Anvil: the same on every computer.
+pub fn fonts() -> FontDefinitions {
     let weight = |data: &'static [u8], weight: f32| {
         Arc::new(FontData::from_static(data).tweak(FontTweak {
             coords: VariationCoords::new([(b"wght", weight)]),
@@ -229,7 +252,7 @@ fn fonts() -> FontDefinitions {
 
 /// Sets up the fonts and both themes once; `choose` switches between them.
 pub fn install(ctx: &egui::Context) {
-    ctx.set_fonts(fonts());
+    ctx.set_fonts(with_japanese(fonts()));
     ctx.set_visuals_of(Theme::Dark, visuals(Visuals::dark()));
     ctx.set_visuals_of(Theme::Light, visuals(Visuals::light()));
     ctx.all_styles_mut(|style| {

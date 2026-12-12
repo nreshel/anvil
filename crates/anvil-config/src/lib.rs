@@ -234,6 +234,14 @@ pub struct Profile {
     pub ctx_size: Option<u32>,
     pub cache_type_k: Option<String>,
     pub cache_type_v: Option<String>,
+    /// Leaves a mixture's experts in the model's file, for the processor to read.
+    /// On a Mac that takes far less memory, and is a little slower.
+    pub experts_in_file: Option<bool>,
+    /// Multi-token prediction: how many tokens the model guesses ahead, which
+    /// it then checks at once. Faster, with the same answers. Left out: none.
+    pub mtp_tokens: Option<u32>,
+    /// The file that guesses, for a model that doesn't have it built in.
+    pub mtp_file: Option<PathBuf>,
     // Sampling.
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
@@ -636,6 +644,14 @@ impl Config {
                             ));
                         }
                     }
+                    if let Some(tokens) = p.mtp_tokens
+                        && !(1..=16).contains(&tokens)
+                    {
+                        problems.push(format!("{at} mtp_tokens = {tokens} must be 1 to 16"));
+                    }
+                    if p.mtp_file.is_some() && p.mtp_tokens.is_none() {
+                        problems.push(format!("{at} mtp_file needs mtp_tokens, such as 3"));
+                    }
                     if let Some(v) = &p.cache_type_v
                         && !FULL_PRECISION.contains(&v.as_str())
                         && !server.flash_attn
@@ -652,6 +668,9 @@ impl Config {
                         ("gpu_layers", p.gpu_layers.is_some()),
                         ("cache_type_k", p.cache_type_k.is_some()),
                         ("cache_type_v", p.cache_type_v.is_some()),
+                        ("experts_in_file", p.experts_in_file.is_some()),
+                        ("mtp_tokens", p.mtp_tokens.is_some()),
+                        ("mtp_file", p.mtp_file.is_some()),
                     ];
                     for (key, is_set) in llama_only {
                         if is_set {

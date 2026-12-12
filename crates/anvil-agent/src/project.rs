@@ -15,12 +15,16 @@ use std::{
 #[derive(Default)]
 pub struct Project {
     pub guidance: String,
+    /// Short skills from plugins, whole: they go right before the task.
+    pub(crate) at_hand: String,
     pub notices: Vec<String>,
     rules: Vec<Rule>,
     hooks: Vec<Hook>,
     /// The names of its own skills.
     skills: BTreeSet<String>,
     plugins: Active,
+    /// Hooks that failed this run: you hear about each one once.
+    failed: std::sync::Mutex<BTreeSet<String>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -219,6 +223,7 @@ impl Project {
         self.plugins = Active::new(plugins, choices);
         let start = self.plugins.start(task, &self.skills, toolbox);
         self.guidance.push_str(&start.guidance);
+        self.at_hand = start.at_hand;
         for notice in start.notices {
             let _ = events.send(AgentEvent::Problem(notice));
         }
@@ -400,6 +405,7 @@ impl Project {
             Some(ToolCall::Search { .. }) => "Grep",
             Some(ToolCall::Web(WebCall::WebSearch { .. })) => "WebSearch",
             Some(ToolCall::Web(WebCall::WebRead { .. })) => "WebFetch",
+            Some(ToolCall::Plugin(_)) => "add_plugin",
             Some(ToolCall::Extra(call)) => {
                 extra = format!("mcp__{}", call.name);
                 &extra
@@ -446,8 +452,28 @@ impl Project {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            if output.exit_code != Some(0) {
+            // As in Claude Code and Codex: 2 blocks, and any other failure
+            // (a program that isn't installed, a bug) is no reason to stop.
+            if output.exit_code == Some(2) {
                 return Err(format!("{event}: {} {}", output.summary, output.text));
+            }
+            if output.exit_code != Some(0) {
+                let first = self
+                    .failed
+                    .lock()
+                    .is_ok_and(|mut failed| failed.insert(hook.command.clone()));
+                if first {
+                    let said = output.text.lines().find(|line| !line.trim().is_empty());
+                    let _ = events.send(AgentEvent::Problem(format!(
+                        "The {event} hook `{}` from {} failed ({}{}), so Anvil goes on without \
+                         it.",
+                        hook.command,
+                        hook.source.display(),
+                        output.summary,
+                        said.map_or(String::new(), |said| format!(": {}", said.trim()))
+                    )));
+                }
+                continue;
             }
             if let Ok(result) = serde_json::from_str::<Value>(&output.text) {
                 let specific = &result["hookSpecificOutput"];

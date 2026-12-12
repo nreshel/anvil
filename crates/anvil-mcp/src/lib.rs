@@ -11,10 +11,12 @@
 //! - [`schema`]: makes a tool's schema small and plain enough for a grammar.
 //! - [`web`]: web search. It's built from two public servers that search and
 //!   read pages, but with Anvil's own two tools in front.
+//! - [`registry`]: searches the MCP Registry, a public list of servers.
 //!
 //! Like anvil-tools, this crate knows nothing about the agent or the window.
 
 pub mod config;
+pub mod registry;
 pub mod schema;
 pub mod server;
 #[cfg(any(test, feature = "testing"))]
@@ -22,7 +24,7 @@ pub mod testing;
 pub mod web;
 
 pub use config::{Connection, ServerSpec};
-pub use server::{Limits, Server, Tool};
+pub use server::{Limits, Server, Tool, find_program};
 pub use web::{Provider, Web};
 
 /// What can go wrong with a server.

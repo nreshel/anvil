@@ -9,11 +9,14 @@
 //! `layout` (the window's parts), `workspace` (the side panel), `files` (its
 //! Files and Setup tabs) and `dialogs` (Ctrl+K, Settings, questions).
 
+pub use drafts::Draft;
 mod dialogs;
+mod drafts;
 mod files;
 mod layout;
 mod model_setup;
 mod plugins;
+mod talk;
 mod thinking;
 mod web;
 mod workspace;
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Settings};
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
-use anvil_llm::{CancellationToken, FinishReason, StreamEvent};
+use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
 use anvil_setup::first_run::Purpose;
 use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
@@ -232,6 +235,12 @@ pub struct App {
     prefs: Prefs,
     tasks: Vec<Task>,
     current: Option<usize>,
+    /// The chat whose draft the composer holds (None: New chat's).
+    shown: Option<usize>,
+    /// New chat's draft, while a chat is shown.
+    new_draft: Draft,
+    /// The chat you asked to delete, until you confirm.
+    deleting: Option<usize>,
     /// The window has no room for the chat and the side panel next to each
     /// other: it shows one of them, the panel if `panel_over`.
     narrow: bool,
@@ -368,6 +377,9 @@ impl App {
                     .collect()
             },
             current: None,
+            shown: None,
+            new_draft: Draft::default(),
+            deleting: None,
             narrow: false,
             panel_over: false,
             composer: String::new(),
@@ -434,6 +446,17 @@ impl App {
                         .is_some_and(|task| Some(&task.project) == app.prefs.project.as_ref())
                 });
         }
+        if !app.demo {
+            let saved = cc
+                .storage
+                .and_then(|storage| eframe::get_value(storage, "new-draft-v1"));
+            app.new_draft = saved.unwrap_or_default();
+            // The composer starts with the shown chat's draft.
+            app.shown = None;
+            app.composer = app.new_draft.text.clone();
+            app.attachments = app.new_draft.files.clone();
+            app.sync_drafts(&cc.egui_ctx);
+        }
         if let Some(problem) = problem {
             app.error = Some(format!("{:#}", anyhow::Error::from(problem)));
         }
@@ -450,7 +473,11 @@ impl App {
         }
         if self.prefs.project.as_ref() != Some(&path) {
             self.leave_chat();
-            self.clear_draft();
+            self.clear_notes();
+            // New chat keeps what you typed, but files from the other project
+            // don't come along.
+            self.switch_draft();
+            self.attachments.clear();
             self.workspace.close_terminal();
         }
         self.prefs.projects.retain(|known| known != &path);
@@ -559,6 +586,11 @@ impl App {
     fn clear_draft(&mut self) {
         self.composer.clear();
         self.attachments.clear();
+        self.clear_notes();
+    }
+
+    /// Forgets what was about the chat you were in. Its draft stays with it.
+    fn clear_notes(&mut self) {
         self.restore = None;
         self.after = None;
         self.error = None;
@@ -644,6 +676,37 @@ impl App {
         }
     }
 
+    /// Your answer when Chat can't do what you asked. Another mode gets your
+    /// last message again; what's in the composer stays there.
+    fn switch_mode(&mut self, mode: Mode, ctx: &egui::Context) {
+        let Some(task) = self.current.and_then(|index| self.tasks.get_mut(index)) else {
+            return;
+        };
+        let asked = task.thread.items.iter().rev().find_map(|item| match item {
+            Item::User(text) => Some(text.clone()),
+            _ => None,
+        });
+        let files = task.turns.last().map(|turn| turn.files.clone());
+        let Some(Item::SwitchMode { answer }) = task.thread.items.last_mut() else {
+            return;
+        };
+        *answer = Some(mode);
+        let Some(asked) = asked.filter(|_| mode != Mode::Chat) else {
+            return;
+        };
+        self.prefs.mode = mode;
+        let draft = std::mem::replace(&mut self.composer, asked);
+        let files = files.unwrap_or_default();
+        let attached = std::mem::replace(&mut self.attachments, files);
+        self.send(ctx, false);
+        // Not sent yet: it stays in the composer, and the window says why.
+        if self.composer.is_empty() {
+            (self.composer, self.attachments) = (draft, attached);
+        } else if !draft.trim().is_empty() {
+            self.composer.push_str(&format!("\n\n{draft}"));
+        }
+    }
+
     fn start_agent(
         &self,
         text: &str,
@@ -696,13 +759,9 @@ impl App {
             Pick::Auto if !attached.images.is_empty() => Pick::Coding,
             pick => pick,
         };
-        let enabled = prefs
-            .plugins
-            .enabled
-            .get(&project)
-            .cloned()
-            .unwrap_or_default();
+        let enabled = prefs.plugins.on_in(&project);
         let store = self.plugins.store.clone();
+        let new_plugins = store.clone();
         let source = project.clone();
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
@@ -735,73 +794,14 @@ impl App {
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
             let known = offers.of(name);
+            let stops_thinking = known.as_ref().is_some_and(|offer| {
+                let levels = &offer.thinking.levels;
+                levels.iter().any(|level| level == "off")
+            });
             thinking::apply(&mut settings, (name, profile), &prefs.thinking, known).await;
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
-            if prefs.mode == Mode::Chat {
-                let mut prompt = String::new();
-                if !context.is_empty() {
-                    prompt.push_str(&format!("Previous conversation:\n{context}\n\n"));
-                }
-                if !attached.text.is_empty() {
-                    prompt.push_str(&format!(
-                        "Attached files (reference material):\n{}\n\n",
-                        attached.text
-                    ));
-                }
-                prompt.push_str(&task_text);
-                let mut request = anvil_setup::conversation_request(
-                    profile,
-                    settings.reply_max_tokens,
-                    vec![anvil_llm::Message::user(prompt)],
-                )
-                .map_err(failed)?;
-                request.sampling = settings.sampling.clone();
-                let ready = match prefs.web.search() {
-                    Some(web) => {
-                        anvil_agent::look_up(&client, web, &settings, request, &events, &cancel)
-                            .await?
-                    }
-                    None => Some(request),
-                };
-                let Some(request) = ready else {
-                    let _ = events.send(AgentEvent::Done(Outcome::Cancelled));
-                    return Ok(Outcome::Cancelled);
-                };
-                let mut show = |event| {
-                    let _ = events.send(match event {
-                        StreamEvent::Content(text) => AgentEvent::Token(text),
-                        StreamEvent::Reasoning(text) => AgentEvent::Reasoning(text),
-                    });
-                };
-                let response =
-                    anvil_llm::Backend::chat(&client, &request, &cancel, &mut show).await?;
-                let outcome = if cancel.is_cancelled() {
-                    Outcome::Cancelled
-                } else {
-                    let summary = response.content;
-                    if summary.trim().is_empty() {
-                        return Err(AgentError::Model(
-                            "The model returned an empty reply.".into(),
-                        ));
-                    }
-                    let _ = events.send(AgentEvent::Usage(response.stats));
-                    let action = anvil_agent::Action::Finish(anvil_agent::Finish::Done {
-                        summary: summary.clone(),
-                    });
-                    let _ = events.send(AgentEvent::Step { number: 1, action });
-                    if response.finish == FinishReason::Length {
-                        let _ = events.send(AgentEvent::Problem(
-                            "The answer reached its length limit. Ask for the rest to go on."
-                                .into(),
-                        ));
-                    }
-                    Outcome::Finished { summary }
-                };
-                let _ = events.send(AgentEvent::Done(outcome.clone()));
-                return Ok(outcome);
-            }
             let plugins = if enabled.is_empty() {
                 Vec::new()
             } else {
@@ -815,12 +815,49 @@ impl App {
                 .await
                 .map_err(|error| AgentError::Model(error.to_string()))?
             };
+            // Chat answers in words. So does Auto when words will do: a coding
+            // agent's plan and steps only got in the way there.
+            let message = talk::Message {
+                task: &task_text,
+                earlier: &context,
+                attached: &attached.text,
+                project: &source,
+            };
+            let talks = match prefs.mode {
+                Mode::Chat => true,
+                Mode::Auto => {
+                    talk::words_will_do(
+                        &client,
+                        &message,
+                        &plugins,
+                        &settings,
+                        stops_thinking,
+                        &cancel,
+                    )
+                    .await
+                }
+                Mode::Ask | Mode::Agent => false,
+            };
+            if talks {
+                let hand_over = prefs.mode == Mode::Auto;
+                let web = prefs.web.search();
+                let said = talk::converse(
+                    &client, profile, &settings, web, &message, &plugins, hand_over, &events,
+                    &cancel,
+                )
+                .await?;
+                if let Some(outcome) = said {
+                    let _ = events.send(AgentEvent::Done(outcome.clone()));
+                    return Ok(outcome);
+                }
+            }
             let mut agent = Agent::new(client, toolbox, settings)
                 .with_context(context, attached.text)
                 .with_rule_grants(prefs.mode == Mode::Auto)
                 .with_project(&source)
                 .with_web(prefs.web.search())
-                .with_plugins(plugins, prefs.plugins.choices);
+                .with_plugins(plugins, prefs.plugins.choices)
+                .with_store(new_plugins);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -838,8 +875,9 @@ impl App {
         match command {
             Command::NewTask => {
                 self.leave_chat();
-                self.clear_draft();
+                self.clear_notes();
             }
+            Command::DeleteChat => self.deleting = self.current,
             Command::Stop => {
                 if let Some(task) = self.current_task() {
                     task.stop();
@@ -1099,8 +1137,11 @@ impl App {
             tools: self.prefs.plugins.tools.clone(),
         };
         let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
+        let mut added = Vec::new();
         for (index, task) in self.tasks.iter_mut().enumerate() {
             task.poll(&always, &self.handle);
+            let new = task.thread.plugins.drain(..);
+            added.extend(new.map(|name| (name, task.project.clone())));
             let finished = task.review.poll();
             match finished {
                 Some(Finished::Loaded) => {
@@ -1158,6 +1199,9 @@ impl App {
                 ));
             }
         }
+        for (name, project) in added {
+            self.use_plugin(&name, Some(project));
+        }
         for desk in &mut self.workspace.desks {
             desk.stale |= read.contains(&desk.root);
             desk.poll();
@@ -1179,6 +1223,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
         }
         self.poll();
+        self.sync_drafts(&ctx);
         self.go_on(&ctx);
         self.closing(&ctx);
         let soon = |task: &Task| task.stopping() || task.review.unsettled();
@@ -1193,6 +1238,7 @@ impl eframe::App for App {
         self.palette(&ctx);
         self.settings(&ctx);
         self.restore_dialog(&ctx);
+        self.delete_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);
@@ -1209,6 +1255,8 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if !self.demo {
+            self.stash_draft();
+            eframe::set_value(storage, "new-draft-v1", &self.new_draft);
             let chats: Vec<_> = self.tasks.iter().map(Task::saved).collect();
             eframe::set_value(storage, "chats-v1", &chats);
             eframe::set_value(storage, "selected-v1", &self.current.unwrap_or(usize::MAX));

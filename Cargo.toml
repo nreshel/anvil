@@ -81,6 +81,9 @@ process-wrap = { version = "11", default-features = false, features = [
 ] }
 # Finds `npx` the way a terminal does: on Windows it's a file called npx.cmd.
 which = "8"
+# Keys for tool servers, in the system's own key store: the Keychain on a Mac,
+# Credential Manager on Windows, the Secret Service on Linux. Never in a file.
+keyring = "4.2"
 # Running programs and free RAM: which model is open, and is there room for another?
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 # Temporary folders that delete themselves: fixture repos in the tests, a plugin's
@@ -103,15 +106,21 @@ eframe = { version = "0.38.0", features = ["persistence"] }
 # egui itself (the same one eframe uses), only to bundle its symbol fonts: since
 # 0.38 they're off by default, and ✓ ⚙ ⏹ would depend on the system's fonts.
 egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
-# The Mac's own menu, for the window: ⌘Q has to ask about unsaved edits first. eframe
-# already uses both.
+# The Mac's own menu, for the window: ⌘Q has to ask about unsaved edits first. And the
+# apps that are open, to free memory for a model. eframe already uses both.
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
     "NSMenu",
     "NSMenuItem",
     "NSResponder",
+    "NSRunningApplication",
+    "NSWorkspace",
+    "libc",
 ] }
+# How much memory a program on a Mac would give back (sysinfo only has what it
+# shares with others too).
+libc = "0.2.191"
 # Tests for the window: runs it headless, finds widgets by their accessibility
 # labels and clicks them; `wgpu` + `snapshot` render a frame to a PNG on request.
 egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }

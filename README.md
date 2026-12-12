@@ -81,7 +81,10 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
 4. **Tunes it**: the longest context (up to 32K tokens) whose memory fits beside the
    model, worked out from the model file. If your configuration already has settings for
    the model, those are tried first. Without a GPU that works, it uses the CPU.
-5. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
+5. **Speeds it up**: if the model can guess several tokens ahead (multi-token prediction,
+   MTP), setup times a reply with and without it and keeps the faster way. Some models have
+   this built in. For others it's a small extra file, which setup downloads too.
+6. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
    temporary file with Anvil's own tools.
 
 This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
@@ -108,7 +111,7 @@ On a Windows PC that has never had it, llama.cpp needs Microsoft's
 ### Where the recommendations come from
 
 A [GitHub job](.github/workflows/model-list.yml) makes a list of models every day, and
-setup downloads it (100 KB) when you open it. Nothing about your computer is sent: Anvil
+setup downloads it (about 230 KB) when you open it. Nothing about your computer is sent: Anvil
 compares the list with your computer itself. Offline, it uses the last list it got, or the
 one that came with Anvil.
 
@@ -119,14 +122,22 @@ one that came with Anvil.
 - **The files** come from Hugging Face, only from Unsloth, ggml-org and bartowski, and only
   for models of known labs with a license that allows reuse. Each has its size and SHA-256
   checksum. An interrupted download resumes, and nothing that fails its checksum is used.
+- **Every version counts**: each compression those publishers offer, mixtures of experts (MoE),
+  and the files for multi-token prediction (MTP). The job checks every day that it still finds
+  each of them.
+- **MoE models in less memory**: if a mixture of experts doesn't fit a Mac's memory whole, the
+  experts stay in the file and the processor reads them from there. gemma 4 26B (10.6 GiB)
+  ran on an M3 Pro with 8.8 GiB free, at 15 tokens/s.
 - **llama.cpp** isn't in the list. Anvil itself names the one release it installs
   ([runtimes.json](crates/anvil-setup/src/first_run/runtimes.json)), so the list can't
   change which program runs.
 - **What suits your computer** is worked out on your computer. Anvil tries every size of every
-  model, from 8 bits to 2, with contexts from 32K down to 4K tokens, and keeps the combination
+  model, from 8 bits to less than 2, with contexts from 32K down to 4K tokens, and keeps the combination
   that's best and still quick in the memory you have free. Models your computer could never
   hold aren't shown. If a better one would fit with other programs closed, setup says how much
-  memory it lacks. A model file of your own gets the same treatment, in the size it has.
+  memory it lacks, and you can download it before you close them. On a Mac, **Free up memory…**
+  lists your open apps, asks the ones you choose to quit, then tests the model. A model file of
+  your own gets the same treatment, in the size it has.
 - **The speed** is an estimate, from your RAM's measured speed and the size of your graphics
   card. The test then measures it.
 
@@ -361,8 +372,12 @@ cargo run -p anvil-gui               # the real thing, on the current folder
 ```
 
 Type what you want done and press Enter. Under the text you pick
-the mode (**Ask** only reads, **Agent** edits and asks before commands, **Auto** runs the
-allowed commands too). The model picker defaults to **Auto model** with routing enabled.
+the mode (**Chat** only talks, and offers to switch when you want something done; **Ask**
+only reads, **Agent** edits and asks before commands, **Auto** runs the allowed commands too). In
+**Auto**, a message that needs no tools (a translation, a question, what a plugin's skill is for)
+is answered in words, as in Chat: the model is asked first, in a short question without thinking.
+When the agent finishes a task, it writes its reply to you in full, after its steps. The model
+picker defaults to **Auto model** with routing enabled.
 Choose any profile to override it, or set the everyday and coding profiles in Settings.
 See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab takes the first one.
 
@@ -375,10 +390,15 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 - **Chats** keeps the selected conversation and its pending sandbox when you stop and
   send a follow-up. Use **New chat** to start over. After a run, use the pencil or
   restore button below a message to rewind the chat and pending sandbox to just before
-  that message. Applied and direct project edits stay in place.
+  that message. Applied and direct project edits stay in place. What you type and don't
+  send stays with its chat (and New chat keeps its own). The trash button on a chat, or
+  **Delete this chat** in the palette, deletes it, and its sandbox's unapplied changes.
 - **Plugins** sits above Settings. Use **Add plugin** to review a folder or Git repository,
-  or create a starter skill. The plug button in the composer switches plugins on for
-  the current project. Type `/` to see available commands and skills. A hook asks in
+  or create a starter skill. Or ask for one in the chat, in Agent or Auto: the model writes
+  the skill, you see all of it, and it's added and switched on for the project if you agree.
+  It asks every time. The plug button in the composer switches plugins on for
+  the current project. Chat follows their skills too; their tools, commands and hooks need
+  Ask, Agent or Auto. Type `/` to see available commands and skills. A hook asks in
   chat before its first run and again if its approved code changes. Use **Read script**
   to inspect it before deciding. A plugin can also bring tools: see
   [Tools from plugins](#tools-from-plugins-mcp).
@@ -467,6 +487,73 @@ Programs can offer tools to a model through the Model Context Protocol: look up 
 a database, control a browser. On the Plugins page, **Connect a tool server** takes what such
 a program's page tells you to paste: a JSON block, a command (`npx -y some-server`), an
 address, or a `claude mcp add` line. A plugin with an `.mcp.json` brings its own.
+
+Keys in what you paste don't go into the plugin's files. Anvil takes out the values of
+environment variables, headers, options (`--api-key abc`, `--token=abc`) and an address's
+query (`?api_key=abc`) whose names say they're secret: KEY, TOKEN, SECRET, PASSWORD, AUTH and
+the like, not a key's file or folder. Each becomes a place, `${BRAVE_API_KEY}`, and its value
+goes to the system's key store; for `Authorization: Bearer abc` only the token does. A place you
+wrote yourself stays, filled from your environment. One pasted server then goes through the same
+steps as a suggested one (**Next**): whether its program is on this computer, its keys (filled
+in, so you can check them), **Try it** with its tools' switches, and where it's on. Several in
+one paste are added together.
+
+**Suggested tool servers**, further down the Plugins page, are a short list that comes with
+Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and Brave Search.
+**Set up** walks through one:
+
+1. What it needs: Anvil looks for `npx` (Node.js) or `uvx` (uv). If it's missing, you get the
+   command that installs it on your system, and **Check again**.
+2. Its key, if it has one, with a link to where you get it. Keys go to the system's key store
+   (the Keychain on a Mac, Credential Manager on Windows, the Secret Service on Linux). The
+   plugin's `.mcp.json` only names them, like `${GITHUB_TOKEN}`. Removing the plugin deletes
+   them. A rebuilt Anvil may make macOS ask once whether it may read them.
+3. Folders, for a server that works in folders you choose.
+4. **Try it** starts it once and lists its tools, each with a switch. Switch off the ones you
+   don't need: the line under them says what the tools on would take with it.
+5. On in this project only, or in every project. **Add** counts as your yes to start it.
+
+Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
+every project: **In every project** on its page.
+
+**More from the MCP Registry.** Below the suggested ones, the Plugins page can search the
+[MCP Registry](https://registry.modelcontextprotocol.io), a public list of thousands of tool
+servers. Type what you're looking for in **Search plugins** and press **Search the MCP Registry
+for "…"**: only then is that text sent, and nothing else. A server it finds is set up with the
+same steps as a suggested one, from what its entry says:
+
+- How it starts: an address on the web if it has one (nothing to install), else a package npx
+  (npm) or uvx (PyPI) runs, at the version the registry lists. Servers that only run in Docker,
+  need .NET, come as a bundle or connect over SSE are counted but not shown: Anvil can't set
+  them up yet.
+- Its keys: the environment variables, headers and arguments it needs from you. Secret ones
+  are hidden as you type; all go to the system's key store.
+- Folders, if it asks for a directory to work in.
+- Who published it. The registry only checks that the first part of a name is theirs
+  (`io.github.brave` is github.com/brave, `ai.smithery` is smithery.ai), so anyone can add a
+  server. Anvil says so, and links to its page, before you add one.
+
+The registry's search only looks at names, so a search for "github" also finds everything a
+GitHub account published; Anvil leaves those out unless the rest is about GitHub. Results come
+in the registry's order, by name: **More results** reads on.
+
+**Fitting the model you use.** Every tool that's on goes into every message, and a small model
+picks the wrong tool more often when it has many. So Anvil measures tools against the model a
+task would use now:
+
+- The top of the Plugins page shows how many tools are on here and about how much of the
+  model's room for tools (a quarter of its budget) they take. A server that wasn't tried yet
+  isn't counted until you press **Try it** on its plugin's page.
+- How many tools a model handles well is guessed from the size in its name: about 10 under
+  15B ("Qwen3.5-9B"), about 25 under 40B, and no limit above that or when the name gives no
+  size, as with models in the cloud. A mixture of experts ("30B-A3B") counts as in between.
+  Past that, the page warns you; it doesn't stop you.
+- Each suggested server gets a badge: **Fits this model**, **Fits with fewer tools on**, or
+  **Too many for this model**, from its page's tool count and a rough guess of their size.
+- A plugin's page has a switch for each of its servers' tools, once it was tried. A tool
+  that's off isn't given to the model. The switches are kept in Anvil's record of the plugin
+  (`~/.anvil/plugins/<name>.json`), not its files, so they need no new yes, and an update
+  keeps them.
 
 - Anvil shows the command or address before it starts anything, and asks again if it changes.
   **Try it** starts it once and lists its tools.

@@ -20,7 +20,7 @@ use super::{App, Options};
 use crate::changes::Decision;
 use crate::task::Task;
 use crate::theme::{self, Choice};
-use crate::thread::Status;
+use crate::thread::{Item, Status};
 
 /// The demo's window, with an empty project folder and no config.
 pub(super) fn demo<'a>(project: &Path) -> Harness<'a, App> {
@@ -419,7 +419,7 @@ fn every_symbol_is_in_the_windows_fonts() {
         include_str!("../widgets.rs"),
     ];
     let ctx = egui::Context::default();
-    theme::install(&ctx);
+    ctx.set_fonts(theme::fonts());
     // Fonts load with the first pass. Nothing is drawn, so its texture
     // updates are thrown away (egui insists that's said out loud).
     let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -582,6 +582,18 @@ fn stopped_chat_continues_and_can_be_edited() {
     let mut storage = ChatStorage::default();
     eframe::set_value(&mut storage, "chat", &h.state().tasks[0].saved());
     assert!(!storage.0.as_deref().unwrap().contains("Thinking"));
+    // A card saved while it ran (older versions did that) isn't running now.
+    let mut task = Task::from_saved(h.state().tasks[0].saved());
+    task.thread.items.push(Item::Card(crate::thread::Card {
+        step: 9,
+        tool: "edit".into(),
+        title: "edit: create a.md".into(),
+        detail: String::new(),
+        state: crate::thread::CardState::Running,
+    }));
+    let old = Task::from_saved(task.saved());
+    let running = |item: &Item| matches!(item, Item::Card(card) if card.state == crate::thread::CardState::Running);
+    assert!(!old.thread.items.iter().any(running));
     let restored = Task::from_saved(eframe::get_value(&storage, "chat").unwrap());
     assert!(restored.conversation().contains("First prompt"));
     assert!(restored.conversation().contains("Second prompt"));
@@ -664,6 +676,148 @@ fn the_side_panel_holds_every_tool() {
     assert!(h.query_by_label("Files").is_some());
 }
 
+/// What doesn't fit the side panel pushes it wider, frame by frame, until its
+/// left edge is cut off.
+#[test]
+fn the_terminal_fits_the_side_panel() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    frames(&mut h, 4);
+    h.get_by_label("Side panel").click();
+    frames(&mut h, 12);
+    h.get_by_label("Terminal").click();
+    frames(&mut h, 3);
+    h.get_by_label("Start terminal").click();
+    // The second size leaves the panel the least it can have.
+    for (name, width) in [("terminal", 1280.0), ("terminal-narrow", 1000.0)] {
+        h.set_size(egui::vec2(width, 820.0));
+        frames(&mut h, 90);
+        let hide = h.get_by_label("Hide the side panel").rect();
+        // Where the chat's part of the window ends.
+        let sends = h.get_all_by_label("Send").map(|send| send.rect().right());
+        let edge = sends.fold(f32::INFINITY, f32::min);
+        picture(&mut h, name);
+        assert!(hide.right() <= width, "{name}: {hide}");
+        for label in ["Shell", "End", "Ctrl+C"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(
+                rect.left() >= edge,
+                "{name}: {label} at {rect}, panel from {edge}"
+            );
+            assert!(rect.right() <= width, "{name}: {label} at {rect}");
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn japanese_has_letters() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let families = [
+        egui::FontFamily::Proportional,
+        egui::FontFamily::Monospace,
+        theme::semibold_family(),
+    ];
+    for family in families {
+        let font = egui::FontId::new(14.0, family);
+        for letter in "日本語ひらがなカタカナ「食べる」".chars() {
+            let found = ctx.fonts_mut(|fonts| fonts.has_glyph(&font, letter));
+            assert!(found, "{letter} in {font:?}");
+        }
+    }
+}
+
+/// Chat can't change files: it offers the mode that can, which then gets your
+/// message.
+#[test]
+fn chat_offers_to_switch_to_agent() {
+    use super::Mode;
+    let project = tempfile::tempdir().unwrap();
+    for (button, mode) in [
+        ("Switch to Agent", Mode::Agent),
+        ("Use Auto", Mode::Auto),
+        ("Stay in Chat", Mode::Chat),
+    ] {
+        let mut h = demo(project.path());
+        frames(&mut h, 4);
+        let run = |events: Events, _cancel| async move {
+            let summary = "I'd make hello.py.\n\n[switch to Agent]".to_string();
+            let finish = anvil_agent::Finish::Done {
+                summary: summary.clone(),
+            };
+            let action = anvil_agent::Action::Finish(finish);
+            let _ = events.send(AgentEvent::Step { number: 1, action });
+            let _ = events.send(AgentEvent::Done(Outcome::Finished {
+                summary: summary.clone(),
+            }));
+            Ok(Outcome::Finished { summary })
+        };
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.prefs.mode = Mode::Chat;
+        let folder = project.path().to_path_buf();
+        let mut task = Task::start("Make a script", folder, None, run, &app.handle, &ctx);
+        task.thread.plain = true;
+        // What you had typed in this chat.
+        task.draft.text = "a draft".into();
+        app.tasks.push(task);
+        app.current = Some(0);
+        wait_for(&mut h, button, |h| h.query_by_label(button).is_some());
+        frames(&mut h, 3);
+        picture(&mut h, "switch-mode");
+        let said = h.get_by_label("I'd make hello.py.").rect();
+        // Right under your message, in a chat this short.
+        assert!(said.top() < 200.0, "{said}");
+        h.get_by_label(button).click();
+        frames(&mut h, 3);
+        let app = h.state();
+        assert_eq!((app.prefs.mode, app.composer.as_str()), (mode, "a draft"));
+        let items = &app.tasks[0].thread.items;
+        let asked = Item::User("Make a script".into());
+        let times = items.iter().filter(|item| **item == asked).count();
+        assert_eq!(times, if mode == Mode::Chat { 1 } else { 2 }, "{button}");
+        assert!(h.query_by_label(button).is_none());
+        if mode == Mode::Agent {
+            picture(&mut h, "switched-mode");
+        }
+    }
+}
+
+/// Models think in Markdown, like they answer.
+#[test]
+fn thinking_is_formatted_like_a_reply() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    frames(&mut h, 4);
+    h.get_by_label("Send").click();
+    wait_for(&mut h, "approval", |h| {
+        h.query_by_label("Allow once").is_some()
+    });
+    let text = "Thinking Process:\n\n1.  **Analyze the Request:**\n    *   **User:** \"I mean add \
+                it to anvil\"\n    *   **Context:** The user asked about a plugin for learning \
+                Japanese. The assistant asked which platform they meant, and they said `anvil`.\n    \
+                *   The name is *me*, not a website.\n2.  **Answer:**\n    *   Write the skill: **食べる** (たべる) is \
+                to eat. **See [the guide](https://example.com/guide)** first.";
+    let text = text.to_string();
+    h.state_mut().tasks[0].thread.items = vec![Item::Thinking { text, live: false }];
+    frames(&mut h, 3);
+    picture(&mut h, "thinking-closed");
+    h.get_by_label("Reasoning").click();
+    frames(&mut h, 3);
+    picture(&mut h, "thinking");
+    for shown in [
+        "Analyze the Request:",
+        "User: \"I mean add it to anvil\"",
+        "The name is me, not a website.",
+    ] {
+        assert!(h.query_by_label(shown).is_some(), "{shown}");
+    }
+    h.get_by_label("Stop (Esc)").click();
+}
+
 #[test]
 fn project_setup_and_file_attachments() {
     let project = tempfile::tempdir().unwrap();
@@ -727,6 +881,9 @@ fn model_setup_opens_from_settings_and_can_be_skipped() {
     assert!(
         harness.query_by_label("Download and test").is_some()
             || harness.query_by_label("Test model").is_some()
+            // One that was downloaded, or could be, but needs memory first.
+            || harness.query_by_label("Free up memory…").is_some()
+            || harness.query_by_label("Download").is_some()
             // This may be a computer with very little memory.
             || harness.query_by_label_contains("enough memory").is_some()
     );
@@ -855,4 +1012,262 @@ fn installs_a_chat_model_through_the_wizard_and_reopens_the_profile() {
     });
     assert!(restored.state().tasks[0].thread.items.iter().any(|item|
         matches!(item,crate::thread::Item::Reply(reply) if reply.to_lowercase().contains("green"))));
+}
+
+/// Starts a chat from New chat and stops it.
+fn stopped_chat(h: &mut Harness<'_, App>, text: &str) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(h, 3);
+    h.state_mut().composer = text.into();
+    h.key_press(egui::Key::Enter);
+    frames(h, 3);
+    h.key_press(egui::Key::Escape);
+    wait_for(h, "stop", |h| {
+        h.state().tasks.iter().all(|task| !task.running())
+    });
+}
+
+#[test]
+fn each_chat_keeps_what_you_typed_and_didnt_send() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    stopped_chat(&mut h, "First chat");
+    stopped_chat(&mut h, "Second chat");
+    let title = |h: &Harness<'_, App>, i: usize| h.state().tasks[i].title.clone();
+    let (first, second) = (title(&h, 0), title(&h, 1));
+    assert_eq!(h.state().current, Some(1));
+    h.state_mut().composer = "half a thought".into();
+    frames(&mut h, 2);
+    picture(&mut h, "draft-1-typed");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &first)
+        .click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().composer, "");
+    h.state_mut().composer = "for the first".into();
+    frames(&mut h, 2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &second)
+        .click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().composer, "half a thought");
+    picture(&mut h, "draft-2-back");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(&mut h, 3);
+    assert_eq!(h.state().composer, "");
+    h.state_mut().composer = "a new idea".into();
+    frames(&mut h, 2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &first)
+        .click();
+    frames(&mut h, 3);
+    assert_eq!(h.state().composer, "for the first");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    frames(&mut h, 3);
+    assert_eq!(h.state().composer, "a new idea");
+    // Drafts are saved with the chats.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &second)
+        .click();
+    frames(&mut h, 3);
+    h.state_mut().stash_draft();
+    let saved = h.state().tasks[0].saved();
+    assert_eq!(Task::from_saved(saved).draft.text, "for the first");
+}
+
+#[test]
+fn a_chat_can_be_deleted() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    stopped_chat(&mut h, "First chat");
+    stopped_chat(&mut h, "Second chat");
+    stopped_chat(&mut h, "Third chat");
+    let titles = |h: &Harness<'_, App>| -> Vec<String> {
+        h.state()
+            .tasks
+            .iter()
+            .map(|task| task.title.clone())
+            .collect()
+    };
+    let before = titles(&h);
+    // You're in the third: deleting the first moves it up.
+    h.state_mut().composer = "still here".into();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &before[0])
+        .hover();
+    frames(&mut h, 3);
+    picture(&mut h, "delete-1-hover");
+    h.get_by_label(&format!("Delete {}", before[0])).click();
+    frames(&mut h, 3);
+    picture(&mut h, "delete-2-ask");
+    h.get_by_label("Cancel").click();
+    frames(&mut h, 3);
+    assert_eq!(titles(&h), before);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &before[0])
+        .hover();
+    frames(&mut h, 3);
+    h.get_by_label(&format!("Delete {}", before[0])).click();
+    frames(&mut h, 3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete")
+        .click();
+    frames(&mut h, 3);
+    picture(&mut h, "delete-3-gone");
+    assert_eq!(titles(&h), before[1..].to_vec());
+    assert_eq!(h.state().current, Some(1));
+    assert_eq!(h.state().composer, "still here");
+    // The chat you're in: back to New chat.
+    h.get_by_label(&format!("Delete {}", before[2])).click();
+    frames(&mut h, 3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete")
+        .click();
+    frames(&mut h, 3);
+    assert_eq!(titles(&h), vec![before[1].clone()]);
+    assert_eq!(h.state().current, None);
+    assert_eq!(h.state().composer, "");
+}
+
+/// Dragging a selection above the thread scrolls it up, and what you
+/// selected stays selected and copies whole, out of sight or not.
+#[test]
+fn a_selection_goes_on_while_the_thread_scrolls() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    stopped_chat(&mut h, "A long answer");
+    {
+        let items = &mut h.state_mut().tasks[0].thread.items;
+        for line in 0..60 {
+            items.push(Item::Reply(format!("Line {line} of the answer.")));
+        }
+    }
+    frames(&mut h, 10);
+    let last = h.get_by_label("Line 59 of the answer.").rect();
+    assert!(
+        h.query_by_label("Line 0 of the answer.").is_none(),
+        "it starts at the bottom"
+    );
+    let start = last.right_center() - egui::vec2(2.0, 0.0);
+    h.hover_at(start);
+    h.step();
+    h.drag_at(start);
+    h.step();
+    for step in 1..=10 {
+        h.hover_at(start - egui::vec2(8.0 * step as f32, 0.0));
+        h.step();
+    }
+    assert!(crate::view::selecting(&h.ctx), "the drag selects");
+    for _ in 0..240 {
+        h.hover_at(egui::pos2(last.center().x, -200.0));
+        h.step();
+    }
+    picture(&mut h, "select-1-scrolled");
+    let first = h.get_by_label("Line 0 of the answer.").rect();
+    h.drop_at(first.left_center() + egui::vec2(1.0, 0.0));
+    frames(&mut h, 3);
+    let copied = copied(&mut h);
+    assert!(copied.contains("Line 0 of the answer."), "{copied}");
+    assert!(copied.contains("Line 30 of the answer."), "{copied}");
+    assert!(copied.contains("Line 59 of the answer"), "{copied}");
+}
+
+/// What you copied, if anything.
+fn copied(h: &mut Harness<'_, App>) -> String {
+    h.event(egui::Event::Copy);
+    h.step();
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// One long answer: click in it, scroll with the wheel, shift+click further
+/// down. The selection holds through the scrolling, both ways, and copies
+/// whole.
+#[test]
+fn a_selection_holds_while_you_scroll_and_shift_click() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo(project.path());
+    stopped_chat(&mut h, "A long answer");
+    let answer: Vec<String> = (0..80)
+        .map(|line| format!("Paragraph {line} of the answer."))
+        .collect();
+    h.state_mut().tasks[0]
+        .thread
+        .items
+        .push(Item::Reply(answer.join("\n\n")));
+    frames(&mut h, 10);
+    let wheel = |h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32, times: usize| {
+        for _ in 0..times {
+            h.hover_at(at);
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        frames(h, 5);
+    };
+    // Up to the start of the answer.
+    let middle = h
+        .get_by_label("Paragraph 79 of the answer.")
+        .rect()
+        .center();
+    wheel(&mut h, middle, 200.0, 30);
+    let start = h
+        .get_by_label("Paragraph 3 of the answer.")
+        .rect()
+        .left_center()
+        + egui::vec2(1.0, 0.0);
+    h.hover_at(start);
+    h.step();
+    h.drag_at(start);
+    h.step();
+    h.drop_at(start);
+    frames(&mut h, 2);
+    assert!(
+        crate::view::selecting(&h.ctx),
+        "the click puts a cursor there"
+    );
+    // Down to the end, the start of the selection far out of sight.
+    wheel(&mut h, middle, -200.0, 30);
+    assert!(crate::view::selecting(&h.ctx), "scrolling keeps it");
+    let end = h
+        .get_by_label("Paragraph 77 of the answer.")
+        .rect()
+        .right_center()
+        - egui::vec2(2.0, 0.0);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    h.hover_at(end);
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    frames(&mut h, 3);
+    picture(&mut h, "select-2-shift-click");
+    let text = copied(&mut h);
+    for line in [3, 40, 77] {
+        let want = format!("Paragraph {line} of the answer");
+        assert!(text.contains(&want), "no {want} in {text:?}");
+    }
+    assert!(!text.contains("Paragraph 2 "), "{text}");
+    assert!(!text.contains("Paragraph 78"), "{text}");
+    // Back up: it's still there.
+    wheel(&mut h, middle, 200.0, 30);
+    assert!(crate::view::selecting(&h.ctx), "scrolling back keeps it");
+    picture(&mut h, "select-3-back-up");
+    assert!(copied(&mut h).contains("Paragraph 77 of the answer"));
 }

@@ -183,8 +183,40 @@ pub fn agent_settings(
             plan: profile.plan_reasoning_effort.clone(),
             fix: profile.fix_reasoning_effort.clone(),
         },
+        write_answer: true,
     })
 }
+
+/// How the model says, at the end of a reply, that the user wants something done
+/// that takes another mode. The window offers the switch instead of showing it.
+pub const SWITCH_MODE: &str = "[switch to Agent]";
+
+/// What the model is told in a conversation. Without the part about plugins, it
+/// takes "add it to Anvil" for some other product of that name.
+const CONVERSATION: &str = "\
+You are Anvil, a local conversational assistant: an app on the user's computer that runs a model \
+there. Answer the user's message directly.
+
+\"Anvil\" always means this app, not a website or another product. This is its Chat mode: you only \
+write text, and can't see or change files, run commands or install anything, so never say you did.
+
+Anvil has plugins: folders with skills, which are how-tos in Markdown that the model follows when a \
+task needs them. The ones the user turned on are at the end of this message, if any: follow them here \
+too. Agent mode can write one and add it to Anvil. Users can also add one themselves: Plugins (bottom left), Add plugin.
+
+There are two kinds of messages:
+1. A question, or text or code to read here. Answer it, and stop there: don't suggest another mode. \
+(If they ask about modes, answer that like any question.)
+2. An order to do something on this computer: make, change or run files in the project, or add a \
+plugin to Anvil or to you. Don't write it out. Say in one sentence what Agent mode would do, then \
+end with a line that has only this on it, which becomes a button: [switch to Agent]
+
+Examples:
+\"How do I rename a file in git?\" is kind 1: explain `git mv`, nothing after it.
+\"Show me a loop in Rust\" is kind 1: show it, nothing after it.
+\"Rename a.py to b.py\" is kind 2: \"Agent would rename a.py to b.py.\n[switch to Agent]\"
+\"Add a plugin to yourself for recipes\" is kind 2: \"Agent would write a recipe skill and add it \
+to Anvil.\n[switch to Agent]\"";
 
 /// A direct conversation with no project tools. Used by the desktop Chat mode
 /// and its first-run trial.
@@ -193,12 +225,7 @@ pub fn conversation_request(
     max_tokens: u32,
     mut messages: Vec<anvil_llm::Message>,
 ) -> Result<anvil_llm::ChatRequest, SetupError> {
-    messages.insert(
-        0,
-        anvil_llm::Message::system(
-            "You are Anvil, a local conversational assistant. Answer the user's message directly.",
-        ),
-    );
+    messages.insert(0, anvil_llm::Message::system(CONVERSATION));
     Ok(anvil_llm::ChatRequest {
         messages,
         max_tokens: Some(max_tokens),
@@ -264,6 +291,25 @@ pub fn server_command(
             .as_ref()
             .map(|path| path.display().to_string()),
     );
+    if profile.experts_in_file == Some(true) {
+        // Repacked for the processor, they'd be copied into memory after all.
+        args.extend(["--cpu-moe".into(), "--no-repack".into()]);
+    }
+    let mut add = |flag: &str, value: Option<String>| {
+        if let Some(value) = value {
+            args.push(flag.into());
+            args.push(value);
+        }
+    };
+    // If the file was deleted since, the model still runs, only slower.
+    let file = profile.mtp_file.as_ref();
+    if let Some(tokens) = profile.mtp_tokens
+        && file.is_none_or(|file| file.is_file())
+    {
+        add("--spec-type", Some("draft-mtp".into()));
+        add("--spec-draft-n-max", Some(tokens.to_string()));
+        add("--model-draft", file.map(|file| file.display().to_string()));
+    }
     args.extend(server.extra_args.split_whitespace().map(str::to_string));
     Ok((server.binary.clone(), args))
 }
@@ -343,6 +389,29 @@ cache_type_k = "q8_0"
         // Settings the profile leaves out aren't passed at all.
         assert!(!line.contains("--n-gpu-layers"), "{line}");
         assert!(line.ends_with("--metrics --no-webui"), "{line}");
+    }
+
+    #[test]
+    fn a_model_guesses_ahead_if_its_settings_say_so() {
+        let mut config = Config::from_toml(CONFIG, std::path::Path::new(".")).unwrap();
+        let line = |config: &Config| {
+            let (name, profile) = config.profile(None).unwrap();
+            server_command(config, name, profile).unwrap().1.join(" ")
+        };
+        assert!(!line(&config).contains("--spec-type"));
+        let ahead = "--spec-type draft-mtp --spec-draft-n-max 3";
+        config.profiles.get_mut("small").unwrap().mtp_tokens = Some(3);
+        assert!(line(&config).contains(ahead));
+        assert!(!line(&config).contains("--model-draft"));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        config.profiles.get_mut("small").unwrap().mtp_file = Some(file.path().into());
+        let with = format!("{ahead} --model-draft {}", file.path().display());
+        assert!(line(&config).contains(&with));
+        config.profiles.get_mut("small").unwrap().experts_in_file = Some(true);
+        assert!(line(&config).contains("--cpu-moe --no-repack"));
+        // Deleted since: the model runs without it.
+        drop(file);
+        assert!(!line(&config).contains("--spec-type"));
     }
 
     #[test]

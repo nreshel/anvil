@@ -1,5 +1,5 @@
-//! The tools of one run that aren't Anvil's own: web search, and what the
-//! plugins' tool servers offer.
+//! The tools of one run that aren't always there: web search, adding a plugin,
+//! and what the plugins' tool servers offer.
 //!
 //! At the start of a run, [`Extras::open`] starts the servers you allowed and
 //! asks for their tools. [`Extras::fit`] keeps as many as the budget has room
@@ -14,7 +14,7 @@ use anvil_context::TokenCounts;
 use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Limits, McpError, Server, Web};
-use anvil_tools::{ExtraCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall};
+use anvil_tools::{ExtraCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -22,6 +22,7 @@ use tokio::task::JoinSet;
 
 use crate::action::Action;
 use crate::event::{AgentEvent, ServerNews};
+use crate::plugins::{self, PluginError, Store};
 use crate::project::Project;
 use crate::{Events, prompt};
 
@@ -48,8 +49,38 @@ struct Offered {
 #[derive(Default)]
 pub(crate) struct Extras {
     web: Option<Web>,
+    /// Where a new plugin goes, if the task is about plugins.
+    store: Option<Store>,
+    /// It is, but this run may not change anything.
+    look_only: bool,
     servers: Vec<Server>,
     offered: Vec<Offered>,
+}
+
+/// Whether the user asks for a plugin to be made: their message is about
+/// making something (or again), and it or the chat so far is about plugins.
+/// Talk about a plugin that's there already isn't: offered the tool then, a
+/// small model took the plugin for something to make or run.
+pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
+    let has = |text: &str, words: &[&str]| {
+        let text = text.to_lowercase();
+        words.iter().any(|word| text.contains(word))
+    };
+    const ABOUT: &[&str] = &["plugin", "plug-in", "skill"];
+    const MAKE: &[&str] = &[
+        "add",
+        "make",
+        "create",
+        "build",
+        "write",
+        "install",
+        "want",
+        "would like",
+        "need a",
+        "again",
+        "retry",
+    ];
+    has(asked, MAKE) && (has(asked, ABOUT) || has(conversation, ABOUT))
 }
 
 impl Extras {
@@ -81,19 +112,19 @@ impl Extras {
         // done. Dropping the set (you pressed stop) stops them all.
         let mut starting = JoinSet::new();
         for (index, (plugin, server, connection)) in allowed.into_iter().enumerate() {
-            let name = server.spec.name;
+            let (name, off) = (server.spec.name, server.off);
             send(AgentEvent::Server(ServerNews::Starting {
                 server: name.clone(),
             }));
             let (folder, cancel) = (folder.clone(), cancel.clone());
             starting.spawn(async move {
                 let opened = Server::connect(&connection, &folder, limits, &cancel).await;
-                (index, plugin, name, opened)
+                (index, plugin, name, off, opened)
             });
         }
         let mut opened = Vec::new();
         while let Some(done) = starting.join_next().await {
-            let Ok((index, plugin, server, result)) = done else {
+            let Ok((index, plugin, server, off, result)) = done else {
                 continue;
             };
             match result {
@@ -102,7 +133,7 @@ impl Extras {
                         server: server.clone(),
                         tools: running.tools().iter().map(|t| t.title.clone()).collect(),
                     }));
-                    opened.push((index, plugin, server, running));
+                    opened.push((index, plugin, server, off, running));
                 }
                 Err(McpError::Cancelled) => {}
                 Err(error) => send(AgentEvent::Server(ServerNews::Failed {
@@ -118,15 +149,62 @@ impl Extras {
             web,
             ..Self::default()
         };
-        for (_, plugin, server, running) in opened {
-            extras.add(&plugin, &server, running, read_only);
+        for (_, plugin, server, off, running) in opened {
+            extras.add(&plugin, &server, running, &off, read_only);
         }
         extras
     }
 
-    fn add(&mut self, plugin: &str, server: &str, running: Server, read_only: bool) {
+    /// Lets the model add a plugin to `store`, if one of `texts` is about
+    /// plugins. Any other task does without: a tool is part of every request,
+    /// and a small model uses what it's offered.
+    pub(crate) fn offer_plugins(
+        &mut self,
+        store: Option<Store>,
+        (asked, conversation): (&str, &str),
+        read_only: bool,
+    ) {
+        if store.is_some() && wants_a_plugin(asked, conversation) {
+            self.look_only = read_only;
+            self.store = store.filter(|_| !read_only);
+        }
+    }
+
+    /// The model may add a plugin in this run.
+    pub(crate) fn adds_plugins(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Why this plugin can't be added. You're only asked about one that can.
+    pub(crate) fn wont_add(&self, call: &ToolCall) -> Option<ToolError> {
+        let ToolCall::Plugin(PluginCall::AddPlugin {
+            name,
+            description,
+            instructions,
+        }) = call
+        else {
+            return None;
+        };
+        let store = self.store.as_ref()?;
+        let fits = call.check().and_then(|()| {
+            let fits = store.can_add(name, description, instructions);
+            fits.map_err(|error| error.to_string())
+        });
+        fits.err().map(ToolError::Rejected)
+    }
+
+    /// Offers the tools of a server that's running, but not the ones in
+    /// `off`: you switched those off.
+    fn add(
+        &mut self,
+        plugin: &str,
+        server: &str,
+        running: Server,
+        off: &BTreeSet<String>,
+        read_only: bool,
+    ) {
         for tool in running.tools() {
-            if read_only && !tool.read_only {
+            if (read_only && !tool.read_only) || off.contains(&tool.name) {
                 continue;
             }
             let short = named(&format!("{server}__{}", tool.name));
@@ -172,7 +250,7 @@ impl Extras {
         backend: &B,
     ) -> (usize, Vec<String>) {
         let mut used = 0;
-        for schema in self.web_schemas() {
+        for schema in self.own_schemas() {
             used += counts.count(backend, &schema.to_string()).await;
         }
         let mut sizes = Vec::new();
@@ -222,6 +300,11 @@ impl Extras {
         if self.web.is_some() {
             text.push_str(&prompt::web(&prompt::today()));
         }
+        if self.store.is_some() {
+            text.push_str(prompt::ADD_PLUGIN);
+        } else if self.look_only {
+            text.push_str(prompt::NO_PLUGIN);
+        }
         if !self.offered.is_empty() {
             let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
             text.push_str(&prompt::extra_tools(&names));
@@ -229,10 +312,15 @@ impl Extras {
         text
     }
 
-    fn web_schemas(&self) -> Vec<Value> {
-        let schema = self.web.as_ref().and_then(|_| schema_of::<WebCall>().ok());
-        let schema = schema.unwrap_or_default();
-        schema["oneOf"].as_array().cloned().unwrap_or_default()
+    /// The schemas of the ones Anvil brings itself.
+    fn own_schemas(&self) -> Vec<Value> {
+        let web = self.web.as_ref().and_then(|_| schema_of::<WebCall>().ok());
+        let plugin = self.store.as_ref();
+        let plugin = plugin.and_then(|_| schema_of::<PluginCall>().ok());
+        let schemas = web.into_iter().chain(plugin);
+        schemas
+            .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
+            .collect()
     }
 
     /// The action's form, with these tools in it.
@@ -242,7 +330,7 @@ impl Extras {
             // Before the two ways to finish, which stay last.
             let end = list.len().saturating_sub(2);
             let extra = self.offered.iter().map(|offered| offered.schema.clone());
-            let new: Vec<Value> = self.web_schemas().into_iter().chain(extra).collect();
+            let new: Vec<Value> = self.own_schemas().into_iter().chain(extra).collect();
             list.splice(end..end, new);
         }
         Ok(Form::new("action", schema, |json| self.read(json)))
@@ -256,6 +344,20 @@ impl Extras {
         if self.web.is_some() && ["web_search", "web_read"].contains(&name) {
             let call = WebCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Web(call)));
+        }
+        if self.store.is_some() && name == "add_plugin" {
+            let PluginCall::AddPlugin {
+                name,
+                description,
+                instructions,
+            } = PluginCall::deserialize(&value).map_err(words)?;
+            // As it will be in the file: what you approve is what's added.
+            let call = PluginCall::AddPlugin {
+                name: plugins::slug(&name).ok_or_else(|| PluginError::Name.to_string())?,
+                description: one_line(&description),
+                instructions: plugins::body(&instructions).to_string(),
+            };
+            return Ok(Action::Tool(ToolCall::Plugin(call)));
         }
         let Some(offered) = self.offered.iter().find(|offered| offered.name == name) else {
             return serde_json::from_str(json).map_err(words);
@@ -315,6 +417,21 @@ impl Extras {
                     exit_code: None,
                 })
             }
+            ToolCall::Plugin(PluginCall::AddPlugin {
+                name,
+                description,
+                instructions,
+            }) => {
+                let added = self.store.as_ref()?.add(name, description, instructions);
+                return Some(match added {
+                    Ok(plugin) => Ok(ToolOutput {
+                        summary: format!("Added plugin {}", plugin.name),
+                        text: prompt::plugin_added(&plugin.name),
+                        exit_code: None,
+                    }),
+                    Err(error) => Err(ToolError::Rejected(error.to_string())),
+                });
+            }
             ToolCall::Extra(call) => {
                 let offered = self.offered.iter().find(|o| o.name == call.name)?;
                 let server = self.servers.get(offered.server)?;
@@ -347,7 +464,7 @@ impl Extras {
 }
 
 /// A name every API takes: letters, digits, `_` and `-`, not too long.
-fn named(name: &str) -> String {
+pub(crate) fn named(name: &str) -> String {
     let plain = |c: char| {
         if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
             c
@@ -360,7 +477,7 @@ fn named(name: &str) -> String {
 
 /// A tool as one of the action's choices, in the same form as ours: its name
 /// in "tool", then its arguments. And whether one of those was renamed.
-fn entry(name: &str, description: &str, schema: &Value) -> (Value, bool) {
+pub(crate) fn entry(name: &str, description: &str, schema: &Value) -> (Value, bool) {
     let mut properties = Map::new();
     properties.insert("tool".into(), json!({"type": "string", "const": name}));
     let mut required = vec![json!("tool")];
@@ -395,6 +512,11 @@ fn common(task: &str, text: &str) -> usize {
     // "issues" in the task, "create_issue" in the name.
     let stem = |word: &&&str| text.contains(word.trim_end_matches('s'));
     words.iter().filter(stem).count()
+}
+
+/// `text` with every run of spaces and line breaks as one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The start of a result, for the one line people see.

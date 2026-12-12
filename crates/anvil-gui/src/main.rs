@@ -16,6 +16,7 @@ mod editor;
 #[cfg(any(target_os = "macos", test))]
 mod macos;
 mod models;
+mod open_apps;
 mod palette;
 mod status;
 mod task;
@@ -68,11 +69,18 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // On a Mac this would replace the app's own icon in the Dock, with one that's
+    // bigger than its neighbors' and blurry. Empty leaves it alone.
+    let icon = if cfg!(target_os = "macos") {
+        egui::IconData::default()
+    } else {
+        widgets::brand_icon(64)
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Anvil")
             .with_app_id("anvil")
-            .with_icon(widgets::brand_icon(64))
+            .with_icon(icon)
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([820.0, 520.0]),
         ..Default::default()

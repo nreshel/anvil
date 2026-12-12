@@ -10,9 +10,12 @@ use anvil_agent::{
     Action, AgentEvent, Finish, HookRequest, Outcome, ServerNews, arguments, describe_call,
 };
 use anvil_llm::Stats;
-use anvil_tools::{ExtraCall, ToolCall, WebCall};
+use anvil_setup::SWITCH_MODE;
+use anvil_tools::{ExtraCall, PluginCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
+
+use crate::app::Mode;
 
 /// One thing in the thread, top to bottom.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +54,9 @@ pub enum Item {
     CloseModels { text: String, answer: Option<bool> },
     /// The agent stopped and asks whether to go on (step or fix limit).
     Limit { text: String, answer: Option<bool> },
+    /// Chat mode can't do what you asked: switch to one that can? `answer`:
+    /// the mode you chose.
+    SwitchMode { answer: Option<Mode> },
     /// The model's closing summary.
     Reply(String),
     /// How the run ended.
@@ -70,6 +76,8 @@ pub enum About {
     },
     /// A web page, at an address nobody mentioned.
     Page,
+    /// A new plugin for Anvil. What's asked about is its whole skill.
+    Plugin { name: String, description: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,6 +143,8 @@ pub struct Thread {
     pub budget: Budget,
     /// Files the sandbox saved changes to, in the order first seen.
     pub changed: Vec<String>,
+    /// Plugins the model added that still have to be switched on.
+    pub plugins: Vec<String>,
     /// Set by a new snapshot: the Changes panel should reload.
     pub changes_stale: bool,
     pub outcome: Option<Outcome>,
@@ -158,11 +168,32 @@ impl Thread {
     /// its answer channel.
     pub fn apply(&mut self, event: AgentEvent) -> Option<Pending> {
         // Any event but more reasoning ends the reasoning that was streaming.
-        if !matches!(
+        let streaming = matches!(
             event,
-            AgentEvent::Reasoning(_) | AgentEvent::Token(_) | AgentEvent::Usage(_)
-        ) {
+            AgentEvent::Reasoning(_)
+                | AgentEvent::Token(_)
+                | AgentEvent::Answer(_)
+                | AgentEvent::Usage(_)
+        );
+        if !streaming {
             self.end_thinking();
+        }
+        // An answer ends with its done. Anything else first: Auto found that
+        // words weren't enough, and the agent takes over.
+        let its_end = matches!(
+            event,
+            AgentEvent::Step {
+                action: Action::Finish(Finish::Done { .. }),
+                ..
+            }
+        );
+        if self.answering && !streaming && !its_end {
+            self.hand_over();
+        }
+        // A call that never got a result was not run (the same call again, a
+        // no): its card shouldn't spin on.
+        if matches!(event, AgentEvent::Step { .. }) {
+            self.settle_cards();
         }
         match event {
             AgentEvent::Model(news) => self.items.push(Item::Note(news.to_string())),
@@ -267,14 +298,8 @@ impl Thread {
                 }) => so_far.push_str(&text),
                 _ => self.items.push(Item::Thinking { text, live: true }),
             },
-            AgentEvent::Token(text) if self.plain => match self.items.last_mut() {
-                Some(Item::Reply(so_far)) if self.answering => so_far.push_str(&text),
-                _ => {
-                    self.end_thinking();
-                    self.items.push(Item::Reply(text));
-                    self.answering = true;
-                }
-            },
+            AgentEvent::Token(text) if self.plain => self.arrive(text),
+            AgentEvent::Answer(text) => self.arrive(text),
             // The reply's JSON: the cards show what it means.
             AgentEvent::Token(_) => {}
             AgentEvent::Plan(steps) => self.items.push(Item::Plan(steps)),
@@ -297,7 +322,16 @@ impl Thread {
                     if std::mem::take(&mut self.answering) {
                         self.items.pop();
                     }
-                    self.items.push(Item::Reply(summary));
+                    let (text, switch) = match switch_wanted(&summary) {
+                        Some(text) if self.plain => (text, true),
+                        _ => (summary.as_str(), false),
+                    };
+                    if !text.trim().is_empty() {
+                        self.items.push(Item::Reply(text.to_string()));
+                    }
+                    if switch {
+                        self.items.push(Item::SwitchMode { answer: None });
+                    }
                 }
                 // The Question event that follows shows it.
                 Action::Finish(Finish::AskUser { .. }) => {}
@@ -313,6 +347,17 @@ impl Thread {
                         },
                     ),
                     ToolCall::Web(WebCall::WebRead { url, .. }) => (url.clone(), About::Page),
+                    ToolCall::Plugin(PluginCall::AddPlugin {
+                        name,
+                        description,
+                        instructions,
+                    }) => (
+                        instructions.clone(),
+                        About::Plugin {
+                            name: name.clone(),
+                            description: description.clone(),
+                        },
+                    ),
                     _ => (describe_call(&call), About::Project),
                 };
                 let command = match call {
@@ -333,6 +378,11 @@ impl Thread {
                     && !self.changed.contains(path)
                 {
                     self.changed.push(path.clone());
+                }
+                if let ToolCall::Plugin(PluginCall::AddPlugin { name, .. }) = &call
+                    && result.is_ok()
+                {
+                    self.plugins.push(name.clone());
                 }
                 if let Some(card) = self.running_card() {
                     match result {
@@ -399,6 +449,7 @@ impl Thread {
                 return Some(Pending::Limit(answer));
             }
             AgentEvent::Done(outcome) => {
+                self.settle_cards();
                 let (text, ok) = ending(&outcome);
                 // In a conversation, an answer is its own ending.
                 if !(self.plain && ok) {
@@ -408,6 +459,30 @@ impl Thread {
             }
         }
         None
+    }
+
+    /// More of the answer that's arriving.
+    fn arrive(&mut self, text: String) {
+        match self.items.last_mut() {
+            Some(Item::Reply(so_far)) if self.answering => so_far.push_str(&text),
+            _ => {
+                self.end_thinking();
+                self.items.push(Item::Reply(text));
+                self.answering = true;
+            }
+        }
+    }
+
+    /// The answer that was arriving isn't one: it only said what Agent would
+    /// do, which the agent now does. Anything else it said stays.
+    fn hand_over(&mut self) {
+        self.answering = false;
+        let Some(Item::Reply(text)) = self.items.last_mut() else {
+            return;
+        };
+        if switch_wanted(text).is_some() {
+            self.items.pop();
+        }
     }
 
     /// One line per tool server: that it starts, and then how that went.
@@ -490,6 +565,18 @@ impl Thread {
         }
     }
 
+    /// Cards still running when the next step comes, or the end: not run.
+    pub fn settle_cards(&mut self) {
+        for item in &mut self.items {
+            if let Item::Card(card) = item
+                && card.state == CardState::Running
+            {
+                card.state = CardState::Failed;
+                card.title.push_str(": not run");
+            }
+        }
+    }
+
     fn running_card(&mut self) -> Option<&mut Card> {
         self.items.iter_mut().rev().find_map(|item| match item {
             Item::Card(card) if card.state == CardState::Running => Some(card),
@@ -501,6 +588,32 @@ impl Thread {
         if let Some(Item::Thinking { live, .. }) = self.items.last_mut() {
             *live = false;
         }
+    }
+}
+
+/// The reply without the line that asks for another mode, if it ends with that.
+/// Small models like to dress it up, as `[switch to Agent]` or in bold.
+pub(crate) fn switch_wanted(reply: &str) -> Option<&str> {
+    let end = reply.trim_end_matches(|c: char| c.is_whitespace() || "`*.".contains(c));
+    let start = end.len().checked_sub(SWITCH_MODE.len())?;
+    let mark = end.get(start..)?;
+    mark.eq_ignore_ascii_case(SWITCH_MODE)
+        .then(|| end[..start].trim_end_matches(|c: char| c.is_whitespace() || "`*".contains(c)))
+}
+
+/// A reply that's still arriving, without the start of that line.
+pub fn arriving(reply: &str) -> &str {
+    if let Some(text) = switch_wanted(reply) {
+        return text;
+    }
+    let Some(at) = reply.rfind('[') else {
+        return reply;
+    };
+    let mark = SWITCH_MODE.get(..reply.len() - at);
+    if mark.is_some_and(|mark| reply[at..].eq_ignore_ascii_case(mark)) {
+        reply[..at].trim_end_matches(['`', '*'])
+    } else {
+        reply
     }
 }
 
@@ -598,6 +711,94 @@ mod tests {
         assert_eq!(thread.status(false, false), Status::Done);
     }
 
+    #[test]
+    fn an_agents_answer_arrives_after_its_steps() {
+        let mut thread = Thread::new("Translate: hi");
+        thread.apply(AgentEvent::Plan(vec!["translate".into()]));
+        // The reply's JSON isn't shown; the answer is, as it arrives.
+        thread.apply(AgentEvent::Token("{\"tool\": \"done\"".into()));
+        thread.apply(AgentEvent::Answer("## Translation".into()));
+        thread.apply(AgentEvent::Usage(Stats::default()));
+        thread.apply(AgentEvent::Answer("\nKonnichiwa".into()));
+        assert_eq!(replies(&thread), ["## Translation\nKonnichiwa"]);
+        assert!(thread.answering);
+        thread.apply(done("## Translation\nKonnichiwa"));
+        assert_eq!(replies(&thread), ["## Translation\nKonnichiwa"]);
+        assert!(!thread.answering);
+        let summary = "## Translation\nKonnichiwa".into();
+        thread.apply(AgentEvent::Done(Outcome::Finished { summary }));
+        assert!(matches!(
+            thread.items.last(),
+            Some(Item::End { ok: true, .. })
+        ));
+    }
+
+    #[test]
+    fn auto_hands_a_message_over_when_words_are_not_enough() {
+        let mut thread = Thread::new("Rename a.py to b.py");
+        thread.apply(AgentEvent::Answer(
+            "Agent would rename a.py to b.py.\n".into(),
+        ));
+        thread.apply(AgentEvent::Answer(SWITCH_MODE.into()));
+        thread.apply(AgentEvent::Usage(Stats::default()));
+        // The agent takes over: what Chat said it would do goes.
+        thread.apply(AgentEvent::Plan(vec!["rename".into()]));
+        assert!(replies(&thread).is_empty());
+        assert!(!thread.answering);
+        thread.apply(AgentEvent::Step {
+            number: 1,
+            action: Action::Tool(ToolCall::ListDir {
+                path: ".".into(),
+                depth: None,
+            }),
+        });
+        thread.apply(done("Renamed it."));
+        // The step stays; the answer comes after it.
+        assert!(
+            matches!(thread.items[2], Item::Card(_)),
+            "{:?}",
+            thread.items
+        );
+        assert_eq!(replies(&thread), ["Renamed it."]);
+        // An answer that's cut short by something else keeps what it said.
+        let mut thread = Thread::new("hi");
+        thread.apply(AgentEvent::Answer("Hello".into()));
+        thread.apply(AgentEvent::Problem("oops".into()));
+        assert_eq!(replies(&thread), ["Hello"]);
+        assert!(!thread.answering);
+    }
+
+    /// The same call again isn't run: its card stops spinning at the next
+    /// step, or at the end.
+    #[test]
+    fn a_call_that_was_not_run_does_not_spin_on() {
+        let mut thread = Thread::new("Make a skill");
+        let create = ToolCall::Edit {
+            path: "plugins/SKILL.md".into(),
+            search: String::new(),
+            replace: "# Skill".into(),
+        };
+        let step = |number| AgentEvent::Step {
+            number,
+            action: Action::Tool(create.clone()),
+        };
+        thread.apply(step(1));
+        thread.apply(step(2));
+        thread.apply(AgentEvent::Done(Outcome::Stuck {
+            reason: "the same call".into(),
+        }));
+        let cards: Vec<_> = thread
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Card(card) => Some((card.state, card.title.as_str())),
+                _ => None,
+            })
+            .collect();
+        let not_run = (CardState::Failed, "edit: create plugins/SKILL.md: not run");
+        assert_eq!(cards, [not_run, not_run]);
+    }
+
     fn notes(thread: &Thread) -> Vec<&str> {
         let items = thread.items.iter();
         items
@@ -671,6 +872,43 @@ mod tests {
         };
         assert_eq!(what, "city: Delft");
         assert!(matches!(about, About::Tool { plugin, .. } if plugin == "time"));
+    }
+
+    #[test]
+    fn a_chat_offers_the_mode_that_can_do_it() {
+        for said in [
+            "I'd fix the loop.\n\n[switch to Agent]",
+            "I'd fix the loop.\n`[Switch to agent]`\n",
+            "I'd fix the loop. **[switch to Agent]**.",
+        ] {
+            let mut thread = Thread::new("Fix it");
+            thread.plain = true;
+            thread.apply(AgentEvent::Token(said.into()));
+            thread.apply(done(said));
+            assert_eq!(replies(&thread), ["I'd fix the loop."], "{said}");
+            let last = thread.items.last();
+            assert_eq!(last, Some(&Item::SwitchMode { answer: None }));
+            // While it arrives, no piece of that line shows.
+            for (end, _) in said.char_indices().skip("I'd fix the loop.".len()) {
+                let shown = arriving(&said[..end]);
+                assert_eq!(
+                    shown.trim_end_matches(['`', '*']).trim(),
+                    "I'd fix the loop."
+                );
+            }
+        }
+        // Only at the end, and only in a conversation.
+        for (said, plain) in [
+            ("Write [switch to Agent] to switch.", true),
+            ("See a[s", true),
+            ("[switch to Agent]", false),
+        ] {
+            let mut thread = Thread::new("?");
+            thread.plain = plain;
+            thread.apply(done(said));
+            assert_eq!(replies(&thread), [said]);
+        }
+        assert_eq!(arriving("let x = a[1]; é[à"), "let x = a[1]; é[à");
     }
 
     #[test]

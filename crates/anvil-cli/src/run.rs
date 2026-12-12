@@ -514,7 +514,7 @@ impl Printer {
             self.reasoning = false;
         }
         match event {
-            AgentEvent::Reasoning(_) | AgentEvent::Token(_) => {}
+            AgentEvent::Reasoning(_) | AgentEvent::Token(_) | AgentEvent::Answer(_) => {}
             AgentEvent::Usage(stats) => self.usage.add(&stats),
             AgentEvent::Model(news) => eprintln!("{bold}{news}{reset}"),
             AgentEvent::Confirm { text, answer } => {

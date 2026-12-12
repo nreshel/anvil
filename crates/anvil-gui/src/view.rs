@@ -17,8 +17,9 @@ use eframe::egui::{
 
 use anvil_agent::Wants;
 
+use crate::app::Mode;
 use crate::theme;
-use crate::thread::{About, Card, CardState, Item, Thread};
+use crate::thread::{self, About, Card, CardState, Item, Thread};
 use crate::widgets::{self, Icon};
 
 /// The widest the thread and the composer get: long lines are hard to read.
@@ -47,6 +48,8 @@ pub enum Click {
     ReadScript(String, String),
     /// Send the reply box's text as the answer.
     Answer,
+    /// Do what you asked in this mode instead, or stay in Chat.
+    Switch(Mode),
 }
 
 /// Extra height drawn above and below the visible part, so fast scrolling
@@ -72,10 +75,14 @@ pub fn show(
 ) -> Option<Click> {
     let mut click = None;
     let edited = edited(thread);
+    let selecting = selecting(ui.ctx());
     ScrollArea::vertical()
         .auto_shrink(false)
         .stick_to_bottom(true)
         .show_viewport(ui, |ui, viewport| {
+            if selecting {
+                scroll_while_selecting(ui);
+            }
             column(ui, COLUMN, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let width = ui.available_width();
@@ -92,7 +99,9 @@ pub fn show(
                     let height = view.heights[index];
                     let visible = height == 0.0
                         || (y + height >= viewport.min.y - MARGIN && y <= viewport.max.y + MARGIN);
-                    if visible {
+                    // While you select text, every message is laid out: its
+                    // text out of sight takes part unseen (`widgets::text`).
+                    if visible || selecting {
                         let top = ui.cursor().top();
                         // `push_id`: widgets inside (cards you opened) keep
                         // their state per item, even as items are added.
@@ -103,7 +112,18 @@ pub fn show(
                                 held: waiting
                                     && matches!(after, Some(Item::Approval { answer: None, .. })),
                             };
-                            if let Some(clicked) =
+                            if let Item::SwitchMode { answer } = item {
+                                // You can still answer until you write something else.
+                                let open = after.is_none() && answer.is_none();
+                                if let Some(clicked) = switch_mode(ui, *answer, open) {
+                                    click = Some(clicked);
+                                }
+                            } else if let Item::Reply(text) = item
+                                && thread.answering
+                                && after.is_none()
+                            {
+                                markdown(ui, thread::arriving(text));
+                            } else if let Some(clicked) =
                                 draw(ui, item, place, waiting, finished_ok, edited, reply)
                             {
                                 click = Some(clicked);
@@ -111,7 +131,10 @@ pub fn show(
                             if matches!(item, Item::User(_))
                                 && (thread.outcome.is_some() || thread.error.is_some())
                             {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                // Its own height: else it takes all that's left of a short chat.
+                                let row = vec2(ui.available_width(), 30.0);
+                                let layout = Layout::right_to_left(Align::Center);
+                                ui.allocate_ui_with_layout(row, layout, |ui| {
                                     if widgets::icon_button(ui, Icon::Pencil, "Edit message")
                                         .clicked()
                                     {
@@ -132,7 +155,10 @@ pub fn show(
                         ui.add_space(gap(item, after));
                         view.heights[index] = (ui.cursor().top() - top).max(1.0);
                     } else {
-                        ui.add_space(height);
+                        // A scope all the same: egui names widgets by their
+                        // place among their siblings, and a selection holds
+                        // on to those names.
+                        ui.push_id(index, |ui| ui.add_space(height));
                     }
                     y += view.heights[index];
                 }
@@ -140,6 +166,40 @@ pub fn show(
             });
         });
     click
+}
+
+/// Whether you're selecting text (or have some selected).
+pub fn selecting(ctx: &egui::Context) -> bool {
+    ctx.with_plugin(|state: &mut egui::text_selection::LabelSelectionState| state.has_selection())
+        .unwrap_or(false)
+}
+
+/// Dragging a selection past the top or bottom of the thread scrolls it,
+/// faster the farther you go.
+fn scroll_while_selecting(ui: &Ui) {
+    let shown = ui.clip_rect();
+    let (pos, dragging, dt) = ui.input(|input| {
+        let pointer = &input.pointer;
+        let started_here = pointer.press_origin().is_some_and(|at| shown.contains(at));
+        (
+            pointer.interact_pos(),
+            pointer.primary_down() && started_here,
+            input.stable_dt.min(0.1),
+        )
+    });
+    let Some(pos) = pos.filter(|_| dragging) else {
+        return;
+    };
+    let past = if pos.y < shown.top() {
+        shown.top() - pos.y
+    } else if pos.y > shown.bottom() {
+        shown.bottom() - pos.y
+    } else {
+        return;
+    };
+    let speed = (past.abs() * 12.0).clamp(240.0, 2400.0);
+    ui.scroll_with_delta(vec2(0.0, past.signum() * speed * dt));
+    ui.ctx().request_repaint();
 }
 
 /// True if one of the agent's edits went through.
@@ -196,7 +256,7 @@ fn draw(
                 ui.add_space(2.0);
                 widgets::icon(ui, Icon::Info, 15.0, t.text_3);
                 let text = RichText::new(text).size(13.0).color(t.text_2);
-                ui.add(Label::new(text).selectable(true).wrap());
+                widgets::text(ui, Label::new(text).selectable(true).wrap());
             });
         }
         Item::Approval {
@@ -207,6 +267,7 @@ fn draw(
         } => {
             let short = match about {
                 About::Tool { title, .. } => title,
+                About::Plugin { name, .. } => name,
                 _ => command.as_ref().unwrap_or(what),
             };
             let (asked, what) = (what, short);
@@ -215,6 +276,10 @@ fn draw(
                     ask_frame(ui, |ui| outside(ui, asked, about))
                 }
                 None if waiting => ask_frame(ui, |ui| approval(ui, what, command.is_some())),
+                Some(true) if matches!(about, About::Plugin { .. }) => {
+                    let text = format!("You added the plugin `{what}`");
+                    answered(ui, Icon::Check, t.good, &text)
+                }
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
             };
@@ -286,6 +351,8 @@ fn draw(
             };
         }
         Item::Reply(text) => markdown(ui, text),
+        // `show` draws it: it depends on what comes after.
+        Item::SwitchMode { .. } => {}
         // A model can say it fixed something without touching a file: the
         // ending tells you, and isn't green then.
         Item::End { text, ok: true } if !edited => {
@@ -321,7 +388,7 @@ fn bubble(ui: &mut Ui, text: &str) {
         .wrap();
     // A point wider than the text measured, so rounding can't wrap it again.
     let inside = rect.shrink2(pad).expand2(vec2(1.0, 0.0));
-    widgets::at(ui, inside, |ui| ui.add(label));
+    widgets::at(ui, inside, |ui| widgets::text(ui, label));
 }
 
 fn plan(ui: &mut Ui, steps: &[String], done: bool) {
@@ -359,7 +426,7 @@ fn plan(ui: &mut Ui, steps: &[String], done: bool) {
                     );
                 }
                 let text = RichText::new(step).size(13.5).color(t.text_2);
-                ui.add(Label::new(text).selectable(true).wrap());
+                widgets::text(ui, Label::new(text).selectable(true).wrap());
             });
             ui.add_space(5.0);
         }
@@ -401,9 +468,8 @@ fn thinking(ui: &mut Ui, text: &str, live: bool) {
         } else {
             lines.next()
         };
-        let preview = RichText::new(shown.unwrap_or_default())
-            .size(13.0)
-            .color(color);
+        let shown = line_of(shown.unwrap_or_default()).text;
+        let preview = inline(&inside, shown, &mut Marks::default(), 13.0, color, color);
         inside.add(Label::new(preview).truncate());
     }
     if response.clicked() {
@@ -411,7 +477,6 @@ fn thinking(ui: &mut Ui, text: &str, live: bool) {
     }
     if open {
         ui.add_space(4.0);
-        let text = RichText::new(text).size(13.0).color(t.text_2);
         let shown = egui::Frame::new()
             .inner_margin(Margin {
                 left: 20,
@@ -419,7 +484,7 @@ fn thinking(ui: &mut Ui, text: &str, live: bool) {
                 top: 2,
                 bottom: 2,
             })
-            .show(ui, |ui| ui.add(Label::new(text).selectable(true).wrap()));
+            .show(ui, |ui| formatted(ui, text, 13.0, t.text_2));
         // A line down the left side, like a quote.
         let edge = shown.response.rect;
         ui.painter().vline(
@@ -505,7 +570,7 @@ fn tool_call(ui: &mut Ui, card: &Card, place: Place) {
         |ui| {
             if let Some(error) = &head.error {
                 let text = RichText::new(error).size(13.0).color(t.bad);
-                ui.add(Label::new(text).selectable(true).wrap());
+                widgets::text(ui, Label::new(text).selectable(true).wrap());
             } else {
                 output(ui, &card.detail);
             }
@@ -682,6 +747,8 @@ fn headline(card: &Card) -> Headline {
             ("web_search", _, true) => "Couldn't search the web for",
             ("web_read", _, false) => "Opening",
             ("web_read", _, true) => "Couldn't open",
+            ("add_plugin", _, false) => "Adding plugin",
+            ("add_plugin", _, true) => "Couldn't add plugin",
             // A plugin's tool.
             (_, _, false) => "Using",
             (_, _, true) => "Couldn't use",
@@ -709,6 +776,7 @@ fn wanted(tool: &str) -> &'static str {
         "run_command" => "Wants to run",
         "edit" => "Wants to edit",
         "web_read" => "Wants to open",
+        "add_plugin" => "Wants to add plugin",
         _ => "Wants to use",
     }
 }
@@ -786,7 +854,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
-        "hook" => Icon::Plug,
+        "hook" | "add_plugin" => Icon::Plug,
         // "github__create_issue"
         tool if tool.contains("__") => Icon::Plug,
         _ => Icon::Bullet,
@@ -820,7 +888,7 @@ fn output(ui: &mut Ui, text: &str) {
                 let text = RichText::new(line.replace('\t', "    "))
                     .font(font.clone())
                     .color(color);
-                ui.add(Label::new(text).selectable(true).extend());
+                widgets::text(ui, Label::new(text).selectable(true).extend());
             }
         });
 }
@@ -838,6 +906,42 @@ fn ask_frame(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> Option<Click>) -> Op
             contents(ui)
         })
         .inner
+}
+
+/// Chat can't do it: offers the modes that can.
+fn switch_mode(ui: &mut Ui, answer: Option<Mode>, open: bool) -> Option<Click> {
+    let t = theme::of(ui);
+    if open {
+        return ask_frame(ui, |ui| {
+            ui.label(theme::semibold("Switch to Agent?").size(14.5));
+            ui.add_space(4.0);
+            let about = "Chat only talks. Agent works in your project, and asks before it runs a \
+                         command. Auto doesn't ask for the commands you allow. Your message is \
+                         sent again for you.";
+            let about = RichText::new(about).size(13.5).color(t.text_2);
+            ui.add(Label::new(about).wrap());
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                if widgets::primary_button(ui, "Switch to Agent").clicked() {
+                    return Some(Click::Switch(Mode::Agent));
+                }
+                if ui.button("Use Auto").clicked() {
+                    return Some(Click::Switch(Mode::Auto));
+                }
+                ui.button("Stay in Chat")
+                    .clicked()
+                    .then_some(Click::Switch(Mode::Chat))
+            })
+            .inner
+        });
+    }
+    match answer {
+        Some(mode) if mode != Mode::Chat => {
+            let text = format!("You switched to {}", mode.name());
+            answered(ui, Icon::Check, t.good, &text)
+        }
+        _ => answered(ui, Icon::Info, t.text_3, "You stayed in Chat"),
+    }
 }
 
 fn hook_approval(ui: &mut Ui, request: &anvil_agent::HookRequest) -> Option<Click> {
@@ -974,7 +1078,8 @@ fn approval(ui: &mut Ui, what: &str, is_command: bool) -> Option<Click> {
     click
 }
 
-/// May the model use a plugin's tool, or open a page nobody mentioned?
+/// May the model use a plugin's tool, open a page nobody mentioned, or add a
+/// plugin?
 fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     let t = theme::of(ui);
     let mut click = None;
@@ -987,6 +1092,12 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             } else {
                 "It's given this:"
             },
+        ),
+        About::Plugin { name, .. } => (
+            Icon::Plug,
+            format!("Add the plugin {name} to Anvil?"),
+            "From your next message on, the model follows this when it fits, in this project. Check \
+             that you want it to do what it says. Anvil always asks before it adds one.",
         ),
         _ => (
             Icon::Globe,
@@ -1001,6 +1112,10 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     });
     ui.add_space(6.0);
     ui.add(Label::new(RichText::new(note).size(13.0).color(t.text_2)).wrap());
+    if let About::Plugin { description, .. } = about {
+        ui.add_space(8.0);
+        ui.add(Label::new(theme::semibold(description).size(13.0)).wrap());
+    }
     if !what.is_empty() {
         ui.add_space(8.0);
         ScrollArea::vertical()
@@ -1010,7 +1125,11 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        if widgets::primary_button(ui, "Allow once").clicked() {
+        let yes = match about {
+            About::Plugin { .. } => "Add plugin",
+            _ => "Allow once",
+        };
+        if widgets::primary_button(ui, yes).clicked() {
             click = Some(Click::Decide(true));
         }
         if let About::Tool { key, .. } = about
@@ -1159,27 +1278,28 @@ fn links(line: &str) -> Vec<Piece<'_>> {
     pieces
 }
 
-/// One paragraph or list item, with its code and its links.
-fn paragraph(ui: &mut Ui, line: &str) {
+/// One paragraph or list item, with its links.
+fn paragraph(ui: &mut Ui, line: &str, size: f32, color: Color32) {
     let t = theme::of(ui);
-    let line = line.replace("**", "");
-    let pieces = links(&line);
-    let text = |ui: &Ui, text: &str| widgets::inline_code(ui, text, 14.0, t.text);
-    if let [Piece::Text(_)] = pieces.as_slice() {
-        let job = text(ui, &line);
-        ui.add(Label::new(job).selectable(true).wrap());
+    let mut marks = Marks::default();
+    let pieces = links(line);
+    if let [Piece::Text(text)] = pieces.as_slice() {
+        let job = inline(ui, text, &mut marks, size, color, t.text);
+        widgets::text(ui, Label::new(job).selectable(true).wrap());
         return;
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        // Rows as high as their text, not as a button.
+        ui.spacing_mut().interact_size.y = 0.0;
         for piece in pieces {
             match piece {
                 Piece::Text(part) => {
-                    let job = text(ui, part);
-                    ui.add(Label::new(job).selectable(true).wrap());
+                    let job = inline(ui, part, &mut marks, size, color, t.text);
+                    widgets::text(ui, Label::new(job).selectable(true).wrap());
                 }
                 Piece::Link { text, address } => {
-                    let shown = RichText::new(text).size(14.0).color(t.accent);
+                    let shown = RichText::new(plain(text)).size(size).color(t.accent);
                     // The name is the model's; this is where it goes.
                     ui.hyperlink_to(shown, address).on_hover_text(address);
                 }
@@ -1189,8 +1309,14 @@ fn paragraph(ui: &mut Ui, line: &str) {
 }
 
 /// The model's answers come as Markdown: this draws the parts models use
-/// (paragraphs, headings, lists, code, links), and shows the rest as it is.
+/// (paragraphs, headings, lists, bold, italic, code, links), and shows the rest
+/// as it is.
 pub fn markdown(ui: &mut Ui, text: &str) {
+    formatted(ui, text, 14.0, theme::of(ui).text);
+}
+
+/// `markdown` in another size and color: its thinking is smaller and muted.
+fn formatted(ui: &mut Ui, text: &str, size: f32, color: Color32) {
     let t = theme::of(ui);
     let mut fence: Option<String> = None;
     for line in text.lines() {
@@ -1208,33 +1334,37 @@ pub fn markdown(ui: &mut Ui, text: &str) {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") {
             fence = Some(String::new());
-        } else if trimmed.is_empty() {
-            ui.add_space(8.0);
-        } else if let Some(heading) = trimmed.strip_prefix('#') {
-            ui.add_space(4.0);
-            let heading = heading.trim_start_matches('#').trim();
-            ui.label(theme::semibold(heading).size(15.5));
-            ui.add_space(4.0);
-        } else {
-            let indent = ((line.len() - trimmed.len()) / 2) as f32 * 14.0;
-            let item = ["- ", "* "]
-                .iter()
-                .find_map(|mark| trimmed.strip_prefix(mark));
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let text = match item {
-                    Some(item) => {
-                        ui.add_space(6.0 + indent);
-                        let (rect, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 2.0, t.text_2);
-                        item
-                    }
-                    None => trimmed,
-                };
-                ui.vertical(|ui| paragraph(ui, text));
-            });
-            ui.add_space(3.0);
+            continue;
         }
+        if trimmed.is_empty() {
+            ui.add_space(8.0);
+            continue;
+        }
+        let Line { mark, text } = line_of(trimmed);
+        if mark == Mark::Heading {
+            ui.add_space(4.0);
+            ui.label(theme::semibold(plain(text)).size(size + 1.5).color(color));
+            ui.add_space(4.0);
+            continue;
+        }
+        let indent = ((line.len() - trimmed.len()) / 2) as f32 * size;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            match mark {
+                Mark::Bullet => {
+                    ui.add_space(6.0 + indent);
+                    let (rect, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 2.0, t.text_2);
+                }
+                Mark::Number(number) => {
+                    ui.add_space(indent);
+                    ui.label(RichText::new(number).size(size).color(color));
+                }
+                Mark::None | Mark::Heading => {}
+            }
+            ui.vertical(|ui| paragraph(ui, text, size, color));
+        });
+        ui.add_space(3.0);
     }
     // A fence the model never closed.
     if let Some(code) = fence {
@@ -1242,9 +1372,202 @@ pub fn markdown(ui: &mut Ui, text: &str) {
     }
 }
 
+/// What a line starts with, and the rest of it.
+#[derive(Debug, PartialEq, Eq)]
+struct Line<'a> {
+    mark: Mark<'a>,
+    text: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mark<'a> {
+    None,
+    Heading,
+    Bullet,
+    /// "2."
+    Number(&'a str),
+}
+
+fn line_of(line: &str) -> Line<'_> {
+    let line = line.trim();
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let (mark, text) = if let Some(heading) = line.strip_prefix('#') {
+        (Mark::Heading, heading.trim_start_matches('#'))
+    } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        (Mark::Bullet, item)
+    } else if (1..=3).contains(&digits) && line[digits..].starts_with(". ") {
+        (Mark::Number(&line[..=digits]), &line[digits + 1..])
+    } else {
+        (Mark::None, line)
+    };
+    let text = text.trim();
+    Line { mark, text }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    Bold,
+    Italic,
+    Code,
+}
+
+/// What's open at some point in a line. A link can stand between the two ends.
+#[derive(Debug, Clone, Copy, Default)]
+struct Marks {
+    bold: bool,
+    italic: bool,
+}
+
+/// One line's text in pieces, without the marks that say how each looks. Bold
+/// that isn't closed goes on to the end: the rest may still be on its way.
+fn looks(text: &str, marks: &mut Marks) -> Vec<(Look, String)> {
+    let mut found: Vec<(Look, String)> = Vec::new();
+    let mut add = |look, text: &str| match found.last_mut() {
+        Some((last, all)) if *last == look => all.push_str(text),
+        _ if text.is_empty() => {}
+        _ => found.push((look, text.to_string())),
+    };
+    let Marks { bold, italic } = marks;
+    let mut before = ' ';
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        let look = match (*bold, *italic) {
+            (true, _) => Look::Bold,
+            (_, true) => Look::Italic,
+            _ => Look::Plain,
+        };
+        if let Some(code) = rest.strip_prefix('`')
+            && let Some(end) = code.find('`')
+        {
+            add(Look::Code, &code[..end]);
+            rest = &code[end + 1..];
+            before = '`';
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("**") {
+            // "2 ** 3" is a sum.
+            let space = !*bold && after.starts_with(' ') && before == ' ';
+            if !space {
+                *bold = !*bold;
+                rest = after;
+                continue;
+            }
+            add(look, "**");
+            rest = after;
+            before = '*';
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('*') {
+            let follows = after.chars().next().unwrap_or(' ');
+            let closes = *italic && before != ' ' && !follows.is_alphanumeric();
+            // Only with its other end in sight: "*.rs" is a file name.
+            let opens =
+                !*italic && !before.is_alphanumeric() && !follows.is_whitespace() && closing(after);
+            if closes || opens {
+                *italic = opens;
+                rest = after;
+                continue;
+            }
+        }
+        let size = next.len_utf8();
+        add(look, &rest[..size]);
+        rest = &rest[size..];
+        before = next;
+    }
+    found
+}
+
+/// Whether a single `*` in `text` can end italics.
+fn closing(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (1..chars.len()).any(|at| {
+        let next = chars.get(at + 1).copied().unwrap_or(' ');
+        chars[at] == '*'
+            && chars[at - 1] != '*'
+            && !chars[at - 1].is_whitespace()
+            && next != '*'
+            && !next.is_alphanumeric()
+    })
+}
+
+/// The text without any marks, for where it has one look anyway.
+fn plain(text: &str) -> String {
+    let pieces = looks(text, &mut Marks::default()).into_iter();
+    pieces.map(|(_, text)| text).collect()
+}
+
+/// One line of Markdown as text to draw. Bold and code are in `strong`.
+fn inline(
+    ui: &Ui,
+    text: &str,
+    marks: &mut Marks,
+    size: f32,
+    color: Color32,
+    strong: Color32,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for (look, part) in looks(text, marks) {
+        let part = match look {
+            Look::Plain => RichText::new(part).size(size).color(color),
+            Look::Italic => RichText::new(part).size(size).color(color).italics(),
+            Look::Bold => theme::semibold(part).size(size).color(strong),
+            Look::Code => RichText::new(part).code().size(size - 1.0).color(strong),
+        };
+        part.append_to(
+            &mut job,
+            ui.style(),
+            egui::FontSelection::Default,
+            Align::Center,
+        );
+    }
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marks_of_markdown_dont_show() {
+        use Look::{Bold, Code, Italic, Plain};
+        let shown = |text: &str| -> Vec<(Look, String)> { looks(text, &mut Marks::default()) };
+        let is = |text: &str, parts: &[(Look, &str)]| {
+            let parts: Vec<_> = parts.iter().map(|(l, s)| (*l, s.to_string())).collect();
+            assert_eq!(shown(text), parts, "{text}");
+        };
+        is("**User:** \"hi\"", &[(Bold, "User:"), (Plain, " \"hi\"")]);
+        is(
+            "is *me* now.",
+            &[(Plain, "is "), (Italic, "me"), (Plain, " now.")],
+        );
+        is("run `a ** b`", &[(Plain, "run "), (Code, "a ** b")]);
+        // Still being written.
+        is("so **the pla", &[(Plain, "so "), (Bold, "the pla")]);
+        // Not marks at all.
+        for text in ["2 * 3 * 4", "2 ** 3", "all *.rs files", "a ` b", "é * x"] {
+            is(text, &[(Plain, text)]);
+        }
+        assert_eq!(plain("**Plan** for `x`"), "Plan for x");
+        // Bold with a link in it ends where it ends.
+        let mut marks = Marks::default();
+        assert_eq!(looks("**See ", &mut marks), [(Bold, "See ".to_string())]);
+        let rest = [(Plain, " first".to_string())];
+        assert_eq!(looks("** first", &mut marks), rest);
+
+        let line = |text| {
+            let line = line_of(text);
+            (line.mark, line.text)
+        };
+        assert_eq!(
+            line("1.  **Analyze:**"),
+            (Mark::Number("1."), "**Analyze:**")
+        );
+        assert_eq!(line("    *   **User:** x"), (Mark::Bullet, "**User:** x"));
+        assert_eq!(line("## Plan"), (Mark::Heading, "Plan"));
+        assert_eq!(line("**Bold** first"), (Mark::None, "**Bold** first"));
+        assert_eq!(line("2026 was"), (Mark::None, "2026 was"));
+    }
 
     #[test]
     fn only_an_edit_that_went_through_counts() {

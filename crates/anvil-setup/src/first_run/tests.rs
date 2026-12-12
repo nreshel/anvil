@@ -1,4 +1,4 @@
-use super::probe::{Trial, answered, configuration, profile, save, trials};
+use super::probe::{Ahead, Trial, answered, configuration, profile, save, trials};
 use super::*;
 
 /// A model as it's in the list, with files of these sizes.
@@ -27,6 +27,7 @@ fn listed(name: &str, points: f64, shape: gguf::Shape, files: &[(&str, f64)]) ->
         chat: rating.clone(),
         coding: rating,
         files: files.collect(),
+        mtp: None,
     }
 }
 
@@ -50,6 +51,7 @@ fn fixture(dir: &Path) -> Assessment {
         gpu: String::new(),
         ram: 16 * GIB,
         available: 12 * GIB,
+        closable: None,
         vram: 8 * GIB,
         gpu_speed: gpu_speed(8 * GIB),
         // On a Mac it's the GPU's memory too, and faster.
@@ -105,13 +107,18 @@ fn fixture(dir: &Path) -> Assessment {
 
 /// This context, kept in 16 bits or in 8.
 fn with(ctx: u32, compact: bool) -> Trial {
-    Trial::Automatic(Setting { ctx, compact })
+    Trial::Automatic(Setting {
+        ctx,
+        compact,
+        apart: false,
+    })
 }
 
 fn server(path: &Path) -> install::Runtime {
     install::Runtime {
         path: path.to_owned(),
         options: "--cache-ram 512".into(),
+        mtp: true,
     }
 }
 
@@ -233,6 +240,128 @@ fn what_doesnt_fit_comes_last_and_says_why() {
     assert!(scan.problem(&choices[0]).unwrap().contains("disk"));
 }
 
+/// You can download a model before closing other programs, so it's the version
+/// you'd want then, not the smallest.
+#[test]
+fn what_needs_memory_is_offered_as_it_would_run_with_others_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.available) = (0, 3 * GIB);
+    for purpose in [Purpose::Chat, Purpose::Coding] {
+        let quants = |scan: &Assessment| -> Vec<_> {
+            let choices = scan.choices(purpose);
+            let files = choices.into_iter().map(|choice| match choice {
+                Candidate::Download(model) => (model.name, model.quant),
+                Candidate::Existing(model) => (model.name, String::new()),
+            });
+            files.collect()
+        };
+        assert!(
+            scan.choices(purpose)
+                .iter()
+                .all(|c| matches!(scan.obstacle(c), Some(Obstacle::Memory(_))))
+        );
+        assert_eq!(quants(&scan), quants(&scan.idle()));
+    }
+}
+
+#[test]
+fn the_memory_your_apps_use_decides_whether_closing_them_helps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.available) = (0, 5 * GIB);
+    let model = Candidate::Existing(local(dir.path(), "model", 6.0));
+    let Some(Obstacle::Memory(missing)) = scan.obstacle(&model) else {
+        panic!("6 GiB should fit with other programs closed");
+    };
+    scan.closable = Some(missing);
+    assert_eq!(scan.obstacle(&model), Some(Obstacle::Memory(missing)));
+    assert_eq!(scan.idle().obstacle(&model), None);
+    // The apps use less than it lacks: closing them all wouldn't do.
+    scan.closable = Some(missing - 1);
+    assert_eq!(scan.obstacle(&model), Some(Obstacle::Scarce(missing)));
+    assert_eq!(scan.idle().obstacle(&model), Some(Obstacle::Scarce(1)));
+    // What they use isn't counted twice.
+    assert_eq!(scan.idle().idle().available, scan.idle().available);
+    // What would run then comes before what wouldn't, however good that is.
+    let runs = |candidate: &Candidate| scan.idle().problem(candidate).is_none();
+    let choices: Vec<bool> = scan.choices(Purpose::Chat).iter().map(runs).collect();
+    assert!(choices.contains(&true));
+    assert!(choices.is_sorted_by(|a, b| a >= b), "{choices:?}");
+    let better = scan.out_of_reach(Purpose::Chat);
+    assert!(better.is_none_or(|(better, _)| runs(&better)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_can_be_downloaded_before_there_is_memory_for_it() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    // A model file that's complete already, so nothing is fetched.
+    fs::create_dir(dir.path().join("models")).unwrap();
+    let file = local(&dir.path().join("models"), "Huge", 0.1).path;
+    let bytes = fs::read(&file).unwrap();
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut model = listed("Huge", 1500.0, plain(), &[("Q4_K_M", 0.0)]);
+    let asset = &mut model.files[0].parts[0];
+    asset.name = "Huge.gguf".into();
+    (asset.bytes, asset.sha256) = (bytes.len() as u64, sha256);
+    // It has the options Anvil uses, and can't do more.
+    let server = dir.path().join("llama-server");
+    let options = "--model --ctx-size --parallel --jinja --flash-attn --n-gpu-layers --fit";
+    fs::write(&server, format!("#!/bin/sh\necho '{options}'\n")).unwrap();
+    fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
+    scan.installed_runtime = Some(server);
+    // Far more than this computer has free, and less than it has.
+    (scan.ram, scan.available, scan.vram) = (1 << 60, 0, 0);
+    model.shape.cache_per_token = (1 << 59) / 4096;
+    let choice = Candidate::Download(Download::new(&model, &model.files[0]));
+    assert!(matches!(scan.obstacle(&choice), Some(Obstacle::Memory(_))));
+
+    let token = anvil_llm::CancellationToken::new();
+    let tested = configure(&scan, &choice, Purpose::Chat, &token, |_| {}).await;
+    assert!(tested.err().unwrap().to_string().contains("memory"));
+    let path = download(&scan, &choice, &token, |_| {}).await.unwrap();
+    assert_eq!(path, file);
+    // Nothing was tested, so nothing is set up.
+    assert!(!dir.path().join("anvil.toml").exists());
+
+    scan.disk = 0;
+    let full = download(&scan, &choice, &token, |_| {}).await;
+    assert!(full.err().unwrap().to_string().contains("disk"));
+}
+
+#[test]
+fn what_keeps_a_model_from_running_is_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.available) = (0, 5 * GIB);
+    // Nothing runs with more memory than this, whatever is closed.
+    let most = scan.most_ram();
+    assert!(scan.spare_ram() < most && most < scan.ram);
+    let obstacle = |scan: &Assessment, gib: f64| {
+        scan.obstacle(&Candidate::Existing(local(dir.path(), "model.gguf", gib)))
+    };
+    assert_eq!(obstacle(&scan, 0.5), None);
+    let Some(Obstacle::Memory(missing)) = obstacle(&scan, 6.0) else {
+        panic!("6 GiB should fit with other programs closed");
+    };
+    assert_eq!(obstacle(&scan, 15.0), Some(Obstacle::TooLarge));
+    // Exactly that much more is enough.
+    scan.available += missing - 1;
+    assert_eq!(obstacle(&scan, 6.0), Some(Obstacle::Memory(1)));
+    scan.available += 1;
+    assert_eq!(obstacle(&scan, 6.0), None);
+    scan.disk = 0;
+    assert_eq!(obstacle(&scan, 6.0), Some(Obstacle::Disk));
+}
+
 #[test]
 fn a_model_that_is_here_wins_unless_a_download_is_clearly_better() {
     let dir = tempfile::tempdir().unwrap();
@@ -266,7 +395,8 @@ fn the_estimate_matches_a_measured_computer() {
     (shape.cache_per_token, shape.cache_fixed) = (24576, 15_728_640);
     if UNIFIED {
         // All memory is the GPU's there.
-        (scan.available, scan.ram_speed) = (15 * GIB, scan.gpu_speed);
+        (scan.ram, scan.available) = (24 * GIB, 18 * GIB);
+        scan.ram_speed = scan.gpu_speed;
     }
     let outlook = scan.outlook(&Candidate::Existing(model), Purpose::Coding);
     assert_eq!(outlook.place, Place::Gpu);
@@ -405,6 +535,7 @@ fn scopes_model_discovery_to_ggufs_and_ignores_auxiliary_files() {
         "mmproj-f16.gguf",
         "partial.gguf.part",
         "embedding.gguf",
+        "mtp-model.gguf",
     ] {
         fs::write(sub.join(name), b"GGUF...").unwrap();
     }
@@ -433,7 +564,7 @@ fn the_settings_suit_the_memory_beside_the_weights() {
     let dir = tempfile::tempdir().unwrap();
     let mut scan = fixture(dir.path());
     let model = local(dir.path(), "qwen-7b", 4.4);
-    let all = |scan: &Assessment| trials(scan, &model, Purpose::Coding);
+    let all = |scan: &Assessment| trials(scan, &model, Purpose::Coding, None);
     // 32K tokens take 1.75 GiB, or 0.93 in 8 bits.
     assert_eq!(all(&scan)[0], with(32768, false));
     scan.vram = 7 * GIB;
@@ -556,7 +687,7 @@ fn a_file_you_choose_is_tuned_like_the_rest() {
     };
     // Nobody knows this one: its header says what it needs.
     let own = choose(&scan, "my-own-model");
-    let first = |scan: &Assessment, model: &Local| trials(scan, model, Purpose::Coding)[0];
+    let first = |scan: &Assessment, model: &Local| trials(scan, model, Purpose::Coding, None)[0];
     assert_eq!(first(&scan, &own), with(32768, false));
     scan.vram = 7 * GIB;
     assert_eq!(first(&scan, &own), with(32768, true));
@@ -629,14 +760,14 @@ fn your_own_settings_for_a_model_are_tried_first() {
     config.profiles.insert("mine".into(), mine);
     let found = configured(&config);
     let model = &found[0];
-    assert_eq!(trials(&scan, model, Purpose::Coding)[0], Trial::Yours);
+    assert_eq!(trials(&scan, model, Purpose::Coding, None)[0], Trial::Yours);
     let kept = profile(model, Trial::Yours, Purpose::Coding, GIB);
     assert_eq!(kept.ctx_size, Some(131072));
     assert_eq!(kept.cache_type_k.as_deref(), Some("q8_0"));
     // If they don't work here, the sampling is still yours.
     let fallback = profile(
         model,
-        trials(&scan, model, Purpose::Coding)[1],
+        trials(&scan, model, Purpose::Coding, None)[1],
         Purpose::Coding,
         GIB,
     );
@@ -644,7 +775,173 @@ fn your_own_settings_for_a_model_are_tried_first() {
     assert_eq!(fallback.temperature, Some(1.0));
     assert_eq!(fallback.reasoning_effort.as_deref(), Some("low"));
     // The measured one is measured again, not kept.
-    assert_ne!(trials(&scan, &found[1], Purpose::Coding)[0], Trial::Yours);
+    assert_ne!(
+        trials(&scan, &found[1], Purpose::Coding, None)[0],
+        Trial::Yours
+    );
+}
+
+/// The file that guesses ahead for a model.
+fn mtp_file(bytes: u64) -> Asset {
+    Asset {
+        name: "mtp-model.gguf".into(),
+        bytes,
+        sha256: "0".repeat(64),
+        url: "https://example.invalid/mtp-model.gguf".into(),
+    }
+}
+
+#[test]
+fn a_file_that_guesses_ahead_is_downloaded_too_if_the_disk_has_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    let mut model = local(dir.path(), "model", 1.0);
+    let plain = Candidate::Existing(model.clone());
+    assert!(!plain.mtp());
+    let runtime = scan.download_bytes(&plain);
+    model.mtp = Some(mtp_file(GIB / 2));
+    let candidate = Candidate::Existing(model.clone());
+    assert!(candidate.mtp());
+    assert_eq!(scan.mtp_bytes(&candidate), GIB / 2);
+    assert_eq!(scan.download_bytes(&candidate), runtime + GIB / 2);
+    // It doesn't count as the model's size, and never keeps it from running.
+    assert_eq!(candidate.bytes(), GIB);
+    scan.disk = runtime + GIB;
+    assert_eq!(scan.mtp_bytes(&candidate), 0);
+    assert_eq!(scan.problem(&candidate), None);
+    // A model that has the layers itself needs no file.
+    scan.disk = 25 * GIB;
+    model.about.shape.as_mut().unwrap().mtp = true;
+    let built_in = Candidate::Existing(model);
+    assert!(built_in.mtp());
+    assert_eq!(scan.mtp_bytes(&built_in), 0);
+}
+
+#[test]
+fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("mtp-model.gguf");
+    fs::write(&file, vec![0; 1000]).unwrap();
+    let prepared = |runtime: bool, built_in: bool, file: Option<&PathBuf>| {
+        let mut model = local(root, "model", 1.0);
+        model.about.shape.as_mut().unwrap().mtp = built_in;
+        let mut prepared = install::Prepared {
+            runtime: server(Path::new("llama-server")),
+            model,
+            mtp_file: file.cloned(),
+        };
+        prepared.runtime.mtp = runtime;
+        prepared
+    };
+    let of = |runtime, built_in, file| Ahead::of(&prepared(runtime, built_in, file));
+    assert_eq!(of(true, false, None), None);
+    // An older llama.cpp would refuse to start.
+    assert_eq!(of(false, true, None), None);
+    assert_eq!(of(true, true, Some(&file)).unwrap().file, None);
+    let ahead = of(true, false, Some(&file)).unwrap();
+    assert_eq!(ahead.file.as_ref(), Some(&file));
+    assert_eq!(ahead.ram, 1000 + GIB / 8);
+
+    let model = local(root, "model", 1.0);
+    let made = profile(&model, with(8192, false), Purpose::Chat, 4 * GIB);
+    let runtime = server(Path::new("llama-server"));
+    let config = configuration(root, &runtime, made, Purpose::Chat).unwrap();
+    let faster = ahead.added_to(&config);
+    let (_, profile_with) = faster.profile(None).unwrap();
+    assert_eq!(profile_with.mtp_tokens, Some(3));
+    assert_eq!(profile_with.mtp_file.as_ref(), Some(&file));
+    // Every later load needs the memory too.
+    assert_eq!(profile_with.min_free_ram_gb, Some(4.2));
+    save(root, &faster).unwrap();
+    // Set up again, it's measured again.
+    let mut again = model.clone();
+    again.settings = Some(Box::new(profile_with.clone()));
+    let again = profile(&again, with(8192, false), Purpose::Chat, GIB);
+    assert_eq!((again.mtp_tokens, again.mtp_file), (None, None));
+
+    // A smaller cache makes room for it. A shorter context isn't worth it.
+    let mut scan = fixture(root);
+    scan.vram = 0;
+    let first = |scan: &Assessment, ahead| trials(scan, &model, Purpose::Chat, ahead)[0];
+    let Trial::Automatic(full) = first(&scan, None) else {
+        unreachable!()
+    };
+    assert!(!full.compact);
+    let shape = model.about.shape.as_ref();
+    scan.available = scan.ram_for(model.bytes, shape, full) + scan.reserve();
+    assert_eq!(first(&scan, None), Trial::Automatic(full));
+    assert_eq!(first(&scan, Some(&ahead)), with(full.ctx, true));
+    let too_much = Ahead {
+        ram: GIB,
+        ..ahead.clone()
+    };
+    assert_eq!(first(&scan, Some(&too_much)), Trial::Automatic(full));
+
+    assert!(Ahead::worth_it(19.0, 30.0));
+    assert!(!Ahead::worth_it(19.0, 20.0) && !Ahead::worth_it(19.0, 12.0));
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn a_mac_can_run_a_mixture_of_experts_that_doesnt_fit_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.ram = 18 * GIB;
+    let experts = gguf::Shape {
+        expert_share: 0.9,
+        experts_used: 0.0625,
+        ..plain()
+    };
+    let model = |shape| {
+        Candidate::Download(Download::new(
+            &listed("Model", 1400.0, shape, &[("IQ3_XXS", 10.6)]),
+            &listed("Model", 1400.0, shape, &[("IQ3_XXS", 10.6)]).files[0],
+        ))
+    };
+    let trial = |scan: &Assessment, available: f64| {
+        let mut scan = scan.clone();
+        scan.available = (available * GIB as f64) as u64;
+        let mixture = model(experts);
+        let outlook = scan.outlook(&mixture, Purpose::Chat);
+        (scan.problem(&mixture).is_none(), outlook.setting.apart)
+    };
+    // All of it on the GPU takes about 14 GiB. gemma 4 26B ran in 10.5.
+    assert_eq!(trial(&scan, 16.0), (true, false));
+    assert_eq!(trial(&scan, 10.5), (true, true));
+    // Reading most of it from the disk for every word isn't running.
+    assert_eq!(trial(&scan, 8.0), (false, true));
+    // A model without experts reads all of itself for every word.
+    scan.available = 21 * GIB / 2;
+    assert!(scan.problem(&model(plain())).is_some());
+    // And the settings say so.
+    let local = local(dir.path(), "model", 1.0);
+    let apart = Trial::Automatic(Setting {
+        ctx: 8192,
+        compact: false,
+        apart: true,
+    });
+    let made = |trial| profile(&local, trial, Purpose::Chat, GIB).experts_in_file;
+    assert_eq!((made(apart), made(with(8192, false))), (Some(true), None));
+}
+
+#[test]
+fn the_smallest_versions_are_a_last_resort() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.ram) = (0, 16 * GIB);
+    let sizes = [("Q4_K_M", 9.0), ("IQ2_M", 5.0), ("IQ1_S", 3.0)];
+    scan.list.models = vec![
+        listed("Good", 1400.0, plain(), &sizes),
+        listed("Small", 1300.0, plain(), &[("Q4_K_M", 3.0)]),
+    ];
+    let mut best_with = |gib: f64| {
+        scan.available = (gib * GIB as f64) as u64;
+        best(&scan, Purpose::Chat)
+    };
+    // Room for the good one, then only for what's left of it.
+    assert_eq!(best_with(15.0), "Good Q4_K_M");
+    assert_eq!(best_with(7.0), "Small Q4_K_M");
 }
 
 #[test]

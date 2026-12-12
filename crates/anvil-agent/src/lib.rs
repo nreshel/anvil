@@ -41,8 +41,13 @@ pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
 pub use lookup::look_up;
 pub use plugins::{
     Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
-    Store, ToolServer, Unused, Wants, look_in_folder, look_in_git, servers_in,
+    Store, ToolServer, Unused, Wants, for_conversation, look_in_folder, look_in_git, servers_in,
 };
+pub use plugins::{Lifted, lift_keys};
+/// Tool servers to suggest, and the system's key store for their keys.
+pub use plugins::{ToolInfo, catalog, fit, keys, registry};
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
-pub use sort::{Sorted, TaskKind, sort, sort_request};
+pub use sort::{
+    Needs, Sorted, TaskKind, Weighed, needs, needs_request, needs_tools_anyway, sort, sort_request,
+};

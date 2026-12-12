@@ -95,6 +95,8 @@ impl OpenAiClient {
             },
             // `bool::then_some`: Some(true) if llama, otherwise None.
             cache_prompt: llama.then_some(true),
+            thinking_budget_tokens: request.max_tokens.filter(|_| llama).map(thinking_budget),
+            reasoning_budget_message: llama.then_some(ENOUGH_THINKING),
             chat_template_kwargs: effort.filter(|_| llama).map(TemplateKwargs::for_effort),
             response_format: match &request.output {
                 Output::Json { name, schema } => Some(WireResponseFormat {
@@ -486,6 +488,13 @@ struct WireRequest<'a> {
     /// llama-server: extra variables for the model's chat template.
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_template_kwargs: Option<TemplateKwargs<'a>>,
+    /// llama-server: where it ends the thinking, so a model that thinks in
+    /// circles still answers. Older servers ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking_budget_tokens: Option<u32>,
+    /// llama-server: what the thinking says when the budget ends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_budget_message: Option<&'static str>,
     /// [`Output::Json`]: force a reply that matches a JSON schema.
     #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<WireResponseFormat<'a>>,
@@ -497,6 +506,15 @@ struct WireRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     parallel_tool_calls: Option<bool>,
 }
+
+/// The thinking may take a quarter of the reply's tokens. Small models now
+/// and then think in circles until the limit, and never answer: this way
+/// they still have room to. (The limit grows with the thinking level.)
+fn thinking_budget(max_tokens: u32) -> u32 {
+    (max_tokens / 4).max(512)
+}
+
+const ENOUGH_THINKING: &str = "\n\nI've thought enough. Time to answer.\n";
 
 /// `{"type": "json_schema", "json_schema": {...}}`
 #[derive(Serialize)]
@@ -820,6 +838,10 @@ mod tests {
         assert_eq!(body["cache_prompt"], true);
         assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], "low");
         assert!(body.get("reasoning_effort").is_none());
+        // Thinking in circles still ends: a quarter of the reply's tokens.
+        let budget = body["max_tokens"].as_u64().map(|max| (max / 4).max(512));
+        assert_eq!(body["thinking_budget_tokens"].as_u64(), budget);
+        assert!(body["reasoning_budget_message"].is_string());
         assert_eq!(body["messages"][0]["role"], "user");
         // Plain text: no output constraints in the body at all.
         assert!(body.get("response_format").is_none());
@@ -1036,6 +1058,7 @@ mod tests {
         assert_eq!(body["reasoning_effort"], "low");
         assert!(body.get("cache_prompt").is_none());
         assert!(body.get("chat_template_kwargs").is_none());
+        assert!(body.get("thinking_budget_tokens").is_none());
     }
 
     #[test]

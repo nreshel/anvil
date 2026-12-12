@@ -1,0 +1,127 @@
+{
+  "servers": [
+    {
+      "id": "time",
+      "name": "Time",
+      "about": "The time now anywhere in the world, and converting between time zones.",
+      "needs": "uvx",
+      "tools": 3,
+      "tokens": 350,
+      "example": "What time is it in Tokyo right now?",
+      "page": "https://github.com/modelcontextprotocol/servers/tree/main/src/time",
+      "server": { "command": "uvx", "args": ["mcp-server-time"] }
+    },
+    {
+      "id": "context7",
+      "name": "Context7",
+      "about": "Up-to-date documentation and examples for programming libraries, so answers about code don't rely on old memory.",
+      "tools": 2,
+      "tokens": 900,
+      "keys": [
+        {
+          "name": "CONTEXT7_API_KEY",
+          "label": "API key",
+          "optional": true,
+          "link": "https://context7.com/dashboard",
+          "how": "It works without one. A free key gives you more requests: sign in at context7.com and copy it from the dashboard."
+        }
+      ],
+      "example": "Use Context7 to show me how to make a button in egui.",
+      "page": "https://github.com/upstash/context7",
+      "server": {
+        "type": "http",
+        "url": "https://mcp.context7.com/mcp",
+        "headers": { "Authorization": "Bearer ${CONTEXT7_API_KEY}" }
+      }
+    },
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "about": "Ask questions about any public GitHub repository, and read the docs written for it.",
+      "tools": 3,
+      "tokens": 350,
+      "example": "Use DeepWiki: how does the repository emilk/egui lay out windows?",
+      "page": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+      "server": { "type": "http", "url": "https://mcp.deepwiki.com/mcp" }
+    },
+    {
+      "id": "filesystem",
+      "name": "Files outside the project",
+      "about": "Reads and changes files in folders you choose, like Documents or Downloads. Anvil's own file tools only reach the project.",
+      "needs": "npx",
+      "folders": "Folders it may read and change",
+      "tools": 15,
+      "tokens": 2600,
+      "example": "List the PDFs in my Downloads folder.",
+      "page": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "server": {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "<folders>"]
+      }
+    },
+    {
+      "id": "memory",
+      "name": "Memory",
+      "about": "Remembers people, facts and preferences across chats, in a small file on this computer.",
+      "needs": "npx",
+      "tools": 9,
+      "tokens": 1700,
+      "note": "Its tools take lists of things at once, which smaller models often get wrong.",
+      "example": "Remember that my favourite editor is Zed.",
+      "page": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+      "server": {
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-memory"],
+        "env": { "MEMORY_FILE_PATH": "${PLUGIN_DATA}/memory.jsonl" }
+      }
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "about": "Issues and pull requests in your repositories: find them, read them, comment and open new ones.",
+      "keys": [
+        {
+          "name": "GITHUB_TOKEN",
+          "label": "Personal access token",
+          "link": "https://github.com/settings/personal-access-tokens/new",
+          "how": "Make a fine-grained token: pick the repositories, and give it Issues and Pull requests access (read only, or read and write)."
+        }
+      ],
+      "note": "Only its issue and pull request tools are on, to keep the list short.",
+      "example": "What are the newest open issues in rust-lang/rustlings?",
+      "page": "https://github.com/github/github-mcp-server",
+      "server": {
+        "type": "http",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "headers": {
+          "Authorization": "Bearer ${GITHUB_TOKEN}",
+          "X-MCP-Toolsets": "issues,pull_requests"
+        }
+      }
+    },
+    {
+      "id": "brave-search",
+      "name": "Brave Search",
+      "about": "Web, news, image and local search from Brave's own index.",
+      "needs": "npx",
+      "tools": 9,
+      "tokens": 2800,
+      "keys": [
+        {
+          "name": "BRAVE_API_KEY",
+          "label": "Brave Search API key",
+          "link": "https://api-dashboard.search.brave.com/app/keys",
+          "how": "Sign up at brave.com/search/api (there's a free plan), then make a key in the dashboard."
+        }
+      ],
+      "note": "Anvil can already search the web without it. Add it if you'd rather have Brave's results.",
+      "example": "Search the news for this week's biggest science stories.",
+      "page": "https://github.com/brave/brave-search-mcp-server",
+      "server": {
+        "command": "npx",
+        "args": ["-y", "@brave/brave-search-mcp-server", "--transport", "stdio"],
+        "env": { "BRAVE_API_KEY": "${BRAVE_API_KEY}" }
+      }
+    }
+  ]
+}

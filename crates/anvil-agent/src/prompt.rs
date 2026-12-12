@@ -67,6 +67,40 @@ pub const LOOK_UP_MORE: &str =
 pub const LOOKED_UP: &str = "Now answer the user's message in plain words, not JSON. Use what you \
      found, and give the addresses it came from.";
 
+/// Added to the system prompt when the task is about plugins.
+pub const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you run in: skills, which \
+     are how-tos that you read when a task needs them. If the user wants one in Anvil, or in you, \
+     use add_plugin and write the whole skill yourself, as orders to yourself (\"Ask the user \
+     ...\"), not as a text about the plugin. Never make it as a file in the project: Anvil doesn't \
+     look there. If the project has the skill as a file already, read that and pass on what it \
+     says. A plugin for another program is ordinary work in the project.";
+/// The same, in a task that may not change anything.
+pub const NO_PLUGIN: &str = "\n- You can't add a plugin to Anvil in this mode. If the user wants that, \
+     tell them to choose Agent or Auto below the message box and ask again.";
+
+/// After the model wrote a skill into the project, while it could add it.
+pub const NOT_A_PLUGIN: &str = "\nThis file is not a plugin in Anvil, and Anvil doesn't read it. To add \
+     a plugin, use add_plugin with the skill's text.";
+
+/// A file that looks like a plugin's skill, outside the folders where a
+/// project keeps its own skills.
+pub fn looks_like_a_plugin(path: &str) -> bool {
+    let path = path.trim().replace('\\', "/").to_lowercase();
+    let own = [".agents/skills/", ".codex/skills/"];
+    let name = path.rsplit('/').next().unwrap_or_default();
+    (name == "skill.md" || path.split('/').any(|part| part == "plugins"))
+        && !own.iter().any(|folder| path.contains(folder))
+}
+
+/// What the model hears once a plugin is in.
+pub fn plugin_added(name: &str) -> String {
+    format!(
+        "The plugin {name} is in Anvil now, and on for this project. It works from the user's next \
+         message on, in every mode. The user finds it under Plugins, at the \
+         bottom left, and can change or remove it there."
+    )
+}
+
 /// Added to the system prompt when plugins bring tools.
 pub fn extra_tools(names: &[&str]) -> String {
     format!(
@@ -175,6 +209,18 @@ pub fn changed_after_edit(path: &str) -> String {
 
 /// After the plan: go.
 pub const START: &str = "Good. Now carry out the plan, one action per reply.";
+
+/// After done: the reply the user reads. Small models wrote done's summary
+/// about an answer ("Translated it, with grammar notes and a quiz") instead
+/// of giving it, so the user saw none of it.
+pub const ANSWER: &str = "Done. Now write your reply to the user, in plain words (Markdown is \
+     fine), not JSON. The user sees only this reply: not your plan, your steps, the tool results or \
+     done's summary. If they asked for something to read (an answer, a translation, an explanation, \
+     a text), give all of it here, in the form a skill or instruction above asks for. Don't say \
+     that you did it: do it here. If you changed files, say in a few sentences what you changed.";
+
+/// For you: the reply stopped at the token limit.
+pub const ANSWER_CUT: &str = "The answer reached its length limit. Ask for the rest to go on.";
 
 /// How the shell reads to the model: "bash on Linux (WSL)", "cmd", ...
 /// Models write different commands for bash than for cmd, so this one line

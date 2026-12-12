@@ -76,6 +76,7 @@ fn settings() -> Settings {
         strategy: Strategy::Schema,
         sampling: Sampling::default(),
         router: Router::default(),
+        write_answer: false,
     }
 }
 
@@ -185,6 +186,7 @@ async fn listen(
         }
         let line = match event {
             AgentEvent::Reasoning(_) | AgentEvent::Token(_) | AgentEvent::Usage(_) => continue,
+            AgentEvent::Answer(text) => format!("answer {text}"),
             AgentEvent::Context { pinned, .. } if pinned.is_empty() => continue,
             AgentEvent::Context { pinned, .. } => format!("pinned {}", pinned.join(" ")),
             AgentEvent::Compacted { folded, .. } => format!("compacted, {folded} folded"),
@@ -949,6 +951,141 @@ async fn sorting_asks_once_and_reads_the_kind() {
     assert!(schema.contains("everyday") && schema.contains("coding"));
 }
 
+fn answering() -> Settings {
+    Settings {
+        write_answer: true,
+        ..settings()
+    }
+}
+
+#[tokio::test]
+async fn after_done_the_answer_is_written_in_words() {
+    let (run, _project) = play(
+        answering(),
+        vec![
+            says(PLAN),
+            says(READ_A),
+            says(DONE),
+            says("## Translation\nIt is nice."),
+        ],
+        Answers::default(),
+    )
+    .await;
+    let answer = "## Translation\nIt is nice.";
+    assert_eq!(
+        run.outcome,
+        Outcome::Finished {
+            summary: answer.into()
+        }
+    );
+    // Done shows once, when its answer is there.
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 read_file",
+            "result read_file ok",
+            "step 2 done",
+            &format!("done Finished {{ summary: {answer:?} }}"),
+        ]
+    );
+    // The conversation of the last step, then done and the request for words.
+    // Without the order to answer in JSON that the steps' requests have.
+    let last = &run.requests[3];
+    let before = &run.requests[2];
+    let steps = before.messages.len();
+    assert_eq!(last.messages[1..steps], before.messages[1..]);
+    assert!(before.messages[0].content.contains("JSON schema"));
+    assert!(!last.messages[0].content.contains("JSON schema"));
+    let n = last.messages.len();
+    assert_eq!(n, steps + 2);
+    assert_eq!(last.messages[n - 2].content, DONE);
+    assert_eq!(last.messages[n - 1].content, crate::prompt::ANSWER);
+    assert_eq!(last.output, anvil_llm::Output::default(), "free text");
+}
+
+#[tokio::test]
+async fn without_an_answer_done_summary_stands() {
+    let empty = says("  ");
+    let (run, _project) = play(
+        answering(),
+        vec![says(PLAN), says(DONE), empty],
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(
+        run.outcome,
+        Outcome::Finished {
+            summary: "all good".into()
+        }
+    );
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 done",
+            "problem",
+            "done Finished { summary: \"all good\" }"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_done_has_no_answer() {
+    let checked = Settings {
+        approval: Approval::Auto,
+        verify_command: Some("exit 1".into()),
+        ..answering()
+    };
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let ask = r#"{"tool": "ask_user", "question": "help?"}"#;
+    let (run, _project) = play(
+        checked,
+        vec![says(PLAN), says(edit), says(DONE), says(ask)],
+        Answers::default(),
+    )
+    .await;
+    // No words were asked for, and the done that was refused isn't shown.
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 edit",
+            "result edit ok",
+            "verified false",
+            "verified false",
+            "step 3 ask_user",
+            "question",
+            r#"done Unanswered { question: "help?" }"#
+        ]
+    );
+}
+
+#[tokio::test]
+async fn auto_asks_whether_words_will_do() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let script = Script {
+        replies: Mutex::new(VecDeque::from([says(
+            r#"{"reason": "translate a sentence", "needs": "words"}"#,
+        )])),
+        requests: Arc::clone(&requests),
+    };
+    let request = crate::needs_request("Translate: hi", "", &[], Sampling::default());
+    let weighed = crate::needs(
+        &script,
+        &request,
+        Strategy::Schema,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(weighed.needs, crate::Needs::Words);
+    let requests = requests.lock().unwrap();
+    let schema = &requests[0].messages[0].content;
+    assert!(schema.find("\"reason\"").unwrap() < schema.find("\"needs\"").unwrap());
+    assert!(schema.contains("words") && schema.contains("tools"));
+}
+
 /// A plugin that adds a line after each edit, and at the end wants a docs.txt.
 fn docs_plugin(dir: &Path) -> crate::Plugin {
     let check = if cfg!(windows) {
@@ -999,7 +1136,8 @@ async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
         };
         listen(agent, "/fix a.txt", requests, answers)
     };
-    let read = r#"{"tool": "read_file", "path": "@docs/skills/tips/SKILL.md"}"#;
+    // Without the `@`, as small models write it.
+    let read = r#"{"tool": "read_file", "path": "docs/skills/tips/SKILL.md"}"#;
     let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
     let write = r#"{"tool": "edit", "path": "docs.txt", "search": "", "replace": "Docs."}"#;
 
@@ -1033,6 +1171,9 @@ async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
     // The folder in the skill's text is filled in, with a path that works.
     assert!(!run.told(2).contains("CLAUDE_SKILL_DIR"));
     assert!(run.told(2).contains("more.md too."));
+    // It's for the model to follow; and it has no files to look for.
+    assert!(run.told(2).contains("Follow them yourself now"));
+    assert!(!run.told(2).contains("Files it names"), "{}", run.told(2));
     assert!(run.told(3).contains("a.txt was changed again"));
     assert!(run.told(4).contains("Write docs.txt"));
     let text = std::fs::read_to_string(project.join("a.txt")).unwrap();
@@ -1053,6 +1194,45 @@ async fn a_plugins_hooks_follow_the_work_and_can_send_it_back() {
             "hook? when Anvil finishes",
             "done Finished { summary: \"all good\" }",
         ]
+    );
+}
+
+/// A hook that fails is passed over, and you hear about it once; only exit
+/// code 2 says no.
+#[tokio::test]
+async fn a_broken_project_hook_does_not_stop_the_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(".codex/hooks.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let hooks = r#"{"hooks":{
+        "PreToolUse":[{"hooks":[{"type":"command","command":"not-a-program-anvil-knows"}]}],
+        "Stop":[{"hooks":[{"type":"command","command":"exit 2"}]}]}}"#;
+    std::fs::write(file, hooks).unwrap();
+    let project = crate::project::Project::discover(dir.path(), "task", None, None);
+    let tools = toolbox(dir.path());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let mut problems = Vec::new();
+    for (event, ok) in [("PreToolUse", true), ("PreToolUse", true), ("Stop", false)] {
+        let hook = project.hooks(event, None, "", &tools, &tx, &cancel);
+        let answer = async {
+            let Some(AgentEvent::Confirm { answer, .. }) = rx.recv().await else {
+                panic!("expected permission request")
+            };
+            answer.send(true).unwrap();
+        };
+        let (said, ()) = tokio::join!(hook, answer);
+        assert_eq!(said.is_ok(), ok, "{event}: {said:?}");
+        while let Ok(event) = rx.try_recv() {
+            if let AgentEvent::Problem(text) = event {
+                problems.push(text);
+            }
+        }
+    }
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("not-a-program-anvil-knows"),
+        "{problems:?}"
     );
 }
 

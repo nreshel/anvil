@@ -30,7 +30,7 @@ use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
-use crate::plugins::{Choice, Moment, Plugin};
+use crate::plugins::{Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
 
@@ -41,7 +41,7 @@ pub enum Approval {
     Ask,
     /// Edits and the verify command run on their own; other commands ask.
     Auto,
-    /// Nothing asks.
+    /// Nothing asks, except adding a plugin.
     Full,
     /// Nothing changes: edits and commands are refused without asking, and
     /// the model is told it can only read and answer (the window's Ask mode).
@@ -72,6 +72,10 @@ pub struct Settings {
     pub sampling: Sampling,
     /// Another reasoning effort for some phases (Milestone 10).
     pub router: Router,
+    /// After done, the model writes its reply to you in plain words, which
+    /// streams in as [`AgentEvent::Answer`] and becomes the outcome's summary.
+    /// Off: done's summary, one or two sentences, is all you get.
+    pub write_answer: bool,
 }
 
 /// The model router: a reasoning effort per phase of a run. `None` keeps
@@ -140,6 +144,7 @@ pub struct Agent<B> {
     plugins: Vec<Plugin>,
     choices: BTreeMap<String, Choice>,
     web: Option<Web>,
+    store: Option<Store>,
     /// Web search and the plugins' tools, once the run has started.
     extras: Extras,
 }
@@ -204,6 +209,7 @@ impl<B: Backend> Agent<B> {
             plugins: Vec::new(),
             choices: BTreeMap::new(),
             web: None,
+            store: None,
             extras: Extras::default(),
         }
     }
@@ -211,6 +217,14 @@ impl<B: Backend> Agent<B> {
     /// Lets the model search the web and read pages.
     pub fn with_web(mut self, web: Option<Web>) -> Self {
         self.web = web;
+        self
+    }
+
+    /// Lets the model add a plugin to `store` when the task is about plugins.
+    /// It always asks first. Switching the new one on is up to the caller,
+    /// which hears of it as a tool's result.
+    pub fn with_store(mut self, store: Option<Store>) -> Self {
+        self.store = store;
         self
     }
 
@@ -307,6 +321,9 @@ impl<B: Backend> Agent<B> {
             cancel,
         )
         .await;
+        let texts = (asked.as_str(), self.conversation.as_str());
+        self.extras
+            .offer_plugins(self.store.take(), texts, !writable);
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
         }
@@ -348,7 +365,7 @@ impl<B: Backend> Agent<B> {
     /// every request. A quarter of the budget at most, because some servers
     /// have a hundred. Returns the tokens they take.
     async fn fit_tools(&mut self, task: &str, counts: &mut TokenCounts, events: &Events) -> usize {
-        let room = self.settings.budget_tokens / 4;
+        let room = crate::plugins::fit::room(self.settings.budget_tokens);
         let (used, left_out) = self.extras.fit(task, room, counts, &self.backend).await;
         if !left_out.is_empty() {
             let text = prompt::tools_left_out(&left_out, room);
@@ -407,6 +424,9 @@ impl<B: Backend> Agent<B> {
                 self.attachments
             ));
         }
+        // Next to the task, where small models heed it: at the end of the
+        // system prompt, a coding agent's habits won over it.
+        context.push_str(&self.project.at_hand);
         context.push_str(&prompt::task(task, &map.text, &pins.texts));
         history.push(Message::user(context));
         let fixed_tokens = history.tokens(&self.backend).await;
@@ -513,13 +533,18 @@ impl<B: Backend> Agent<B> {
                     short,
                     note: prompt::note(step, what, outcome),
                 };
-            send(
-                events,
-                AgentEvent::Step {
-                    number: step,
-                    action: action.clone(),
-                },
-            );
+            // A done is shown once its answer is written, if one is.
+            let answering =
+                self.settings.write_answer && matches!(action, Action::Finish(Finish::Done { .. }));
+            if !answering {
+                send(
+                    events,
+                    AgentEvent::Step {
+                        number: step,
+                        action: action.clone(),
+                    },
+                );
+            }
 
             let call = match action {
                 Action::Finish(Finish::Done { summary }) => {
@@ -582,6 +607,30 @@ impl<B: Backend> Agent<B> {
                             Err(why) => send(events, AgentEvent::Problem(why)),
                             Ok(_) => {}
                         }
+                    }
+                    if !answering {
+                        return Ok(Outcome::Finished { summary });
+                    }
+                    let Some((summary, problem)) = self
+                        .answer(&mut history, &json, summary, events, cancel)
+                        .await
+                    else {
+                        return Ok(Outcome::Cancelled);
+                    };
+                    let action = Action::Finish(Finish::Done {
+                        summary: summary.clone(),
+                    });
+                    send(
+                        events,
+                        AgentEvent::Step {
+                            number: step,
+                            action,
+                        },
+                    );
+                    // After the answer, which it's about: before, it would
+                    // have ended the answer that was arriving.
+                    if let Some(problem) = problem {
+                        send(events, AgentEvent::Problem(problem));
                     }
                     return Ok(Outcome::Finished { summary });
                 }
@@ -666,8 +715,9 @@ impl<B: Backend> Agent<B> {
                 ));
                 continue;
             }
+            let impossible = self.extras.wont_add(&call);
             let decision = self.rule(&call);
-            if decision.is_none() && self.needs_approval(&call) {
+            if impossible.is_none() && decision.is_none() && self.needs_approval(&call) {
                 let asked = call.clone();
                 let allowed = self
                     .confirm(events, |answer| AgentEvent::ApprovalNeeded {
@@ -686,7 +736,10 @@ impl<B: Backend> Agent<B> {
                 }
             }
 
-            let result = self.execute(&call, events, cancel).await;
+            let result = match impossible {
+                Some(why) => Err(why),
+                None => self.execute(&call, events, cancel).await,
+            };
             if matches!(result, Err(ToolError::Cancelled)) {
                 return Ok(Outcome::Cancelled);
             }
@@ -694,6 +747,12 @@ impl<B: Backend> Agent<B> {
             // this can't go below 0; `saturating_sub` says so anyway.
             let left = limit.saturating_sub(step);
             let (mut text, short) = prompt::result(step, left, &call, &result);
+            if self.extras.adds_plugins()
+                && let ToolCall::Edit { path, .. } = &call
+                && prompt::looks_like_a_plugin(path)
+            {
+                text.push_str(prompt::NOT_A_PLUGIN);
+            }
             let mut outcome = match &result {
                 Ok(output) => output.summary.clone(),
                 Err(error) => format!("failed: {error}"),
@@ -954,6 +1013,61 @@ impl<B: Backend> Agent<B> {
         )))
     }
 
+    /// The reply after done, in plain words, streamed as it arrives. `done`
+    /// is the model's JSON. If no reply comes, done's `summary` stands in for
+    /// it. With it, what went wrong, if something did. `None`: you stopped it.
+    async fn answer(
+        &self,
+        history: &mut History,
+        done: &str,
+        summary: String,
+        events: &Events,
+        cancel: &CancellationToken,
+    ) -> Option<(String, Option<String>)> {
+        // The conversation of the last request, so the server reuses it.
+        let mut messages = history.prompt(&self.backend).await.messages;
+        messages.push(Message::assistant(done.to_string()));
+        messages.push(Message::user(prompt::ANSWER.to_string()));
+        let request = ChatRequest {
+            messages,
+            max_tokens: Some(self.settings.reply_max_tokens),
+            sampling: self
+                .settings
+                .router
+                .sampling(&self.settings.sampling, Phase::Act),
+            ..ChatRequest::default()
+        };
+        let mut on_event = |event| {
+            send(
+                events,
+                match event {
+                    StreamEvent::Content(text) => AgentEvent::Answer(text),
+                    StreamEvent::Reasoning(text) => AgentEvent::Reasoning(text),
+                },
+            );
+        };
+        let reply = self.backend.chat(&request, cancel, &mut on_event).await;
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let problem = match reply {
+            Ok(response) => {
+                send(events, AgentEvent::Usage(response.stats));
+                let text = response.content.trim();
+                let cut = response.finish == FinishReason::Length;
+                if !text.is_empty() {
+                    let problem = cut.then(|| prompt::ANSWER_CUT.to_string());
+                    return Some((text.to_string(), problem));
+                }
+                "it was empty".to_string()
+            }
+            Err(error) => error.to_string(),
+        };
+        tracing::debug!(%problem, "no reply after done");
+        let problem = format!("No reply came ({problem}), so here is done's summary.");
+        Some((summary, Some(problem)))
+    }
+
     /// Runs the verify command and condenses a failure (Milestone 6). `None`
     /// if it was cancelled.
     async fn verify(
@@ -1073,8 +1187,9 @@ impl<B: Backend> Agent<B> {
             None => self.toolbox.run(call, cancel).await?,
         };
         if let ToolCall::ReadFile { path, .. } = call {
+            let path = self.toolbox.shown(path);
             self.project
-                .after_reading(path, &mut output.text, &self.toolbox);
+                .after_reading(&path, &mut output.text, &self.toolbox);
         }
         if hooks {
             let edited = match call {
@@ -1139,6 +1254,8 @@ impl<B: Backend> Agent<B> {
             (_, ToolCall::ReadFile { .. } | ToolCall::Search { .. } | ToolCall::ListDir { .. }) => {
                 false
             }
+            // It changes what the model is told from now on, in other tasks too.
+            (_, ToolCall::Plugin(_)) => true,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.

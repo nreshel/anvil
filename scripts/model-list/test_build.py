@@ -38,6 +38,9 @@ class Names(unittest.TestCase):
         self.assertEqual(build.quant_of("gpt-oss-20b-mxfp4.gguf"), ("MXFP4", 1, 1))
         self.assertIsNone(build.quant_of("mmproj-F16.gguf"))
         self.assertIsNone(build.quant_of("README.md"))
+        self.assertEqual(build.exact_quant_of("a-UD-Q4_K_XL.gguf"), ("Q4_K_XL", 1, 1))
+        for quant in build.ALL_QUANTS:
+            self.assertEqual(build.exact_quant_of(f"a-UD-{quant}.gguf"), (quant, 1, 1))
 
 
 class Scores(unittest.TestCase):
@@ -166,8 +169,47 @@ class Shapes(unittest.TestCase):
             full_attention_interval=4,
         )
         self.assertEqual(shape["cache_per_token"], 65536)
+        self.assertTrue(shape["mtp"])
         loops = self.shape("inkling2_loop", **self.QWEN_7B, loop__start=7, loop__end=21, loop__count=3)
         self.assertEqual((loops["cache_per_token"], loops["passes"]), (57344 * 2, 2.0))
+
+
+def file(path, gib):
+    return {"path": path, "size": int(gib * 2**30), "lfs": {"oid": DIGEST}}
+
+
+class Files(unittest.TestCase):
+    # 9 billion weights: 8.9 GiB at 8 bits.
+    TREE = [
+        file("a-Q8_0.gguf", 8.9),
+        file("a-UD-Q4_K_XL.gguf", 5.6),
+        file("a-Q4_K_M.gguf", 5.3),
+        # As small as a better one.
+        file("a-Q4_0.gguf", 5.3),
+        file("a-Q3_K_S.gguf", 4.0),
+        file("a-UD-IQ2_M.gguf", 3.4),
+        file("a-UD-IQ1_S-00001-of-00002.gguf", 1.5),
+        file("a-UD-IQ1_S-00002-of-00002.gguf", 1.2),
+        # Half of it is missing.
+        file("a-UD-IQ1_M-00001-of-00002.gguf", 1.6),
+        file("dspark-a-Q6_K.gguf", 0.5),
+        file("MTP/mtp-a-F16.gguf", 0.8),
+        file("MTP/mtp-a-Q8_0.gguf", 0.4),
+        file("MTP/README.md", 0),
+    ]
+
+    def test_every_version_counts_unless_a_better_one_is_as_small(self):
+        files = build.files_of(self.TREE, 9e9)
+        self.assertEqual([found["quant"] for found in files], ["Q8_0", "Q4_K_M"])
+        more = build.more_files_of(self.TREE, 9e9, files)
+        self.assertEqual([found["quant"] for found in more], ["Q4_K_M", "Q3_K_S", "IQ2_M", "IQ1_S"])
+        self.assertEqual(len(more[-1]["parts"]), 2)
+
+    def test_the_file_that_guesses_ahead_is_found(self):
+        self.assertEqual(build.mtp_file_of(self.TREE)["path"], "MTP/mtp-a-Q8_0.gguf")
+        # The publisher's own choice.
+        self.assertEqual(build.mtp_file_of([*self.TREE, file("mtp-a.gguf", 0.4)])["path"], "mtp-a.gguf")
+        self.assertIsNone(build.mtp_file_of(self.TREE[:3]))
 
 
 class Choices(unittest.TestCase):
@@ -204,6 +246,8 @@ class Publishing(unittest.TestCase):
         models = [offer(f"m{i}", 2, 1300, 1300) for i in range(count)]
         for model in models:
             model["chat"]["judges"] = ["Arena"]
+        if models:
+            models[0] |= {"expert_share": 0.9, "mtp": True}
         return {"models": models, **more}
 
     def test_a_bad_day_at_a_source_doesnt_replace_a_good_list(self):
@@ -215,6 +259,14 @@ class Publishing(unittest.TestCase):
         for model in unranked["models"]:
             model["chat"]["judges"] = []
         self.assertTrue(build.problems(unranked, None))
+        for kind in ["expert_share", "mtp"]:
+            without = self.list(25)
+            del without["models"][0][kind]
+            self.assertEqual(len(build.problems(without, None)), 1)
+        separate = self.list(25)
+        del separate["models"][0]["mtp"]
+        separate["models"][1]["mtp_file"] = {"path": "mtp-a.gguf"}
+        self.assertEqual(build.problems(separate, None), [])
 
 
 if __name__ == "__main__":

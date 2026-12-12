@@ -8,6 +8,7 @@
 //! Installing only copies files. Nothing from the plugin runs, git included:
 //! no hooks, no submodules.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,8 @@ use tempfile::TempDir;
 
 use anvil_mcp::ServerSpec;
 
-use super::{MANIFESTS, MAX_BYTES, MAX_FILES, Plugin, files, part, text};
+use super::servers::{self, ToolInfo};
+use super::{MANIFESTS, MAX_BYTES, MAX_FILES, Plugin, files, keys, part, text};
 
 /// Where a plugin came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,21 @@ struct Record {
     /// A hash of its files as they were installed, to notice your own changes.
     #[serde(default)]
     installed: String,
+    /// What Anvil knows about its tool servers, by their names. Here, not in
+    /// the plugin's files: changing it changes nothing you approved.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    servers: BTreeMap<String, Notes>,
+}
+
+/// About one of a plugin's tool servers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Notes {
+    /// The tools it had when it was last tried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ToolInfo>,
+    /// The ones you switched off.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    off: BTreeSet<String>,
 }
 
 /// What went wrong, in words for you.
@@ -85,12 +102,16 @@ pub enum PluginError {
     Name,
     #[error("It's too big for a plugin (the limit is {MAX_FILES} files and 20 MB).")]
     TooBig,
+    #[error("The {0} is too long: {1} characters at most.")]
+    TooLong(&'static str, usize),
     #[error("That can't be used: {0}.")]
     Pasted(String),
     #[error("{0} isn't installed.")]
     Missing(String),
     #[error("{0} didn't come from Git, so there's no newer version to get.")]
     NotFromGit(String),
+    #[error("Couldn't keep the key safe: {0}. You can set it as an environment variable instead.")]
+    Keys(String),
 }
 
 type Result<T> = std::result::Result<T, PluginError>;
@@ -417,6 +438,12 @@ impl Store {
         plugin.data = self.data(name);
         if let Some(record) = self.recorded(name) {
             plugin.origin = record.origin;
+            for server in &mut plugin.servers {
+                if let Some(notes) = record.servers.get(&server.spec.name) {
+                    server.tools.clone_from(&notes.tools);
+                    server.off.clone_from(&notes.off);
+                }
+            }
         }
         plugin
     }
@@ -438,7 +465,7 @@ impl Store {
         let new = self.copy(&plugin.dir, &name)?;
         let place = self.folder().join(&name);
         fs::rename(&new, &place).map_err(failed("write", &place))?;
-        self.write_record(&name, &plugin.origin)?;
+        self.write_record(&name, &plugin.origin, BTreeMap::new())?;
         Ok(self.read(&name))
     }
 
@@ -472,14 +499,52 @@ impl Store {
         Ok(to)
     }
 
-    fn write_record(&self, name: &str, origin: &Origin) -> Result<()> {
+    fn write_record(
+        &self,
+        name: &str,
+        origin: &Origin,
+        servers: BTreeMap<String, Notes>,
+    ) -> Result<()> {
         let record = Record {
             origin: origin.clone(),
             installed: contents(&self.folder().join(name)),
+            servers,
         };
+        self.save_record(name, &record)
+    }
+
+    fn save_record(&self, name: &str, record: &Record) -> Result<()> {
         let path = self.record(name);
-        let text = serde_json::to_string_pretty(&record).unwrap_or_default();
+        let text = serde_json::to_string_pretty(record).unwrap_or_default();
         fs::write(&path, text).map_err(failed("write", &path))
+    }
+
+    /// Remembers the tools a plugin's server has, as trying it found them.
+    pub fn saw_tools(&self, name: &str, server: &str, tools: &[ToolInfo]) -> Result<Plugin> {
+        self.note(name, server, |notes| notes.tools = tools.to_vec())
+    }
+
+    /// Switches these tools of a plugin's server off, and the others on.
+    /// `off` goes by the server's own names for them.
+    pub fn switch_off(&self, name: &str, server: &str, off: &BTreeSet<String>) -> Result<Plugin> {
+        self.note(name, server, |notes| notes.off.clone_from(off))
+    }
+
+    fn note(&self, name: &str, server: &str, change: impl FnOnce(&mut Notes)) -> Result<Plugin> {
+        self.check(name)?;
+        let mut record = self.recorded(name).unwrap_or_else(|| Record {
+            // Put in its folder by hand.
+            origin: Origin::Here,
+            installed: contents(&self.folder().join(name)),
+            servers: BTreeMap::new(),
+        });
+        let notes = record.servers.entry(server.to_string()).or_default();
+        change(notes);
+        if notes.tools.is_empty() && notes.off.is_empty() {
+            record.servers.remove(server);
+        }
+        self.save_record(name, &record)?;
+        Ok(self.read(name))
     }
 
     /// You changed files in it since it was installed: an update would
@@ -517,13 +582,18 @@ impl Store {
         if let Err(error) = fs::remove_dir_all(&old) {
             tracing::warn!(%error, name, "an old version of the plugin is left over");
         }
-        self.write_record(name, &newest.origin)?;
+        // What you switched off stays off.
+        let notes = self.recorded(name).map(|record| record.servers);
+        self.write_record(name, &newest.origin, notes.unwrap_or_default())?;
         Ok(changed)
     }
 
-    /// Deletes a plugin, and what its hooks kept.
+    /// Deletes a plugin, what its hooks kept and its servers' keys.
     pub fn remove(&self, name: &str) -> Result<()> {
         self.check(name)?;
+        let servers = self.read(name).servers;
+        let places = servers.iter().flat_map(|s| s.spec.connection.places());
+        keys::forget(name, &places.collect::<Vec<_>>());
         let place = self.folder().join(name);
         fs::remove_dir_all(&place).map_err(failed("delete", &place))?;
         for (path, folder) in [(self.record(name), false), (self.data(name), true)] {
@@ -555,13 +625,107 @@ impl Store {
         self.make(&slug, "What it's for, in one line.", &files)
     }
 
+    /// Makes a plugin with this skill in it: what the model wrote and you
+    /// approved.
+    pub fn add(&self, name: &str, description: &str, instructions: &str) -> Result<Plugin> {
+        self.can_add(name, description, instructions)?;
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        let skill = format!(
+            "---\nname: {slug}\ndescription: {description}\n---\n\n{}\n",
+            instructions.trim()
+        );
+        let files = [(format!("skills/{slug}/SKILL.md"), skill)];
+        self.make(&slug, description, &files)
+    }
+
+    /// Why [`Store::add`] would say no, before you're asked about it.
+    pub(crate) fn can_add(&self, name: &str, about: &str, instructions: &str) -> Result<()> {
+        // The model picks skills by their descriptions, and reads all of them
+        // each time.
+        const ABOUT: usize = 500;
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        if self.has(&slug) {
+            return Err(PluginError::Taken(slug));
+        }
+        for (what, text, most) in [
+            ("description", about, ABOUT),
+            ("skill", instructions, super::run::SKILL),
+        ] {
+            if text.chars().count() > most {
+                return Err(PluginError::TooLong(what, most));
+            }
+        }
+        Ok(())
+    }
+
     /// Makes a plugin that brings these tool servers, see [`super::servers_in`].
     pub fn connect(&self, name: &str, servers: &[ServerSpec]) -> Result<Plugin> {
         let slug = text::slug(name).ok_or(PluginError::Name)?;
         let shown: Vec<_> = servers.iter().map(|s| s.connection.shown()).collect();
-        let settings = serde_json::to_string_pretty(&ServerSpec::to_json(servers));
-        let files = [(".mcp.json".to_string(), settings.unwrap_or_default() + "\n")];
-        self.make(&slug, &format!("Tools from {}", shown.join(", ")), &files)
+        let about = format!("Tools from {}", shown.join(", "));
+        self.make(&slug, &about, &[mcp_json(servers)])
+    }
+
+    /// Makes a plugin that brings these tool servers, like [`Self::connect`],
+    /// and keeps their keys in the system's key store. `keys` go by the name
+    /// of their place: `GITHUB_TOKEN` for `${GITHUB_TOKEN}`.
+    /// `about` says what it's for.
+    pub fn set_up(
+        &self,
+        name: &str,
+        about: &str,
+        servers: &[ServerSpec],
+        keys: &BTreeMap<String, String>,
+    ) -> Result<Plugin> {
+        let slug = text::slug(name).ok_or(PluginError::Name)?;
+        if self.has(&slug) {
+            return Err(PluginError::Taken(slug));
+        }
+        let given: Vec<(&String, &str)> = keys
+            .iter()
+            .map(|(place, key)| (place, key.trim()))
+            .filter(|(_, key)| !key.is_empty())
+            .collect();
+        let names: Vec<String> = given.iter().map(|(place, _)| place.to_string()).collect();
+        for (place, key) in &given {
+            if let Err(why) = keys::save(&slug, place, key) {
+                keys::forget(&slug, &names);
+                return Err(PluginError::Keys(why));
+            }
+        }
+        self.make(&slug, about, &[mcp_json(servers)])
+            .inspect_err(|_| keys::forget(&slug, &names))
+    }
+
+    /// Starts a tool server that isn't set up yet, the way it will start once
+    /// it is (as plugin `name`, in `folder`), with these keys. Asks for its
+    /// tools, and ends it again.
+    pub async fn try_new(
+        &self,
+        name: &str,
+        server: &ServerSpec,
+        keys: &BTreeMap<String, String>,
+        folder: &Path,
+    ) -> std::result::Result<Vec<ToolInfo>, String> {
+        let slug = text::slug(name).ok_or_else(|| PluginError::Name.to_string())?;
+        let data = self.data(&slug);
+        // Some write there when they start.
+        let _ = fs::create_dir_all(&data);
+        let key = |place: &str| {
+            let key = keys.get(place).map(|key| key.trim().to_string());
+            key.filter(|key| !key.is_empty())
+        };
+        let dir = self.folder().join(&slug);
+        let connection = servers::filled(server, [&dir, &data, folder], &key);
+        let tools = match connection {
+            Ok(connection) => servers::tools_of(&server.name, &connection, folder).await,
+            Err(error) => Err(error),
+        };
+        if !self.has(&slug) {
+            // Only if it's still empty.
+            let _ = fs::remove_dir(&data);
+        }
+        tools.map_err(|error| error.to_string())
     }
 
     fn make(&self, slug: &str, about: &str, files: &[(String, String)]) -> Result<Plugin> {
@@ -584,7 +748,7 @@ impl Store {
             }
             fs::write(&path, text).map_err(failed("write", &path))?;
         }
-        self.write_record(slug, &Origin::Here)?;
+        self.write_record(slug, &Origin::Here, BTreeMap::new())?;
         Ok(self.read(slug))
     }
 
@@ -594,6 +758,12 @@ impl Store {
         ours.then_some(())
             .ok_or_else(|| PluginError::Missing(name.into()))
     }
+}
+
+/// The `.mcp.json` of these servers, as a file to make.
+fn mcp_json(servers: &[ServerSpec]) -> (String, String) {
+    let settings = serde_json::to_string_pretty(&ServerSpec::to_json(servers));
+    (".mcp.json".to_string(), settings.unwrap_or_default() + "\n")
 }
 
 /// A hash of every file in a folder.
