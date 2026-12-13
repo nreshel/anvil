@@ -23,7 +23,9 @@ mod workspace;
 
 use std::path::{Path, PathBuf};
 
-use anvil_agent::{Agent, AgentError, AgentEvent, Approval, Outcome, Sandbox, Settings};
+use anvil_agent::{
+    Agent, AgentError, AgentEvent, Approval, Memory, Outcome, RunningServers, Sandbox, Settings,
+};
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
@@ -129,6 +131,24 @@ pub struct Prefs {
     pub always: Vec<String>,
     plugins: plugins::Preferences,
     web: web::Preferences,
+    /// Developer mode: projects, the coding modes, the sandbox and its
+    /// changes, files and the terminal, and the settings for them. Off,
+    /// Anvil is an everyday assistant, and chats need no folder.
+    #[serde(default = "developer_before")]
+    pub developer: bool,
+    /// The assistant reads what it knows about you, and may add to it.
+    #[serde(default = "remember_by_default")]
+    pub remember: bool,
+}
+
+fn remember_by_default() -> bool {
+    true
+}
+
+/// Settings saved before there was a choice were a developer's: Anvil was a
+/// coding agent then, and nothing they used goes away.
+fn developer_before() -> bool {
+    true
 }
 
 impl Default for Prefs {
@@ -153,6 +173,8 @@ impl Default for Prefs {
             always: Vec::new(),
             plugins: Default::default(),
             web: Default::default(),
+            developer: false,
+            remember: true,
         }
     }
 }
@@ -227,6 +249,15 @@ pub struct App {
     /// Owned here so it lives as long as the window; taken on exit.
     runtime: Option<Runtime>,
     handle: Handle,
+    /// The plugins' tool servers, kept running between messages.
+    servers: RunningServers,
+    /// Anvil's own folder: where chats with no project work. It's where a
+    /// first start outside a project put you too.
+    own: PathBuf,
+    /// What the assistant knows about you (`~/.anvil/memory.md`).
+    memory: Option<Memory>,
+    /// It, as Settings shows it while it's open.
+    about_you: Option<String>,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -286,6 +317,14 @@ impl App {
         if options.profile.is_some() {
             prefs.profile = options.profile;
         }
+        // A folder named when Anvil was started is a project to work on.
+        if options.project.is_some() {
+            prefs.developer = true;
+        }
+        let own = anvil_setup::first_run::home().map_or_else(
+            |_| std::env::temp_dir().join("anvil-workspace"),
+            |home| home.join("workspace"),
+        );
 
         let cwd = std::env::current_dir().unwrap_or_default();
         let explicit_config = options.config.is_some();
@@ -361,6 +400,10 @@ impl App {
         let mut app = Self {
             runtime: Some(runtime),
             handle,
+            servers: RunningServers::new(),
+            own,
+            memory: Memory::home(),
+            about_you: None,
             config,
             config_error,
             config_path_missing,
@@ -405,26 +448,30 @@ impl App {
             gpu: Gpu::watch(ctx),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
-        let project = options
-            .project
-            .clone()
-            .or_else(|| app.prefs.project.clone().filter(|path| path.is_dir()))
-            .or_else(|| {
-                // A double-click can inherit a system folder, or the user's home.
-                // A standalone first launch gets a small workspace of its own.
-                if first_run && !cwd.join(".git").exists() {
-                    let workspace = anvil_setup::first_run::home().ok()?.join("workspace");
-                    std::fs::create_dir_all(&workspace).ok()?;
-                    Some(workspace)
-                } else {
-                    cwd.parent().is_some().then_some(cwd)
-                }
-            })
-            .or_else(|| {
-                rfd::FileDialog::new()
-                    .set_title("Open project")
-                    .pick_folder()
-            });
+        let project = if app.prefs.developer {
+            options
+                .project
+                .clone()
+                .or_else(|| app.prefs.project.clone().filter(|path| path.is_dir()))
+                .or_else(|| {
+                    // A double-click can inherit a system folder, or the user's
+                    // home. A standalone first launch gets a small workspace of
+                    // its own.
+                    if first_run && !cwd.join(".git").exists() {
+                        app.own_folder()
+                    } else {
+                        cwd.parent().is_some().then_some(cwd)
+                    }
+                })
+                .or_else(|| {
+                    rfd::FileDialog::new()
+                        .set_title("Open project")
+                        .pick_folder()
+                })
+        } else {
+            // The everyday assistant: no project to choose.
+            app.own_folder()
+        };
         if let Some(project) = project {
             app.open_project(project);
         } else {
@@ -465,6 +512,59 @@ impl App {
 
     /// Makes `path` the current project, and lists the sandboxes earlier
     /// runs left in it.
+    /// Anvil's own folder, made if it isn't there yet. None: it can't be.
+    fn own_folder(&self) -> Option<PathBuf> {
+        std::fs::create_dir_all(&self.own).ok()?;
+        Some(self.own.clone())
+    }
+
+    /// What a folder is called in the window: Anvil's own is "No project".
+    fn place_name(&self, path: &Path) -> String {
+        if path == self.own {
+            "No project".into()
+        } else {
+            folder_name(path)
+        }
+    }
+
+    /// The mode a new task runs in. Without Developer mode it's the
+    /// assistant's: it answers in words, or uses tools when the message
+    /// needs them, and asks before it changes anything.
+    fn mode(&self) -> Mode {
+        if self.prefs.developer {
+            self.prefs.mode
+        } else {
+            Mode::Auto
+        }
+    }
+
+    /// A new task's answer is a chat's, in words, not a task's steps: in
+    /// Chat mode, and from the assistant.
+    fn answers_in_words(&self) -> bool {
+        self.mode() == Mode::Chat || !self.prefs.developer
+    }
+
+    /// Switches Developer mode. Off, chats go to Anvil's own folder, and
+    /// what's for developers is out of sight. Nothing is lost either way.
+    pub(super) fn set_developer(&mut self, on: bool) {
+        self.prefs.developer = on;
+        if on {
+            return;
+        }
+        match self.own_folder() {
+            Some(own) => self.open_project(own),
+            None => {
+                let text = format!("Anvil couldn't make its folder, {}.", self.own.display());
+                self.error = Some(text);
+            }
+        }
+        // A chat from a project stays in the list, for Developer mode.
+        let elsewhere = self.current.and_then(|index| self.tasks.get(index));
+        if elsewhere.is_some_and(|task| task.project != self.own) {
+            self.leave_chat();
+        }
+    }
+
     fn open_project(&mut self, path: PathBuf) {
         self.plugins.open = false;
         if !path.is_dir() {
@@ -577,7 +677,7 @@ impl App {
         let pick = models::pick(config, self.prefs.profile.as_deref());
         Some(match (pick, self.roles()) {
             (Pick::Profile(name), _) => name,
-            (_, Some(roles)) if self.prefs.mode.reads_only() => roles.everyday,
+            (_, Some(roles)) if self.mode().reads_only() || !self.prefs.developer => roles.everyday,
             (_, Some(roles)) => roles.coding,
             (_, None) => config.profile.clone(),
         })
@@ -620,9 +720,20 @@ impl App {
             self.error = Some("A model is still loading or closing: wait for it (below).".into());
             return;
         }
-        let Some(project) = self.prefs.project.clone() else {
-            self.error = Some("Open a project folder first, on the left.".into());
-            return;
+        let project = match self.prefs.project.clone() {
+            Some(project) if self.prefs.developer || project == self.own => project,
+            _ if !self.prefs.developer => match self.own_folder() {
+                Some(own) => own,
+                None => {
+                    let folder = self.own.display();
+                    self.error = Some(format!("Anvil couldn't make its folder, {folder}."));
+                    return;
+                }
+            },
+            _ => {
+                self.error = Some("Open a project folder first, on the left.".into());
+                return;
+            }
         };
         if !leave && !self.unsaved_here(true).is_empty() {
             self.ask = Some(Ask::Send);
@@ -726,7 +837,11 @@ impl App {
         let context = prior.map(Task::conversation).unwrap_or_default();
         let sandbox = if let Some(active) = prior.and_then(|t| t.sandbox.clone()) {
             Some(active)
-        } else if self.prefs.sandbox && config.sandbox.enabled && !self.prefs.mode.reads_only() {
+        } else if self.prefs.developer
+            && self.prefs.sandbox
+            && config.sandbox.enabled
+            && !self.mode().reads_only()
+        {
             match Sandbox::create(&project, &config.sandbox.dir) {
                 Ok(sandbox) => Some(sandbox),
                 Err(error @ (SandboxError::NotARepo(_) | SandboxError::NoCommits)) => {
@@ -753,16 +868,21 @@ impl App {
 
         // The rest needs the model's profile, and which model this task gets is
         // only known once the run has started: see `prepare`.
-        let (prefs, roles, offers) = (self.prefs.clone(), self.roles(), self.offers.clone());
+        let (mut prefs, roles, offers) = (self.prefs.clone(), self.roles(), self.offers.clone());
+        prefs.mode = self.mode();
         let pick = match models::pick(config, prefs.profile.as_deref()) {
-            Pick::Auto if prefs.mode == Mode::Chat => Pick::Everyday,
+            // Everyday questions get the everyday model.
+            Pick::Auto if prefs.mode == Mode::Chat || !prefs.developer => Pick::Everyday,
             Pick::Auto if !attached.images.is_empty() => Pick::Coding,
             pick => pick,
         };
         let enabled = prefs.plugins.on_in(&project);
         let store = self.plugins.store.clone();
         let new_plugins = store.clone();
+        let servers = self.servers.clone();
         let source = project.clone();
+        let memory = self.memory.clone();
+        let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -816,28 +936,30 @@ impl App {
                 .map_err(|error| AgentError::Model(error.to_string()))?
             };
             // Chat answers in words. So does Auto when words will do: a coding
-            // agent's plan and steps only got in the way there.
+            // agent's plan and steps only got in the way there. Without
+            // Developer mode, the assistant decides for itself.
             let message = talk::Message {
                 task: &task_text,
                 earlier: &context,
                 attached: &attached.text,
                 project: &source,
             };
-            let talks = match prefs.mode {
-                Mode::Chat => true,
-                Mode::Auto => {
-                    talk::words_will_do(
-                        &client,
-                        &message,
-                        &plugins,
-                        &settings,
-                        stops_thinking,
-                        &cancel,
-                    )
-                    .await
-                }
-                Mode::Ask | Mode::Agent => false,
-            };
+            let talks = prefs.developer
+                && match prefs.mode {
+                    Mode::Chat => true,
+                    Mode::Auto => {
+                        talk::words_will_do(
+                            &client,
+                            &message,
+                            &plugins,
+                            &settings,
+                            stops_thinking,
+                            &cancel,
+                        )
+                        .await
+                    }
+                    Mode::Ask | Mode::Agent => false,
+                };
             if talks {
                 let hand_over = prefs.mode == Mode::Auto;
                 let web = prefs.web.search();
@@ -853,11 +975,14 @@ impl App {
             }
             let mut agent = Agent::new(client, toolbox, settings)
                 .with_context(context, attached.text)
-                .with_rule_grants(prefs.mode == Mode::Auto)
+                .with_rule_grants(prefs.mode == Mode::Auto && prefs.developer)
                 .with_project(&source)
                 .with_web(prefs.web.search())
                 .with_plugins(plugins, prefs.plugins.choices)
-                .with_store(new_plugins);
+                .with_store(new_plugins)
+                .with_running(servers)
+                .with_memory(memory)
+                .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -865,13 +990,16 @@ impl App {
         };
         let mut task = Task::start(text, project, sandbox, run, &self.handle, ctx);
         task.thread.items.extend(notes.into_iter().map(Item::Note));
-        task.reads_only = self.prefs.mode.reads_only();
-        task.thread.plain = self.prefs.mode == Mode::Chat;
+        task.reads_only = self.mode().reads_only();
+        task.thread.plain = self.answers_in_words();
         Ok(task)
     }
 
     /// A palette command, or a request from the side panel.
     fn run(&mut self, command: Command, ctx: &egui::Context) {
+        if command.for_developers() && !self.prefs.developer {
+            return;
+        }
         match command {
             Command::NewTask => {
                 self.leave_chat();
@@ -1025,7 +1153,7 @@ impl App {
 
     /// Acts on the current task's changes.
     fn review(&mut self, request: Request) {
-        let handle = self.handle.clone();
+        let (handle, servers) = (self.handle.clone(), self.servers.clone());
         let Some(task) = self.current_task() else {
             return;
         };
@@ -1047,8 +1175,10 @@ impl App {
         };
         match request {
             Request::Reload => task.review.reload(sandbox, &handle),
-            Request::Apply if !task.running() => task.review.apply(sandbox, &handle),
-            Request::Discard if !task.running() => task.review.discard(sandbox, &handle),
+            Request::Apply if !task.running() => task.review.apply(sandbox, &servers, &handle),
+            Request::Discard if !task.running() => {
+                task.review.discard(sandbox, &servers, &handle);
+            }
             _ => {}
         }
     }
@@ -1270,6 +1400,11 @@ impl eframe::App for App {
         for task in &mut self.tasks {
             task.stop();
         }
+        // The tool servers that kept running: a moment to stop by themselves.
+        if let Some(runtime) = &self.runtime {
+            let wait = std::time::Duration::from_secs(3);
+            let _ = runtime.block_on(tokio::time::timeout(wait, self.servers.shut_down()));
+        }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(std::time::Duration::from_secs(2));
         }
@@ -1301,7 +1436,8 @@ fn task_settings(
         (_, false) => Approval::Ask,
         (Mode::Agent | Mode::Auto, true) => Approval::Auto,
     };
-    if prefs.mode == Mode::Agent {
+    // Without Developer mode, every command asks first.
+    if prefs.mode == Mode::Agent || !prefs.developer {
         settings.allowed_commands.clear();
     }
     let always = prefs.always.iter().cloned();

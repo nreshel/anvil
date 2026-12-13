@@ -324,6 +324,14 @@ impl App {
         }
     }
 
+    /// Stops the plugin's tool servers that kept running: you changed it,
+    /// blocked it or switched it off.
+    fn stop_servers(&self, plugin: &str) {
+        let (servers, plugin) = (self.servers.clone(), plugin.to_string());
+        self.handle
+            .spawn(async move { servers.close_plugin(&plugin).await });
+    }
+
     /// A plugin that was just added: on in `project`, and its page open.
     pub(super) fn use_plugin(&mut self, name: &str, project: Option<PathBuf>) {
         if let Some(project) = project {
@@ -348,6 +356,22 @@ impl App {
         let Some(project) = self.prefs.project.as_ref() else {
             return;
         };
+        // Without Developer mode there's one place: on is on.
+        if !self.prefs.developer {
+            let mut on = self.enabled(name);
+            if widgets::switch(ui, &mut on, &format!("Enable {name}")).changed() {
+                let plugins = &mut self.prefs.plugins;
+                let here = plugins.enabled.entry(project.clone()).or_default();
+                if on {
+                    here.insert(name.into());
+                } else {
+                    here.remove(name);
+                    plugins.everywhere.remove(name);
+                    self.stop_servers(name);
+                }
+            }
+            return;
+        }
         if self.prefs.plugins.everywhere.contains(name) {
             let switch = ui.add_enabled_ui(false, |ui| {
                 widgets::switch(ui, &mut true, &format!("Enable {name}"))
@@ -372,6 +396,7 @@ impl App {
                 enabled.insert(name.into());
             } else {
                 enabled.remove(name);
+                self.stop_servers(name);
             }
         }
     }
@@ -682,16 +707,20 @@ impl App {
         ui.weak(format!("{}{version}{tokens}", p.origin.shown()));
         ui.horizontal_wrapped(|ui| {
             self.plugin_switch(ui, &p.name);
-            if let Some(project) = self.prefs.project.as_deref() {
-                ui.label(format!("Use in {}", folder_name(project)));
+            if !self.prefs.developer {
+                ui.label("Use it");
+            } else if let Some(project) = self.prefs.project.as_deref() {
+                ui.label(format!("Use in {}", self.place_name(project)));
             }
             let everywhere = &mut self.prefs.plugins.everywhere;
             let mut on = everywhere.contains(&p.name);
-            if ui.checkbox(&mut on, "In every project").changed() {
+            // Projects are for developers.
+            if self.prefs.developer && ui.checkbox(&mut on, "In every project").changed() {
                 if on {
                     everywhere.insert(p.name.clone());
                 } else {
                     everywhere.remove(&p.name);
+                    self.stop_servers(&p.name);
                 }
             }
             let busy = self.plugins.job.is_some() || self.tasks.iter().any(Task::running);
@@ -763,16 +792,22 @@ impl App {
             Standing::Denied => "Blocked",
             Standing::Changed => "Changed since approval",
         });
+        let mut blocked = None;
         ui.add_enabled_ui(!self.tasks.iter().any(Task::running), |ui| {
             if standing != Standing::Allowed && ui.button("Allow").clicked() {
                 choices.insert(key.clone(), Choice::Allowed(fingerprint.into()));
             }
             if standing != Standing::Denied && ui.button("Block").clicked() {
+                // "time server clock …": the plugin's name comes first.
+                blocked = key.split_once(' ').map(|(plugin, _)| plugin.to_string());
                 choices.insert(key, Choice::Denied);
             }
         })
         .response
         .on_disabled_hover_text("You can change this when the current turn ends.");
+        if let Some(plugin) = blocked {
+            self.stop_servers(&plugin);
+        }
     }
 
     fn server_card(&mut self, ui: &mut Ui, plugin: &Plugin, server: &ToolServer) {
@@ -813,7 +848,44 @@ impl App {
             }
             ui.add_space(4.0);
             self.tool_switches(ui, plugin, server);
+            ui.add_space(6.0);
+            self.keep_switch(ui, plugin, server);
         });
+    }
+
+    /// Whether it keeps running between messages, or starts for each one.
+    fn keep_switch(&mut self, ui: &mut Ui, plugin: &Plugin, server: &ToolServer) {
+        let t = theme::of(ui);
+        let mut keep = server.keep;
+        let label = "Keep running between messages";
+        let changed = ui
+            .horizontal(|ui| {
+                let name = format!("Keep {} running", server.spec.name);
+                let switch = widgets::switch(ui, &mut keep, &name).on_hover_text(KEEP_HELP);
+                ui.label(label);
+                switch.changed()
+            })
+            .inner;
+        let text = if server.keep {
+            "Stays up after a message, so the next one doesn't wait for it, and it remembers \
+             what it had open. Closed after 15 minutes unused."
+        } else {
+            "Starts with each message that uses it, and stops after."
+        };
+        ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_2)).wrap());
+        if !changed {
+            return;
+        }
+        let Some(store) = &self.plugins.store else {
+            return;
+        };
+        match store.keep_running(&plugin.name, &server.spec.name, keep) {
+            Ok(_) => self.plugins.refresh(),
+            Err(error) => self.plugins.notice = Some((Tone::Bad, error.to_string())),
+        }
+        if !keep {
+            self.stop_servers(&plugin.name);
+        }
     }
 
     fn try_server(&mut self, ctx: &egui::Context, plugin: &Plugin, server: &ToolServer) {
@@ -854,6 +926,10 @@ impl App {
 
 /// What a tool server is: the program it starts or the site it connects to,
 /// and the names of what it's given. Never the values: one may be a key.
+/// What keeping a server running means, for its switch.
+pub(super) const KEEP_HELP: &str = "Kept running, a server is ready at once for the next message \
+     and keeps what it had open, like a page in a browser. It takes memory while it waits.";
+
 fn describe_server(ui: &mut Ui, server: &ServerSpec) {
     let t = theme::of(ui);
     let does = match &server.connection {
@@ -959,9 +1035,13 @@ impl App {
                             }
                         });
                         ui.add_space(12.0);
-                        ui.label("Tool server (MCP)");
-                        connect = ui.button("Connect a tool server…").clicked();
-                        ui.add_space(12.0);
+                        // Pasting a server's settings is for developers: the
+                        // suggested ones and the registry's are set up for you.
+                        if self.prefs.developer {
+                            ui.label("Tool server (MCP)");
+                            connect = ui.button("Connect a tool server…").clicked();
+                            ui.add_space(12.0);
+                        }
                         ui.label("Create a plugin with a starter skill");
                         ui.horizontal(|ui| {
                             ui.add(TextEdit::singleline(name).hint_text("Plugin name"));
@@ -1062,7 +1142,7 @@ impl App {
                         } else if let Some(project) = self.prefs.project.as_deref() {
                             ui.label(format!(
                                 "Install and enable in {}. Hooks and tool servers ask for approval.",
-                                folder_name(project)
+                                self.place_name(project)
                             ));
                         }
                         ui.horizontal(|ui| {
@@ -1097,7 +1177,10 @@ impl App {
                     close = true;
                     if answer == dialogs::Answer::Yes {
                         let name = name.clone();
+                        let (servers, handle) = (self.servers.clone(), self.handle.clone());
                         self.plugin_job(ctx, move |store| {
+                            // Windows won't delete what a program is using.
+                            handle.block_on(servers.close_plugin(&name));
                             store.remove(&name)?;
                             Ok(Finished::Removed(name))
                         });
@@ -1121,7 +1204,10 @@ impl App {
                     close = true;
                     if answer == dialogs::Answer::Yes {
                         let name = name.clone();
+                        let (servers, handle) = (self.servers.clone(), self.handle.clone());
                         self.plugin_job(ctx, move |store| {
+                            // Its code may change: the next message starts it anew.
+                            handle.block_on(servers.close_plugin(&name));
                             let files = store.update(&name)?;
                             Ok(Finished::Updated(name, files))
                         });

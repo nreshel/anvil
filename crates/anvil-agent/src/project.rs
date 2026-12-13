@@ -406,6 +406,7 @@ impl Project {
             Some(ToolCall::Web(WebCall::WebSearch { .. })) => "WebSearch",
             Some(ToolCall::Web(WebCall::WebRead { .. })) => "WebFetch",
             Some(ToolCall::Plugin(_)) => "add_plugin",
+            Some(ToolCall::Memory(_)) => "remember",
             Some(ToolCall::Extra(call)) => {
                 extra = format!("mcp__{}", call.name);
                 &extra

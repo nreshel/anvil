@@ -5,16 +5,20 @@
 //! asks for their tools. [`Extras::fit`] keeps as many as the budget has room
 //! for. From then on the model's next action may be one of them:
 //! [`Extras::form`] is the action's schema with theirs added, and
-//! [`Extras::run`] carries one out. [`Extras::close`] ends the servers.
+//! [`Extras::run`] carries one out. [`Extras::close`] ends the servers, or
+//! keeps them for the next run ([`RunningServers`]).
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anvil_context::TokenCounts;
 use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
-use anvil_mcp::{Limits, McpError, Server, Web};
-use anvil_tools::{ExtraCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall};
+use anvil_mcp::{Connection, Limits, McpError, Server, Web};
+use anvil_tools::{
+    ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -22,12 +26,25 @@ use tokio::task::JoinSet;
 
 use crate::action::Action;
 use crate::event::{AgentEvent, ServerNews};
+use crate::memory::Memory;
 use crate::plugins::{self, PluginError, Store};
 use crate::project::Project;
+use crate::running::RunningServers;
 use crate::{Events, prompt};
 
 /// The longest name a tool may have: what the APIs for tool calls allow.
 const NAME: usize = 64;
+/// How long a server kept from an earlier run gets to say it's still there.
+const STILL_THERE: Duration = Duration::from_secs(10);
+
+/// A server of this run, and what it takes to keep it for the next.
+struct Started {
+    server: Server,
+    plugin: String,
+    connection: Connection,
+    /// You want it kept running for the next message.
+    keep: bool,
+}
 
 /// A tool the model can call in this run.
 struct Offered {
@@ -53,8 +70,14 @@ pub(crate) struct Extras {
     store: Option<Store>,
     /// It is, but this run may not change anything.
     look_only: bool,
-    servers: Vec<Server>,
+    /// What the assistant knows about you, which it may add to.
+    memory: Option<Memory>,
+    servers: Vec<Started>,
     offered: Vec<Offered>,
+    /// Where the servers go when the run ends. None: they're closed.
+    kept: Option<RunningServers>,
+    /// The folder they work in.
+    folder: PathBuf,
 }
 
 /// Whether the user asks for a plugin to be made: their message is about
@@ -84,7 +107,8 @@ pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
 }
 
 impl Extras {
-    /// Starts the plugins' servers, all at once, and takes their tools.
+    /// Starts the plugins' servers, all at once, and takes their tools. One
+    /// that's waiting in `kept` from an earlier run is taken back instead.
     ///
     /// `read_only`: only the ones that say they change nothing.
     pub(crate) async fn open(
@@ -92,6 +116,7 @@ impl Extras {
         project: &Project,
         toolbox: &Toolbox,
         read_only: bool,
+        kept: Option<&RunningServers>,
         events: &Events,
         cancel: &CancellationToken,
     ) -> Self {
@@ -112,19 +137,25 @@ impl Extras {
         // done. Dropping the set (you pressed stop) stops them all.
         let mut starting = JoinSet::new();
         for (index, (plugin, server, connection)) in allowed.into_iter().enumerate() {
-            let (name, off) = (server.spec.name, server.off);
-            send(AgentEvent::Server(ServerNews::Starting {
-                server: name.clone(),
-            }));
-            let (folder, cancel) = (folder.clone(), cancel.clone());
+            let (name, off, keep) = (server.spec.name, server.off, server.keep);
+            let waiting = kept.and_then(|kept| kept.take(&connection, &folder));
+            if waiting.is_none() {
+                send(AgentEvent::Server(ServerNews::Starting {
+                    server: name.clone(),
+                }));
+            }
+            let (folder, cancel, events) = (folder.clone(), cancel.clone(), events.clone());
             starting.spawn(async move {
-                let opened = Server::connect(&connection, &folder, limits, &cancel).await;
-                (index, plugin, name, off, opened)
+                let opened = match reopen(waiting, &name, &events).await {
+                    Some(server) => Ok(server),
+                    None => Server::connect(&connection, &folder, limits, &cancel).await,
+                };
+                (index, plugin, name, off, keep, connection, opened)
             });
         }
         let mut opened = Vec::new();
         while let Some(done) = starting.join_next().await {
-            let Ok((index, plugin, server, off, result)) = done else {
+            let Ok((index, plugin, server, off, keep, connection, result)) = done else {
                 continue;
             };
             match result {
@@ -133,7 +164,13 @@ impl Extras {
                         server: server.clone(),
                         tools: running.tools().iter().map(|t| t.title.clone()).collect(),
                     }));
-                    opened.push((index, plugin, server, off, running));
+                    let started = Started {
+                        server: running,
+                        plugin,
+                        connection,
+                        keep,
+                    };
+                    opened.push((index, server, off, started));
                 }
                 Err(McpError::Cancelled) => {}
                 Err(error) => send(AgentEvent::Server(ServerNews::Failed {
@@ -147,10 +184,12 @@ impl Extras {
         opened.sort_by_key(|(index, ..)| *index);
         let mut extras = Self {
             web,
+            kept: kept.cloned(),
+            folder,
             ..Self::default()
         };
-        for (_, plugin, server, off, running) in opened {
-            extras.add(&plugin, &server, running, &off, read_only);
+        for (_, server, off, started) in opened {
+            extras.add(&server, started, &off, read_only);
         }
         extras
     }
@@ -195,15 +234,9 @@ impl Extras {
 
     /// Offers the tools of a server that's running, but not the ones in
     /// `off`: you switched those off.
-    fn add(
-        &mut self,
-        plugin: &str,
-        server: &str,
-        running: Server,
-        off: &BTreeSet<String>,
-        read_only: bool,
-    ) {
-        for tool in running.tools() {
+    fn add(&mut self, server: &str, started: Started, off: &BTreeSet<String>, read_only: bool) {
+        let plugin = started.plugin.as_str();
+        for tool in started.server.tools() {
             if (read_only && !tool.read_only) || off.contains(&tool.name) {
                 continue;
             }
@@ -237,7 +270,7 @@ impl Extras {
                 name,
             });
         }
-        self.servers.push(running);
+        self.servers.push(started);
     }
 
     /// Leaves out tools until the rest takes at most `room` tokens of the
@@ -312,12 +345,87 @@ impl Extras {
         text
     }
 
+    /// Lets the assistant read and add to what it knows about you.
+    pub(crate) fn offer_memory(&mut self, memory: Option<Memory>) {
+        self.memory = memory;
+    }
+
+    /// What the assistant knows about you, for its system prompt. Empty
+    /// without memory.
+    pub(crate) fn about_you(&self) -> String {
+        let Some(memory) = &self.memory else {
+            return String::new();
+        };
+        prompt::about_you(&memory.for_model())
+    }
+
+    /// What the assistant's system prompt says about them; empty if there
+    /// are none.
+    pub(crate) fn assistant_guidance(&self) -> String {
+        let mut text = String::new();
+        if self.memory.is_some() {
+            text.push_str(prompt::REMEMBER);
+        }
+        if self.web.is_some() {
+            text.push_str(prompt::ASSISTANT_WEB);
+        }
+        if self.store.is_some() {
+            text.push_str(prompt::ADD_PLUGIN);
+        }
+        if !self.offered.is_empty() {
+            let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
+            text.push_str(&prompt::assistant_tools(&names));
+        }
+        text
+    }
+
+    /// For the assistant: one of these tools, or None to answer now. None
+    /// at all when there are no tools to choose from.
+    pub(crate) fn choice_form(
+        &self,
+    ) -> Result<Option<Form<'_, Option<ToolCall>>>, StructuredError> {
+        let extra = self.offered.iter().map(|offered| offered.schema.clone());
+        let mut list: Vec<Value> = self.own_schemas().into_iter().chain(extra).collect();
+        if list.is_empty() {
+            return Ok(None);
+        }
+        list.push(json!({
+            "description": "Answer now: no tool is needed, or you have what you need.",
+            "type": "object",
+            "properties": {"tool": {"type": "string", "const": "answer"}},
+            "additionalProperties": false,
+            "required": ["tool"],
+        }));
+        let schema = json!({
+            "description": "A tool to use before you answer, or answer.",
+            "oneOf": list,
+        });
+        Ok(Some(Form::new("next", schema, |json| {
+            let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            if value["tool"] == "answer" {
+                return Ok(None);
+            }
+            // Only these: the project's own tools aren't the assistant's.
+            match self.read(json)? {
+                Action::Tool(
+                    call @ (ToolCall::Web(_)
+                    | ToolCall::Plugin(_)
+                    | ToolCall::Memory(_)
+                    | ToolCall::Extra(_)),
+                ) => Ok(Some(call)),
+                _ => Err("Use one of the tools listed, or answer.".into()),
+            }
+        })))
+    }
+
     /// The schemas of the ones Anvil brings itself.
     fn own_schemas(&self) -> Vec<Value> {
         let web = self.web.as_ref().and_then(|_| schema_of::<WebCall>().ok());
         let plugin = self.store.as_ref();
         let plugin = plugin.and_then(|_| schema_of::<PluginCall>().ok());
-        let schemas = web.into_iter().chain(plugin);
+        let memory = self.memory.as_ref();
+        let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
+        let schemas = memory.into_iter().chain(web).chain(plugin);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -344,6 +452,10 @@ impl Extras {
         if self.web.is_some() && ["web_search", "web_read"].contains(&name) {
             let call = WebCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Web(call)));
+        }
+        if self.memory.is_some() && name == "remember" {
+            let call = MemoryCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Memory(call)));
         }
         if self.store.is_some() && name == "add_plugin" {
             let PluginCall::AddPlugin {
@@ -432,9 +544,19 @@ impl Extras {
                     Err(error) => Err(ToolError::Rejected(error.to_string())),
                 });
             }
+            ToolCall::Memory(MemoryCall::Remember { fact }) => {
+                return Some(match self.memory.as_ref()?.add(fact) {
+                    Ok(fact) => Ok(ToolOutput {
+                        summary: format!("Remembered: {fact}"),
+                        text: prompt::remembered(&fact),
+                        exit_code: None,
+                    }),
+                    Err(why) => Err(ToolError::Rejected(why)),
+                });
+            }
             ToolCall::Extra(call) => {
                 let offered = self.offered.iter().find(|o| o.name == call.name)?;
-                let server = self.servers.get(offered.server)?;
+                let server = &self.servers.get(offered.server)?.server;
                 let answer = server.call(&offered.own, call.arguments.clone(), cancel);
                 answer.await.map(|text| ToolOutput {
                     summary: first_line(&text),
@@ -450,16 +572,49 @@ impl Extras {
         }))
     }
 
-    /// Ends every server and connection.
+    /// Ends every connection. The servers you want kept running wait for
+    /// the next run, if there's somewhere to keep them; the others close.
     pub(crate) async fn close(self) {
+        let Self {
+            web,
+            servers,
+            kept,
+            folder,
+            ..
+        } = self;
         let mut closing = JoinSet::new();
-        for server in self.servers {
-            closing.spawn(server.close());
+        for started in servers {
+            match &kept {
+                Some(kept) if started.keep => {
+                    let (plugin, connection) = (&started.plugin, started.connection);
+                    kept.keep(plugin, connection, folder.clone(), started.server);
+                }
+                _ => {
+                    closing.spawn(started.server.close());
+                }
+            }
         }
-        if let Some(web) = self.web {
+        if let Some(web) = web {
             closing.spawn(web.close());
         }
         while closing.join_next().await.is_some() {}
+    }
+}
+
+/// The server kept from an earlier run, if it still answers. One that
+/// doesn't is closed, and a new one starts instead (None).
+async fn reopen(waiting: Option<Server>, name: &str, events: &Events) -> Option<Server> {
+    let mut server = waiting?;
+    match server.refresh(STILL_THERE).await {
+        Ok(()) => Some(server),
+        Err(error) => {
+            tracing::debug!(%error, server = name, "a kept tool server stopped answering");
+            tokio::spawn(server.close());
+            let _ = events.send(AgentEvent::Server(ServerNews::Starting {
+                server: name.to_string(),
+            }));
+            None
+        }
     }
 }
 

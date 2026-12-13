@@ -68,6 +68,9 @@ struct Notes {
     /// The ones you switched off.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     off: BTreeSet<String>,
+    /// Kept running between messages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep: bool,
 }
 
 /// What went wrong, in words for you.
@@ -442,6 +445,7 @@ impl Store {
                 if let Some(notes) = record.servers.get(&server.spec.name) {
                     server.tools.clone_from(&notes.tools);
                     server.off.clone_from(&notes.off);
+                    server.keep = notes.keep;
                 }
             }
         }
@@ -530,6 +534,12 @@ impl Store {
         self.note(name, server, |notes| notes.off.clone_from(off))
     }
 
+    /// Keeps a plugin's server running between messages (`true`), or starts
+    /// it for each one. Like the switches, it's no change to approve.
+    pub fn keep_running(&self, name: &str, server: &str, keep: bool) -> Result<Plugin> {
+        self.note(name, server, |notes| notes.keep = keep)
+    }
+
     fn note(&self, name: &str, server: &str, change: impl FnOnce(&mut Notes)) -> Result<Plugin> {
         self.check(name)?;
         let mut record = self.recorded(name).unwrap_or_else(|| Record {
@@ -540,7 +550,7 @@ impl Store {
         });
         let notes = record.servers.entry(server.to_string()).or_default();
         change(notes);
-        if notes.tools.is_empty() && notes.off.is_empty() {
+        if notes.tools.is_empty() && notes.off.is_empty() && !notes.keep {
             record.servers.remove(server);
         }
         self.save_record(name, &record)?;

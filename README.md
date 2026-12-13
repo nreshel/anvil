@@ -371,6 +371,35 @@ cargo run -p anvil-gui -- --demo     # a scripted run with fake events: no model
 cargo run -p anvil-gui               # the real thing, on the current folder
 ```
 
+### Everyday assistant, or Developer mode
+
+**Developer mode**, a switch in Settings, decides what the window shows:
+
+- **Off**, Anvil is an everyday assistant. Chats need no project folder: they work in Anvil's
+  own folder (`~/.anvil/model-setup/workspace`, where a first start outside a project puts you
+  too). There's no mode to pick, and no plan or steps to read: it answers in plain words, shown
+  as they arrive, with the everyday model. Before it answers it may use a tool or two: web
+  search, if the globe is on, and the tools of the plugins you turned on. Each asks you first,
+  unless you said to always allow it. It has none of the coding agent's tools (files and
+  commands), and says so when you ask for work on code. There's no sandbox, side panel, file
+  browser or terminal, and Settings shows only what everyone needs. Plugins have one switch
+  each, **Use it**; tool servers come from the suggested list and the MCP Registry.
+- **On**, everything below is there: projects, the modes, the sandbox and its changes, files,
+  the terminal, the agent's settings, and pasting a tool server's settings. **No project** in the
+  project list goes back to Anvil's own folder.
+
+**About you.** Without Developer mode, the assistant has a memory: one Markdown file,
+`~/.anvil/memory.md`. It reads the file in every chat (its first 4,000 characters), and when you
+tell it something worth keeping, it asks to **Remember** one short fact, added as a line of its
+own. It won't keep a password or a long number such as a card's. Settings shows all of it under
+**About you**: write there what Anvil should know, change or remove any line, or switch
+**Memory** off, and it neither reads nor adds to it.
+
+It's off for someone new, and on for anyone who used Anvil before there was a switch, who
+starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
+Switching keeps everything: chats from projects wait in the list until Developer mode is on
+again.
+
 Type what you want done and press Enter. Under the text you pick
 the mode (**Chat** only talks, and offers to switch when you want something done; **Ask**
 only reads, **Agent** edits and asks before commands, **Auto** runs the allowed commands too). In
@@ -511,7 +540,8 @@ Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and B
 3. Folders, for a server that works in folders you choose.
 4. **Try it** starts it once and lists its tools, each with a switch. Switch off the ones you
    don't need: the line under them says what the tools on would take with it.
-5. On in this project only, or in every project. **Add** counts as your yes to start it.
+5. On in this project only, or in every project, and whether it keeps running between
+   messages. **Add** counts as your yes to start it.
 
 Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
 every project: **In every project** on its page.
@@ -550,6 +580,9 @@ task would use now:
   Past that, the page warns you; it doesn't stop you.
 - Each suggested server gets a badge: **Fits this model**, **Fits with fewer tools on**, or
   **Too many for this model**, from its page's tool count and a rough guess of their size.
+- In Auto, the short "words or tools?" question before a message is told what the tools that
+  are on do (from the last **Try it**), not only the servers' names, so a question one of them
+  is for goes to the agent.
 - A plugin's page has a switch for each of its servers' tools, once it was tried. A tool
   that's off isn't given to the model. The switches are kept in Anvil's record of the plugin
   (`~/.anvil/plugins/<name>.json`), not its files, so they need no new yes, and an update
@@ -557,8 +590,16 @@ task would use now:
 
 - Anvil shows the command or address before it starts anything, and asks again if it changes.
   **Try it** starts it once and lists its tools.
-- A tool server runs on your computer with your rights, outside the sandbox. It runs only
-  while a task does.
+- A tool server runs on your computer with your rights, outside the sandbox. It starts with
+  each task that uses it, in that task's folder (a chat's sandbox, or the project), and stops
+  when the task ends.
+- **Keep running between messages**, a switch on the server's card (and in the setup steps),
+  keeps one up instead: the next message doesn't wait for it, and it keeps what it had open,
+  like a page in a browser or a connection to a database. It takes memory while it waits, so
+  it's off until you switch it on, one server at a time. The next task in the same folder asks
+  it which tools it has now and goes on; one that stopped is started again. It's closed after
+  15 minutes without a task, when you switch it or its plugin off, block, update or remove it,
+  before its chat's sandbox is applied or discarded, and when you quit Anvil.
 - Every call to such a tool asks, with everything it's about to send. **Always allow** remembers
   that one tool. In Ask mode the model only gets tools that say they change nothing.
 - Tool descriptions take up the model's context. They get at most a quarter of the budget;

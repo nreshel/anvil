@@ -223,6 +223,103 @@ async fn a_server_that_is_gone_does_not_stop_the_work() {
     assert!(matches!(run.outcome, Outcome::Finished { .. }));
 }
 
+/// A run in `project` that leaves its servers in `kept`.
+async fn play_kept(project: &Path, plugin: &Plugin, kept: &crate::RunningServers) -> Run {
+    let (script, requests) = script(vec![says(PLAN), says(DONE)]);
+    let settings = Settings {
+        approval: Approval::Auto,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project), settings)
+        .with_plugins(vec![plugin.clone()], BTreeMap::new())
+        .with_running(kept.clone());
+    listen(agent, "What time is it?", requests, yes()).await
+}
+
+#[tokio::test]
+async fn a_server_is_kept_for_the_next_message() {
+    // The older protocol greets: one greeting for each time it starts.
+    let fake = clock().older();
+    let starts = |fake: &FakeServer| {
+        let asked = fake.asked();
+        asked
+            .iter()
+            .filter(|one| one.method == "initialize")
+            .count()
+    };
+    let (dir, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut plugin = plugin(dir.path(), &fake.start().unwrap());
+    // Without your say, it's closed when the message is answered.
+    let kept = crate::RunningServers::new();
+    play_kept(project.path(), &plugin, &kept).await;
+    assert_eq!((starts(&fake), kept.len()), (1, 0));
+    plugin.servers[0].keep = true;
+    let started = |run: &Run| run.log.iter().any(|line| line == "Starting clock…");
+    let ready = |run: &Run| {
+        run.log
+            .iter()
+            .any(|line| line.starts_with("clock is ready"))
+    };
+
+    let first = play_kept(project.path(), &plugin, &kept).await;
+    assert!(started(&first) && ready(&first), "{:?}", first.log);
+    assert_eq!((starts(&fake), kept.len()), (2, 1));
+
+    // The next message takes it back, after asking which tools it has now.
+    let next = play_kept(project.path(), &plugin, &kept).await;
+    assert!(!started(&next) && ready(&next), "{:?}", next.log);
+    assert_eq!((starts(&fake), kept.len()), (2, 1));
+    assert!(offered(&next, 1).contains(&"clock__get_time".to_string()));
+
+    // Another folder gets one of its own.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = play_kept(elsewhere.path(), &plugin, &kept).await;
+    assert!(started(&other), "{:?}", other.log);
+    assert_eq!((starts(&fake), kept.len()), (3, 2));
+    kept.close_in(elsewhere.path()).await;
+    assert_eq!(kept.len(), 1);
+
+    // It stopped in the meantime: it's started again.
+    fake.set_down(true);
+    let stopped = play_kept(project.path(), &plugin, &kept).await;
+    assert!(started(&stopped), "{:?}", stopped.log);
+    assert!(
+        stopped
+            .log
+            .iter()
+            .any(|line| line.starts_with("clock can't be used"))
+    );
+    assert!(kept.is_empty());
+    fake.set_down(false);
+    play_kept(project.path(), &plugin, &kept).await;
+    assert_eq!((starts(&fake), kept.len()), (4, 1));
+
+    // Closed when its plugin changes, and once Anvil closes.
+    kept.close_plugin("time").await;
+    assert!(kept.is_empty());
+    kept.shut_down().await;
+    let last = play_kept(project.path(), &plugin, &kept).await;
+    assert!(ready(&last));
+    assert!(kept.is_empty());
+}
+
+#[tokio::test]
+async fn a_server_that_waits_too_long_is_closed() {
+    let (dir, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut plugin = plugin(dir.path(), &clock().start().unwrap());
+    plugin.servers[0].keep = true;
+    let kept = crate::RunningServers::with_idle(Duration::from_millis(50));
+    play_kept(project.path(), &plugin, &kept).await;
+    assert_eq!(kept.len(), 1);
+    for _ in 0..40 {
+        if kept.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(kept.is_empty());
+}
+
 /// What Exa answers, as far as Anvil needs it.
 fn search_engine() -> FakeServer {
     let any = json!({"type": "object"});
@@ -598,4 +695,216 @@ fn the_tool_to_add_a_plugin_is_offered_when_one_is_wanted() {
         ""
     ));
     assert!(wants_a_plugin("I want a plugin that quizzes me", ""));
+}
+
+/// The everyday assistant, with the clock plugin's tools or none.
+async fn assist(plugin: Option<Plugin>, answers: Answers, replies: Vec<ChatResponse>) -> Run {
+    remembering(plugin, None, answers, replies).await
+}
+
+/// `assist`, with what it knows about you.
+async fn remembering(
+    plugin: Option<Plugin>,
+    memory: Option<crate::Memory>,
+    answers: Answers,
+    replies: Vec<ChatResponse>,
+) -> Run {
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(replies);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_plugins(plugin.into_iter().collect(), BTreeMap::new())
+        .with_context("User: Hi\n\nAssistant: Hello!".into(), String::new())
+        .with_memory(memory)
+        .as_assistant(true);
+    listen(agent, "What time is it in Delft?", requests, answers).await
+}
+
+#[tokio::test]
+async fn the_assistant_answers_in_words_and_has_none_of_the_projects_tools() {
+    let run = assist(None, yes(), vec![says("Around noon, I'd guess.")]).await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 done",
+            "done Finished { summary: \"Around noon, I'd guess.\" }"
+        ]
+    );
+    // No tools: no question about them, only the answer, in words.
+    assert_eq!(run.requests.len(), 1);
+    assert_eq!(run.requests[0].output, anvil_llm::Output::Text);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.starts_with("You are Anvil, a personal assistant."),
+        "{system}"
+    );
+    assert!(!system.contains("coding agent") && !system.contains("read_file"));
+    let asked = run.told(0);
+    assert!(
+        asked.starts_with("Previous conversation:\nUser: Hi"),
+        "{asked}"
+    );
+    assert!(asked.ends_with("What time is it in Delft?"), "{asked}");
+}
+
+#[tokio::test]
+async fn the_assistant_uses_a_plugins_tool_then_answers_in_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = plugin(dir.path(), &clock().start().unwrap());
+    let run = assist(
+        Some(plugin),
+        yes(),
+        vec![
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            says(r#"{"tool": "answer"}"#),
+            says("It's 12:00 in Delft."),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "hook? when a task starts",
+            "Starting clock…",
+            "clock is ready: 2 tools",
+            "step 1 clock__get_time",
+            "approval clock__get_time",
+            "result clock__get_time ok",
+            "step 2 done",
+            "done Finished { summary: \"It's 12:00 in Delft.\" }",
+        ]
+    );
+    // Its choices: the plugin's tools, or to answer. Not the project's.
+    assert_eq!(
+        offered(&run, 0),
+        ["clock__get_time", "clock__set_alarm", "answer"]
+    );
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("From the plugins the user turned on: clock__get_time, clock__set_alarm"),
+        "{system}"
+    );
+    assert!(run.told(0).ends_with(crate::prompt::USE_A_TOOL));
+    assert!(run.told(1).contains("It's 12:00 in \"Delft\"."));
+    assert!(run.told(1).ends_with(crate::prompt::USE_ANOTHER));
+    // The answer: in words, with what the tool said in front of it.
+    assert_eq!(run.requests[2].output, anvil_llm::Output::Text);
+    let last = run.told(2);
+    assert!(last.contains("It's 12:00 in \"Delft\"."), "{last}");
+    assert!(last.ends_with(crate::prompt::ANSWER_WITH_RESULTS), "{last}");
+}
+
+#[tokio::test]
+async fn the_assistant_answers_without_a_tool_you_said_no_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = clock();
+    let plugin = plugin(dir.path(), &fake.start().unwrap());
+    let answers = Answers {
+        refuse_tools: true,
+        ..yes()
+    };
+    let run = assist(
+        Some(plugin),
+        answers,
+        vec![
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            // Asking for it again ends the tools: it answers.
+            says(r#"{"tool": "clock__get_time", "city": "Delft"}"#),
+            says("I can't tell without the clock."),
+        ],
+    )
+    .await;
+    assert_eq!(
+        run.log[3..],
+        [
+            "step 1 clock__get_time",
+            "approval clock__get_time",
+            "result clock__get_time error",
+            "step 2 done",
+            "done Finished { summary: \"I can't tell without the clock.\" }",
+        ]
+    );
+    assert!(run.told(1).contains(crate::prompt::SAID_NO));
+    // Nothing was asked of the server but its list of tools.
+    assert!(
+        fake.asked()
+            .iter()
+            .all(|one| one.params["name"] != "get_time")
+    );
+    // What it answers from: the tool's refusal.
+    let last = run.told(2);
+    assert!(last.contains(crate::prompt::SAID_NO), "{last}");
+}
+
+#[tokio::test]
+async fn the_assistant_reads_what_it_knows_and_remembers_more_when_you_agree() {
+    let home = tempfile::tempdir().unwrap();
+    let memory = crate::Memory::at(home.path());
+    memory.write("- Lives in Delft.\n").unwrap();
+    let replies = || {
+        vec![
+            says(r#"{"tool": "remember", "fact": "Is vegetarian."}"#),
+            says(r#"{"tool": "answer"}"#),
+            says("Noted: no meat."),
+        ]
+    };
+    let run = remembering(None, Some(memory.clone()), yes(), replies()).await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 remember",
+            "approval remember",
+            "result remember ok",
+            "step 2 done",
+            "done Finished { summary: \"Noted: no meat.\" }",
+        ]
+    );
+    assert_eq!(offered(&run, 0), ["remember", "answer"]);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("- remember keeps one short fact"),
+        "{system}"
+    );
+    assert!(
+        system.contains("What you know about the user") && system.contains("- Lives in Delft."),
+        "{system}"
+    );
+    assert!(
+        run.told(1)
+            .contains("Saved for later chats: Is vegetarian.")
+    );
+    assert_eq!(memory.read(), "- Lives in Delft.\n- Is vegetarian.\n");
+
+    // Said no to: nothing is kept.
+    memory.write("").unwrap();
+    let no = Answers {
+        refuse_tools: true,
+        ..yes()
+    };
+    let run = remembering(None, Some(memory.clone()), no, replies()).await;
+    assert!(run.log.contains(&"result remember error".to_string()));
+    assert_eq!(memory.read(), "");
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("You know nothing about the user yet"),
+        "{system}"
+    );
+}
+
+#[tokio::test]
+async fn without_memory_the_assistant_neither_reads_nor_remembers() {
+    let run = assist(None, yes(), vec![says("Hello.")]).await;
+    let system = &run.requests[0].messages[0].content;
+    assert!(!system.contains("- remember keeps") && !system.contains("know about the user"));
+    assert!(!offered_any(&run));
+}
+
+/// Whether the model was asked to pick a tool at all.
+fn offered_any(run: &Run) -> bool {
+    run.requests
+        .iter()
+        .any(|request| request.output != anvil_llm::Output::Text)
 }

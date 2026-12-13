@@ -30,9 +30,13 @@ use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
-use crate::plugins::{Choice, Moment, Plugin, Store};
+use crate::memory::Memory;
+use crate::plugins::{self, Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
+use crate::running::RunningServers;
+
+mod assistant;
 
 /// What may run without asking you (`[agent] approval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,8 +149,18 @@ pub struct Agent<B> {
     choices: BTreeMap<String, Choice>,
     web: Option<Web>,
     store: Option<Store>,
+    /// Where the plugins' servers wait for the next run. None: they're
+    /// closed when this one ends.
+    kept: Option<RunningServers>,
     /// Web search and the plugins' tools, once the run has started.
     extras: Extras,
+    /// The everyday assistant: no plan or steps, and none of the project's
+    /// tools. See [`Agent::as_assistant`].
+    assistant: bool,
+    /// For the assistant: the plugins' skills, as a conversation has them.
+    skills: String,
+    /// For the assistant: what it knows about you.
+    memory: Option<Memory>,
 }
 
 /// What the verify command said.
@@ -210,8 +224,19 @@ impl<B: Backend> Agent<B> {
             choices: BTreeMap::new(),
             web: None,
             store: None,
+            kept: None,
             extras: Extras::default(),
+            assistant: false,
+            skills: String::new(),
+            memory: None,
         }
+    }
+
+    /// Takes the plugins' servers from `kept` when they're waiting there,
+    /// and leaves them there when the run ends, for the next one.
+    pub fn with_running(mut self, kept: RunningServers) -> Self {
+        self.kept = Some(kept);
+        self
     }
 
     /// Lets the model search the web and read pages.
@@ -242,6 +267,22 @@ impl<B: Backend> Agent<B> {
         }
         self.plugins = plugins;
         self.choices = choices;
+        self
+    }
+
+    /// Answers like an everyday assistant, not a coding agent: it may use
+    /// a tool or two (the web, the plugins' tools), then answers in plain
+    /// words, shown as they arrive. The project's tools (files, commands)
+    /// aren't offered. For Anvil without Developer mode.
+    pub fn as_assistant(mut self, on: bool) -> Self {
+        self.assistant = on;
+        self
+    }
+
+    /// What the assistant knows about you: it reads it, and may add to it
+    /// once you say yes. Only the assistant uses it.
+    pub fn with_memory(mut self, memory: Option<Memory>) -> Self {
+        self.memory = memory;
         self
     }
 
@@ -277,7 +318,8 @@ impl<B: Backend> Agent<B> {
         let result = self.start(task, &events, &cancel).await;
         // However it ended, and before anyone hears that it did: a tool
         // server works in the project's folder (or the sandbox's), and Windows
-        // won't delete a folder that's in use.
+        // won't delete a folder that's in use. One that's kept stays until
+        // the folder is about to go ([`RunningServers::close_in`]).
         std::mem::take(&mut self.extras).close().await;
         let outcome = result?;
         send(&events, AgentEvent::Done(outcome.clone()));
@@ -304,11 +346,22 @@ impl<B: Backend> Agent<B> {
         if !self.plugins.is_empty() {
             let plugins = std::mem::take(&mut self.plugins);
             let choices = std::mem::take(&mut self.choices);
+            // The assistant can't read a skill's file: it gets them whole, as
+            // a conversation does, and none of the agent's offers to read one.
+            let (guidance, skills) = (
+                self.project.guidance.len(),
+                plugins::for_conversation(&plugins),
+            );
             let command = self
                 .project
                 .plug_in(plugins, choices, &task, &self.toolbox, events);
             if let Some(text) = command {
                 task = text;
+            }
+            if self.assistant {
+                self.skills = skills;
+                self.project.guidance.truncate(guidance);
+                self.project.at_hand.clear();
             }
         }
         let writable = self.settings.approval != Approval::ReadOnly;
@@ -317,6 +370,7 @@ impl<B: Backend> Agent<B> {
             &self.project,
             &self.toolbox,
             !writable,
+            self.kept.as_ref(),
             events,
             cancel,
         )
@@ -324,6 +378,9 @@ impl<B: Backend> Agent<B> {
         let texts = (asked.as_str(), self.conversation.as_str());
         self.extras
             .offer_plugins(self.store.take(), texts, !writable);
+        if self.assistant {
+            self.extras.offer_memory(self.memory.take());
+        }
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
         }
@@ -341,7 +398,11 @@ impl<B: Backend> Agent<B> {
         // One cache for every token count of the run.
         let mut counts = TokenCounts::new();
         let tool_tokens = self.fit_tools(&task, &mut counts, events).await;
-        let result = self.work(&task, tool_tokens, counts, events, cancel).await;
+        let result = if self.assistant {
+            self.assist(&task, events, cancel).await
+        } else {
+            self.work(&task, tool_tokens, counts, events, cancel).await
+        };
         if writable
             && !cancel.is_cancelled()
             && let Ok(Outcome::Finished { summary }) = &result
@@ -1255,7 +1316,7 @@ impl<B: Backend> Agent<B> {
                 false
             }
             // It changes what the model is told from now on, in other tasks too.
-            (_, ToolCall::Plugin(_)) => true,
+            (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.

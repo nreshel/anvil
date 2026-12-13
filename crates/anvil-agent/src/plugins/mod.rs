@@ -256,6 +256,7 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Web(WebCall::WebSearch { .. }) => WEB_SEARCH,
         ToolCall::Web(WebCall::WebRead { .. }) => WEB_READ,
         ToolCall::Plugin(_) => &["add_plugin"],
+        ToolCall::Memory(_) => &["remember"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],
     }

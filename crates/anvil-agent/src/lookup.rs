@@ -70,7 +70,9 @@ async fn looking<B: Backend>(
             prompt::LOOK_UP_MORE
         };
         add(&mut ask, question);
-        let Some((call, json)) = next(backend, settings, &ask, &form, events, cancel).await? else {
+        let missing = "The model didn't say what to look up, so it answers without.";
+        let chosen = next(backend, settings, &ask, &form, missing, events, cancel).await?;
+        let Some((call, json)) = chosen else {
             break;
         };
         // It asks for the same again: it has what there is.
@@ -109,7 +111,7 @@ async fn looking<B: Backend>(
 
 /// Adds a line to the last message. Not a message of its own: some models
 /// only take one from each side in turn.
-fn add(request: &mut ChatRequest, text: &str) {
+pub(crate) fn add(request: &mut ChatRequest, text: &str) {
     if let Some(last) = request.messages.last_mut() {
         last.content.push_str("\n\n");
         last.content.push_str(text);
@@ -139,15 +141,17 @@ fn form() -> Result<Form<'static, Option<WebCall>>, AgentError> {
     }))
 }
 
-/// What the model wants to look up, and its JSON.
-async fn next<B: Backend>(
+/// What the model wants to use first, and its JSON. None: it answers now.
+/// `missing`: what you're told when its choice can't be read.
+pub(crate) async fn next<B: Backend, T>(
     backend: &B,
     settings: &Settings,
     ask: &ChatRequest,
-    form: &Form<'_, Option<WebCall>>,
+    form: &Form<'_, Option<T>>,
+    missing: &str,
     events: &Events,
     cancel: &CancellationToken,
-) -> Result<Option<(WebCall, String)>, AgentError> {
+) -> Result<Option<(T, String)>, AgentError> {
     // Only its reasoning is for you; the JSON shows as a step.
     let mut show = |event| {
         if let StreamEvent::Reasoning(text) = event {
@@ -172,9 +176,8 @@ async fn next<B: Backend>(
                 .response()
                 .is_some_and(|response| response.finish == FinishReason::Cancelled);
             if !stopped && !cancel.is_cancelled() {
-                tracing::debug!(%error, "no usable choice of what to look up");
-                let text = "The model didn't say what to look up, so it answers without.";
-                let _ = events.send(AgentEvent::Problem(text.into()));
+                tracing::debug!(%error, "no usable choice of a tool");
+                let _ = events.send(AgentEvent::Problem(missing.into()));
             }
             Ok(None)
         }

@@ -11,7 +11,7 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{ExtraCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -78,6 +78,9 @@ pub enum About {
     Page,
     /// A new plugin for Anvil. What's asked about is its whole skill.
     Plugin { name: String, description: String },
+    /// Something the assistant would remember about you. What's asked
+    /// about is the fact.
+    Memory,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -347,6 +350,9 @@ impl Thread {
                         },
                     ),
                     ToolCall::Web(WebCall::WebRead { url, .. }) => (url.clone(), About::Page),
+                    ToolCall::Memory(MemoryCall::Remember { fact }) => {
+                        (fact.clone(), About::Memory)
+                    }
                     ToolCall::Plugin(PluginCall::AddPlugin {
                         name,
                         description,
@@ -644,6 +650,7 @@ fn all_arguments(call: &ExtraCall) -> String {
 fn finished(call: &ToolCall, summary: String) -> String {
     match call {
         ToolCall::Extra(call) => format!("Used {}", used(call)),
+        ToolCall::Memory(MemoryCall::Remember { fact }) => format!("Remembered {}", code(fact)),
         ToolCall::Web(WebCall::WebSearch { query }) => {
             let found = summary.trim_start_matches("Found ");
             format!("Searched the web for {}: {found}", code(query))

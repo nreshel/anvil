@@ -111,7 +111,9 @@ impl App {
         if let Some(sandbox) = task.sandbox.clone() {
             self.leave_sandbox(&sandbox.project(), &task.project);
             if !task.settled {
+                let (servers, handle) = (self.servers.clone(), self.handle.clone());
                 self.handle.spawn_blocking(move || {
+                    handle.block_on(servers.close_in(&sandbox.project()));
                     if let Err(error) = sandbox.discard() {
                         tracing::warn!(%error, "the deleted chat's sandbox stays");
                     }
