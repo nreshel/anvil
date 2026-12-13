@@ -127,6 +127,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSBundle",
     "NSError",
     "NSString",
+    "NSURL",
+] }
+# The text of a PDF, for the everyday assistant: PDFKit is part of macOS.
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "PDFDocument",
 ] }
 objc2-user-notifications = { version = "0.3.2", default-features = false, features = [
     "std",

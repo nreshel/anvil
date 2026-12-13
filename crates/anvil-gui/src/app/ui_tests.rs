@@ -1591,3 +1591,57 @@ fn the_sidebar_turns_developer_mode_on_and_off() {
     frames(&mut h, 3);
     assert!(!h.state().prefs.developer);
 }
+
+#[test]
+fn anvil_asks_before_it_reads_a_file_of_yours() {
+    use anvil_agent::Action;
+    use anvil_tools::{FileCall, ToolCall, ToolOutput};
+    use tokio::sync::oneshot;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+
+    let ctx = h.ctx.clone();
+    let run = move |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        let path = "~/Documents/Lease 2025.pdf";
+        let call = ToolCall::File(FileCall::ReadDocument { path: path.into() });
+        send(AgentEvent::Step {
+            number: 1,
+            action: Action::Tool(call.clone()),
+        });
+        let (answer, response) = oneshot::channel();
+        send(AgentEvent::ApprovalNeeded {
+            call: call.clone(),
+            answer,
+        });
+        assert!(response.await.unwrap());
+        send(AgentEvent::ToolResult {
+            call,
+            result: Ok(ToolOutput {
+                summary: "Read Lease 2025.pdf".into(),
+                text: String::new(),
+                exit_code: None,
+            }),
+        });
+        Ok(Outcome::Finished {
+            summary: String::new(),
+        })
+    };
+    let app = h.state_mut();
+    let own = app.own.clone();
+    let task = Task::start("What's my rent?", own, None, run, &app.handle, &ctx);
+    app.tasks.push(task);
+    app.current = Some(0);
+    wait_for(&mut h, "the question", |h| {
+        h.query_by_label("Read this file?").is_some()
+    });
+    h.get_by_label("~/Documents/Lease 2025.pdf");
+    picture(&mut h, "read-file-approval");
+    h.get_by_label("Read it").click();
+    wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+    h.get_by_label_contains("You let Anvil read");
+}

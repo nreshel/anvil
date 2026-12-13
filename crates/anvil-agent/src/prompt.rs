@@ -109,6 +109,17 @@ pub fn reminders(now: &str, set: &str) -> String {
     )
 }
 
+/// The assistant's tools for the user's own files. `folders`: where it
+/// looks.
+pub fn files(folders: &str) -> String {
+    format!(
+        "\n- find_files looks for the user's own files by name, or by words in them, in \
+         {folders}. read_document reads one: text, PDF, Word, RTF or a web page; Anvil asks the \
+         user first. Use them when the user mentions a file or document of theirs, and find it \
+         first unless they gave its path."
+    )
+}
+
 /// After `remember`.
 pub fn remembered(fact: &str) -> String {
     format!("Saved for later chats: {fact}")

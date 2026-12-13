@@ -26,8 +26,8 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anvil_agent::{
-    Agent, AgentError, AgentEvent, Approval, Memory, Notes, Outcome, RunningServers, Sandbox,
-    Settings,
+    Agent, AgentError, AgentEvent, Approval, Files, Memory, Notes, Outcome, RunningServers,
+    Sandbox, Settings,
 };
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
@@ -263,6 +263,8 @@ pub struct App {
     about_you: Option<String>,
     /// Your notes and lists (`~/.anvil/notes`), and the page that shows them.
     notes: Option<Notes>,
+    /// Your own files, in Desktop, Documents and Downloads, for the assistant.
+    your_files: Option<Files>,
     notes_page: notes::NotesPage,
     /// The reminders that are due, and those to come.
     reminding: reminders::Reminding,
@@ -414,6 +416,7 @@ impl App {
             about_you: None,
             // Tests never touch your own; one that needs some brings its own.
             notes: if cfg!(test) { None } else { Notes::home() },
+            your_files: if cfg!(test) { None } else { Files::home() },
             notes_page: Default::default(),
             reminding: Default::default(),
             config,
@@ -900,6 +903,7 @@ impl App {
         let memory = self.memory.clone();
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let lists = self.notes.clone().filter(|_| !prefs.developer);
+        let yours = self.your_files.clone().filter(|_| !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -1000,6 +1004,7 @@ impl App {
                 .with_running(servers)
                 .with_memory(memory)
                 .with_notes(lists)
+                .with_files(yours)
                 .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);

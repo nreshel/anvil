@@ -698,6 +698,7 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
             ToolCall::Plugin(call) => ("add_plugin", json!(call)),
             ToolCall::Memory(call) => ("remember", json!(call)),
             ToolCall::Note(note) => (call.name(), json!(note)),
+            ToolCall::File(file) => (call.name(), json!(file)),
             ToolCall::Extra(call) => {
                 extra = format!("mcp__{}", call.name);
                 (extra.as_str(), json!(call.arguments))

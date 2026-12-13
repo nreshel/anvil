@@ -409,6 +409,14 @@ minutes**) and the Dock icon bounces. On a Mac, macOS gets each reminder ahead o
 notification shows even with Anvil closed; macOS asks once whether Anvil may show notifications.
 The Notes page lists the reminders still to come, and deletes one.
 
+**Your files.** Ask "What's my rent, from my lease?", and the assistant looks for the file in your
+Desktop, Documents and Downloads folders: by name, and on a Mac also by the words in it
+(Spotlight). Finding lists names only, so it doesn't ask. Reading one always asks first (**Read
+this file?**), and Anvil never reads hidden files or folders, like `~/.ssh`. It reads text, PDFs,
+Word, RTF and web pages; on a Mac, PDFs with PDFKit and the others with `textutil`, both part of
+macOS (elsewhere, text only for now). A PDF or Word file you attach or drop on the window is read
+the same way, and a long one is cut to fit.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

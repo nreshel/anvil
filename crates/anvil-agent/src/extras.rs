@@ -17,7 +17,8 @@ use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
 use anvil_tools::{
-    ExtraCall, MemoryCall, NoteCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall,
+    ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, ToolError, ToolOutput,
+    Toolbox, WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -26,6 +27,7 @@ use tokio::task::JoinSet;
 
 use crate::action::Action;
 use crate::event::{AgentEvent, ServerNews};
+use crate::files::Files;
 use crate::memory::Memory;
 use crate::notes::Notes;
 use crate::plugins::{self, PluginError, Store};
@@ -75,6 +77,8 @@ pub(crate) struct Extras {
     memory: Option<Memory>,
     /// Your notes and lists, which the assistant reads and adds to.
     notes: Option<Notes>,
+    /// Your own files, which the assistant finds, and reads if you agree.
+    files: Option<Files>,
     servers: Vec<Started>,
     offered: Vec<Offered>,
     /// Where the servers go when the run ends. None: they're closed.
@@ -358,6 +362,11 @@ impl Extras {
         self.notes = notes;
     }
 
+    /// Lets the assistant find your files, and read one if you agree.
+    pub(crate) fn offer_files(&mut self, files: Option<Files>) {
+        self.files = files;
+    }
+
     /// What the assistant knows about you, for its system prompt. Empty
     /// without memory.
     pub(crate) fn about_you(&self) -> String {
@@ -379,6 +388,9 @@ impl Extras {
             let now = jiff::ZonedDateTime::now();
             let set = notes.reminders().summary(&now);
             text.push_str(&prompt::reminders(&crate::now_words(&now), &set));
+        }
+        if let Some(files) = &self.files {
+            text.push_str(&prompt::files(&files.named()));
         }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
@@ -426,6 +438,7 @@ impl Extras {
                     | ToolCall::Plugin(_)
                     | ToolCall::Memory(_)
                     | ToolCall::Note(_)
+                    | ToolCall::File(_)
                     | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
@@ -442,7 +455,10 @@ impl Extras {
         let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
         let notes = self.notes.as_ref();
         let notes = notes.and_then(|_| schema_of::<NoteCall>().ok());
-        let schemas = memory.into_iter().chain(notes).chain(web).chain(plugin);
+        let files = self.files.as_ref();
+        let files = files.and_then(|_| schema_of::<FileCall>().ok());
+        let schemas = memory.into_iter().chain(notes).chain(files);
+        let schemas = schemas.chain(web).chain(plugin);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -477,6 +493,10 @@ impl Extras {
             "read_notes",
             "set_reminder",
         ];
+        if self.files.is_some() && ["find_files", "read_document"].contains(&name) {
+            let call = FileCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::File(call)));
+        }
         if self.notes.is_some() && note_tools.contains(&name) {
             let call = NoteCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Note(call)));
@@ -570,6 +590,24 @@ impl Extras {
                         exit_code: None,
                     }),
                     Err(error) => Err(ToolError::Rejected(error.to_string())),
+                });
+            }
+            ToolCall::File(call) => {
+                let (files, call) = (self.files.clone()?, call.clone());
+                // Spotlight, PDFKit and textutil take their time.
+                let done = tokio::task::spawn_blocking(move || match &call {
+                    FileCall::FindFiles { query } => files.find(query),
+                    FileCall::ReadDocument { path } => files.read(path),
+                })
+                .await
+                .unwrap_or_else(|_| Err("Anvil couldn't finish that.".into()));
+                return Some(match done {
+                    Ok((summary, text)) => Ok(ToolOutput {
+                        summary,
+                        text,
+                        exit_code: None,
+                    }),
+                    Err(why) => Err(ToolError::Rejected(why)),
                 });
             }
             ToolCall::Note(call) => {

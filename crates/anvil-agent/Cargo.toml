@@ -34,6 +34,12 @@ tokio = { workspace = true, features = ["sync", "rt"] }
 # Reminders: local times, in the system's time zone.
 jiff.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The text of your PDFs, with PDFKit.
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-pdf-kit.workspace = true
+
 [dev-dependencies]
 # A small tool server to test with.
 anvil-mcp = { workspace = true, features = ["testing"] }

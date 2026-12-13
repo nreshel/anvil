@@ -1008,3 +1008,48 @@ async fn the_assistant_sets_a_reminder_from_a_local_time() {
     assert_eq!(set.len(), 1);
     assert_eq!(set[0].text, "Call mum");
 }
+
+#[tokio::test]
+async fn the_assistant_finds_your_files_and_reads_one_when_you_agree() {
+    let home = tempfile::tempdir().unwrap();
+    let documents = home.path().join("Documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    std::fs::write(documents.join("Lease 2025.txt"), "Rent: 900 a month.").unwrap();
+    let files = crate::Files::at(home.path(), vec![documents]);
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(vec![
+        says(r#"{"tool": "find_files", "query": "lease"}"#),
+        says(r#"{"tool": "read_document", "path": "~/Documents/Lease 2025.txt"}"#),
+        says(r#"{"tool": "answer"}"#),
+        says("Your rent is 900 a month."),
+    ]);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_files(Some(files))
+        .as_assistant(true);
+    let run = listen(agent, "What's my rent, from my lease?", requests, yes()).await;
+    // Finding gives names only; reading asks.
+    assert_eq!(
+        run.log,
+        [
+            "step 1 find_files",
+            "result find_files ok",
+            "step 2 read_document",
+            "approval read_document",
+            "result read_document ok",
+            "step 3 done",
+            "done Finished { summary: \"Your rent is 900 a month.\" }",
+        ]
+    );
+    assert_eq!(offered(&run, 0), ["find_files", "read_document", "answer"]);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("find_files looks for the user's own files"),
+        "{system}"
+    );
+    assert!(run.told(1).contains("~/Documents/Lease 2025.txt ("));
+    assert!(run.told(2).contains("Rent: 900 a month."));
+}

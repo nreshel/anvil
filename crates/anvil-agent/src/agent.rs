@@ -22,7 +22,7 @@ use anvil_llm::{
 };
 use anvil_mcp::Web;
 use anvil_sandbox::Sandbox;
-use anvil_tools::{ToolCall, ToolError, Toolbox};
+use anvil_tools::{FileCall, ToolCall, ToolError, Toolbox};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -30,6 +30,7 @@ use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
+use crate::files::Files;
 use crate::memory::Memory;
 use crate::notes::Notes;
 use crate::plugins::{self, Choice, Moment, Plugin, Store};
@@ -164,6 +165,8 @@ pub struct Agent<B> {
     memory: Option<Memory>,
     /// For the assistant: your notes and lists.
     notes: Option<Notes>,
+    /// For the assistant: your own files.
+    files: Option<Files>,
 }
 
 /// What the verify command said.
@@ -233,6 +236,7 @@ impl<B: Backend> Agent<B> {
             skills: String::new(),
             memory: None,
             notes: None,
+            files: None,
         }
     }
 
@@ -294,6 +298,13 @@ impl<B: Backend> Agent<B> {
     /// ticks items off, without asking. Only the assistant uses them.
     pub fn with_notes(mut self, notes: Option<Notes>) -> Self {
         self.notes = notes;
+        self
+    }
+
+    /// Your own files: the assistant finds them without asking, and reads
+    /// one only if you agree. Only the assistant uses them.
+    pub fn with_files(mut self, files: Option<Files>) -> Self {
+        self.files = files;
         self
     }
 
@@ -392,6 +403,7 @@ impl<B: Backend> Agent<B> {
         if self.assistant {
             self.extras.offer_memory(self.memory.take());
             self.extras.offer_notes(self.notes.take());
+            self.extras.offer_files(self.files.take());
         }
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
@@ -1332,6 +1344,9 @@ impl<B: Backend> Agent<B> {
             // Your own notes, kept by Anvil: it reads, adds and ticks off,
             // and only you rewrite or delete.
             (_, ToolCall::Note(_)) => false,
+            // Finding gives names only; what's in a file of yours, you say.
+            (_, ToolCall::File(FileCall::FindFiles { .. })) => false,
+            (_, ToolCall::File(FileCall::ReadDocument { .. })) => true,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.

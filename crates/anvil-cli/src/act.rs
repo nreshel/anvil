@@ -188,6 +188,7 @@ fn approved(call: &ToolCall, project: &Path) -> Result<bool> {
         | ToolCall::Plugin(_)
         | ToolCall::Memory(_)
         | ToolCall::Note(_)
+        | ToolCall::File(_)
         | ToolCall::Extra(_) => {
             return Ok(false);
         }

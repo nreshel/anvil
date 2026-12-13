@@ -283,6 +283,12 @@ fn draw(
                 Some(true) if *about == About::Memory => {
                     answered(ui, Icon::Check, t.good, &format!("Anvil remembers: {what}"))
                 }
+                Some(true) if *about == About::File => answered(
+                    ui,
+                    Icon::Check,
+                    t.good,
+                    &format!("You let Anvil read `{what}`"),
+                ),
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
             };
@@ -781,6 +787,7 @@ fn wanted(tool: &str) -> &'static str {
         "web_read" => "Wants to open",
         "add_plugin" => "Wants to add plugin",
         "remember" => "Wants to remember",
+        "read_document" => "Wants to read",
         _ => "Wants to use",
     }
 }
@@ -1097,6 +1104,11 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
                 "It's given this:"
             },
         ),
+        About::File => (
+            Icon::File,
+            "Read this file?".to_string(),
+            "The model sees what's in it, to answer you. Anvil asks for each file.",
+        ),
         About::Memory => (
             Icon::Info,
             "Remember this about you?".to_string(),
@@ -1138,6 +1150,7 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
         let yes = match about {
             About::Plugin { .. } => "Add plugin",
             About::Memory => "Remember",
+            About::File => "Read it",
             _ => "Allow once",
         };
         if widgets::primary_button(ui, yes).clicked() {

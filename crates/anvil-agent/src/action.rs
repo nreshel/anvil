@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use anvil_tools::{ExtraCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -157,6 +157,8 @@ pub fn describe_call(call: &ToolCall) -> String {
         }
         ToolCall::Note(NoteCall::WriteNote { title, .. }) => format!("write_note {title}"),
         ToolCall::Note(NoteCall::SetReminder { text, at }) => format!("set_reminder {at}: {text}"),
+        ToolCall::File(FileCall::FindFiles { query }) => format!("find_files {query}"),
+        ToolCall::File(FileCall::ReadDocument { path }) => format!("read_document {path}"),
         ToolCall::Note(NoteCall::ReadNotes { title }) => match title {
             Some(title) => format!("read_notes {title}"),
             None => "read_notes".to_string(),

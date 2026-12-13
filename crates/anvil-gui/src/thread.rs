@@ -11,7 +11,7 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{ExtraCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -81,6 +81,9 @@ pub enum About {
     /// Something the assistant would remember about you. What's asked
     /// about is the fact.
     Memory,
+    /// A file of yours the assistant would read. What's asked about is its
+    /// path.
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,6 +319,7 @@ impl Thread {
                             format!("{} {}", call.name(), code(query))
                         }
                         ToolCall::Note(note) => note_title(note),
+                        ToolCall::File(file) => file_title(file),
                         _ => describe_call(&call),
                     },
                     detail: String::new(),
@@ -354,6 +358,7 @@ impl Thread {
                     ToolCall::Memory(MemoryCall::Remember { fact }) => {
                         (fact.clone(), About::Memory)
                     }
+                    ToolCall::File(FileCall::ReadDocument { path }) => (path.clone(), About::File),
                     ToolCall::Plugin(PluginCall::AddPlugin {
                         name,
                         description,
@@ -630,6 +635,15 @@ fn code(text: &str) -> String {
 }
 
 /// A plugin's tool and what it was given: "Get time `city: Delft`".
+/// What the assistant does with your notes, while it does it.
+/// What the assistant does with your files, while it does it.
+fn file_title(call: &FileCall) -> String {
+    match call {
+        FileCall::FindFiles { query } => format!("Looking for files: {}", code(query)),
+        FileCall::ReadDocument { path } => format!("Reading {}", code(path)),
+    }
+}
+
 /// What the assistant does with your notes, while it does it.
 fn note_title(call: &NoteCall) -> String {
     match call {

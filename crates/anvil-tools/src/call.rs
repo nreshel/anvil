@@ -84,7 +84,7 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last five aren't in this type's schema, and serde never reads
+    // `skip`: the last six aren't in this type's schema, and serde never reads
     // one. A run offers them only if you switched them on (or ask for a plugin);
     // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
@@ -95,6 +95,8 @@ pub enum ToolCall {
     Memory(MemoryCall),
     #[serde(skip)]
     Note(NoteCall),
+    #[serde(skip)]
+    File(FileCall),
     #[serde(skip)]
     Extra(ExtraCall),
 }
@@ -122,6 +124,7 @@ impl Serialize for ToolCall {
             Self::Plugin(call) => return call.serialize(serializer),
             Self::Memory(call) => return call.serialize(serializer),
             Self::Note(call) => return call.serialize(serializer),
+            Self::File(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
         };
         let mut call = Map::new();
@@ -232,6 +235,25 @@ pub enum NoteCall {
     },
 }
 
+/// The user's own files, outside Anvil: found by name or by what's in
+/// them, and read when the user agrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FileCall {
+    /// Look for the user's files by name or by words in them, in their
+    /// Desktop, Documents and Downloads folders. Gives the paths it found.
+    FindFiles {
+        /// A few words, like "lease" or "tax 2025".
+        query: String,
+    },
+    /// Read one of the user's files: text, PDF, Word, RTF or a web page.
+    /// Anvil asks the user first.
+    ReadDocument {
+        /// The file's path, as find_files gave it or the user wrote it.
+        path: String,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -266,6 +288,8 @@ impl ToolCall {
             Self::Note(NoteCall::WriteNote { .. }) => "write_note",
             Self::Note(NoteCall::ReadNotes { .. }) => "read_notes",
             Self::Note(NoteCall::SetReminder { .. }) => "set_reminder",
+            Self::File(FileCall::FindFiles { .. }) => "find_files",
+            Self::File(FileCall::ReadDocument { .. }) => "read_document",
             Self::Extra(call) => &call.name,
         }
     }
@@ -366,6 +390,8 @@ impl ToolCall {
                 require_text("text", text)?;
                 require_text("at", at)
             }
+            Self::File(FileCall::FindFiles { query }) => require_text("query", query),
+            Self::File(FileCall::ReadDocument { path }) => require_text("path", path),
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
         }
