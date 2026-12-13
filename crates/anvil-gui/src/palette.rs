@@ -23,6 +23,7 @@ pub enum Command {
     Plugins,
     Settings,
     ToggleTheme,
+    ToggleDeveloper,
     ModeAsk,
     ModeAgent,
     ModeAuto,
@@ -56,6 +57,10 @@ pub const COMMANDS: &[(Command, &str)] = &[
     (Command::Plugins, "Manage plugins"),
     (Command::Settings, "Settings"),
     (Command::ToggleTheme, "Switch between dark and light"),
+    (
+        Command::ToggleDeveloper,
+        "Switch between Everyday and Developer mode",
+    ),
 ];
 
 impl Command {
@@ -69,7 +74,7 @@ impl Command {
             Apply | Discard | UndoApply => "Changes",
             LoadModel | CloseModel => "Model",
             ModeAsk | ModeAgent | ModeAuto => "Mode",
-            Plugins | Settings | ToggleTheme => "Window",
+            Plugins | Settings | ToggleTheme | ToggleDeveloper => "Window",
         }
     }
 
@@ -94,6 +99,7 @@ impl Command {
             Plugins => Icon::Plug,
             Settings => Icon::Gear,
             ToggleTheme => Icon::Sun,
+            ToggleDeveloper => Icon::Terminal,
         }
     }
 

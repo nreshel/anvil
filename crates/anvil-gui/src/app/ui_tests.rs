@@ -1551,3 +1551,38 @@ fn due_reminders_pop_up_until_done_or_put_off() {
         .collect();
     assert_eq!(left, ["Call mum", "Water the plants"]);
 }
+
+#[test]
+fn the_sidebar_switches_between_everyday_and_developer() {
+    use egui::accesskit::Role;
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    frames(&mut h, 3);
+    assert!(h.state().prefs.developer);
+
+    h.get_by_role_and_label(Role::RadioButton, "Everyday")
+        .click();
+    frames(&mut h, 3);
+    assert!(!h.state().prefs.developer);
+    h.get_by_role_and_label(Role::Button, "Notes");
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, "Project")
+            .is_none()
+    );
+    picture(&mut h, "mode-switch");
+
+    h.get_by_role_and_label(Role::RadioButton, "Developer")
+        .click();
+    frames(&mut h, 3);
+    assert!(h.state().prefs.developer);
+    h.get_by_role_and_label(Role::ComboBox, "Project");
+    assert!(h.query_by_role_and_label(Role::Button, "Notes").is_none());
+
+    // From ⌘K too.
+    let ctx = h.ctx.clone();
+    h.state_mut()
+        .run(crate::palette::Command::ToggleDeveloper, &ctx);
+    frames(&mut h, 3);
+    assert!(!h.state().prefs.developer);
+}

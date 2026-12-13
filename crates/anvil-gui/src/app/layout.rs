@@ -318,6 +318,24 @@ impl App {
             ui.label(theme::semibold("Anvil").size(16.0));
         });
         ui.add_space(12.0);
+        // The mode is always in sight: it changes the whole window.
+        let mut developer = self.prefs.developer;
+        let modes = [
+            (
+                false,
+                "Everyday",
+                "An assistant for everyday life: chats, notes, lists and reminders",
+            ),
+            (
+                true,
+                "Developer",
+                "Projects, the coding modes, a sandbox to review, files and a terminal",
+            ),
+        ];
+        if widgets::segmented_full(ui, &mut developer, &modes) {
+            command = Some(Command::ToggleDeveloper);
+        }
+        ui.add_space(12.0);
         let t = theme::of(ui);
         let shortcut = Command::NewTask.shortcut().unwrap_or_default();
         let new_task = Button::new((widgets::atom(Icon::Plus, 14.0), "New chat"))

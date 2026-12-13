@@ -1050,6 +1050,7 @@ impl App {
             }
             Command::Plugins => self.show_plugins(),
             Command::Settings => self.settings_open = true,
+            Command::ToggleDeveloper => self.set_developer(!self.prefs.developer),
             Command::ToggleTheme => {
                 self.prefs.theme = if ctx.theme() == egui::Theme::Dark {
                     theme::Choice::Light
