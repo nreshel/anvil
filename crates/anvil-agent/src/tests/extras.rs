@@ -945,6 +945,7 @@ async fn the_assistant_keeps_your_lists_without_asking() {
             "check_off",
             "write_note",
             "read_notes",
+            "set_reminder",
             "answer"
         ]
     );
@@ -955,4 +956,55 @@ async fn the_assistant_keeps_your_lists_without_asking() {
     );
     assert!(run.told(1).contains("Groceries:\n- [ ] Milk\n- [ ] Eggs"));
     assert_eq!(notes.find("Groceries").unwrap().items(), (2, 2));
+}
+
+#[tokio::test]
+async fn the_assistant_sets_a_reminder_from_a_local_time() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = crate::Notes::at(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(vec![
+        says(r#"{"tool": "set_reminder", "text": "Call mum", "at": "2099-01-01 09:00"}"#),
+        says(r#"{"tool": "answer"}"#),
+        says("I'll remind you."),
+    ]);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_notes(Some(notes.clone()))
+        .as_assistant(true);
+    let run = listen(
+        agent,
+        "Remind me to call mum on new year's day 2099 at 9",
+        requests,
+        yes(),
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 set_reminder",
+            "result set_reminder ok",
+            "step 2 done",
+            "done Finished { summary: \"I'll remind you.\" }",
+        ]
+    );
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("set_reminder pops up a reminder"),
+        "{system}"
+    );
+    assert!(
+        system.contains("Reminders still to come: none."),
+        "{system}"
+    );
+    assert!(
+        run.told(1)
+            .contains("Reminder set for Thu 1 Jan 2099 at 09:00: Call mum")
+    );
+    let set = notes.reminders().all();
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0].text, "Call mum");
 }

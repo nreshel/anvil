@@ -25,6 +25,7 @@ mod notes;
 mod plugins;
 mod project;
 mod prompt;
+mod reminders;
 mod running;
 mod sort;
 
@@ -53,6 +54,7 @@ pub use plugins::{Lifted, lift_keys};
 pub use plugins::{ToolInfo, catalog, fit, keys, registry};
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
+pub use reminders::{Reminder, Reminders, now_words, seconds_now, when_from_now, when_words};
 pub use running::{IDLE, RunningServers};
 pub use sort::{
     Needs, Sorted, TaskKind, Weighed, needs, needs_request, needs_tools_anyway, sort, sort_request,

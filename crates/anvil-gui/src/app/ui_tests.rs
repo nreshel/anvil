@@ -1451,7 +1451,7 @@ fn the_notes_page_ticks_off_writes_and_deletes() {
 
     h.get_by_role_and_label(Role::Button, "Notes").click();
     frames(&mut h, 3);
-    h.get_by_label("Notes and lists");
+    h.get_by_label("Notes, lists and reminders");
     h.get_by_label("2 of 2 to do");
     h.get_by_role_and_label(Role::CheckBox, "Milk").click();
     frames(&mut h, 3);
@@ -1498,4 +1498,56 @@ fn the_notes_page_ticks_off_writes_and_deletes() {
     frames(&mut h, 3);
     assert!(!h.state().notes_page.open);
     assert!(h.query_by_role_and_label(Role::Button, "Notes").is_none());
+}
+
+#[test]
+fn due_reminders_pop_up_until_done_or_put_off() {
+    use anvil_agent::{Notes, seconds_now};
+    use egui::accesskit::Role;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notes = Notes::at(home.path());
+    let reminders = notes.reminders();
+    let now = seconds_now();
+    reminders.add("Call mum", now - 60).unwrap();
+    reminders.add("Water the plants", now - 5).unwrap();
+    reminders.add("Bins out", now + 3 * 3600).unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().notes = Some(notes.clone());
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+
+    h.get_by_label("Call mum");
+    h.get_by_label("Water the plants");
+    picture(&mut h, "reminders-due");
+    h.get_by_role_and_label(Role::Button, "Done with Call mum")
+        .click();
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Call mum").is_none());
+    h.get_by_role_and_label(Role::Button, "Remind me in 10 minutes: Water the plants")
+        .click();
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Water the plants").is_none());
+    let all = reminders.all();
+    let find = |text: &str| all.iter().find(|reminder| reminder.text == text).unwrap();
+    assert!(find("Call mum").done);
+    let later = find("Water the plants");
+    assert!(!later.done && later.at >= now + 600, "{later:?}");
+
+    // The Notes page shows the ones to come, and deletes one.
+    h.get_by_role_and_label(Role::Button, "Notes").click();
+    frames(&mut h, 3);
+    h.get_by_label("Water the plants");
+    h.get_by_label("Bins out");
+    h.get_by_role_and_label(Role::Button, "Delete the reminder Bins out")
+        .click();
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Bins out").is_none());
+    let left: Vec<String> = reminders
+        .all()
+        .into_iter()
+        .map(|reminder| reminder.text)
+        .collect();
+    assert_eq!(left, ["Call mum", "Water the plants"]);
 }

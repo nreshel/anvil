@@ -376,6 +376,9 @@ impl Extras {
         }
         if let Some(notes) = &self.notes {
             text.push_str(&prompt::notes(&notes.summary()));
+            let now = jiff::ZonedDateTime::now();
+            let set = notes.reminders().summary(&now);
+            text.push_str(&prompt::reminders(&crate::now_words(&now), &set));
         }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
@@ -467,7 +470,13 @@ impl Extras {
             let call = WebCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Web(call)));
         }
-        let note_tools = ["add_to_list", "check_off", "write_note", "read_notes"];
+        let note_tools = [
+            "add_to_list",
+            "check_off",
+            "write_note",
+            "read_notes",
+            "set_reminder",
+        ];
         if self.notes.is_some() && note_tools.contains(&name) {
             let call = NoteCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Note(call)));
@@ -570,6 +579,10 @@ impl Extras {
                     NoteCall::CheckOff { list, items } => notes.check_off(list, items),
                     NoteCall::WriteNote { title, text } => notes.write(title, text),
                     NoteCall::ReadNotes { title } => notes.read(title.as_deref()),
+                    NoteCall::SetReminder { text, at } => {
+                        let now = jiff::ZonedDateTime::now();
+                        notes.reminders().set(text, at, &now)
+                    }
                 };
                 return Some(match done {
                     Ok((summary, text)) => Ok(ToolOutput {

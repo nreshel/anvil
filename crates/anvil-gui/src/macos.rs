@@ -69,6 +69,82 @@ pub fn quit_like_the_close_button() {
     }
 }
 
+/// Reminders as notifications, which macOS shows when they're due, even with
+/// Anvil closed. Only an Anvil.app can have them: without a bundle, the
+/// notification center would stop the program, so anything else has none.
+#[cfg(target_os = "macos")]
+pub mod notify {
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationContent,
+        UNNotificationRequest, UNNotificationSound, UNNotificationTrigger,
+        UNTimeIntervalNotificationTrigger, UNUserNotificationCenter,
+    };
+
+    fn center() -> Option<Retained<UNUserNotificationCenter>> {
+        NSBundle::mainBundle().bundleIdentifier()?;
+        Some(UNUserNotificationCenter::currentNotificationCenter())
+    }
+
+    fn name(id: u64) -> Retained<NSString> {
+        NSString::from_str(&format!("anvil-reminder-{id}"))
+    }
+
+    /// Asks to show notifications. macOS asks the user, the first time only.
+    pub fn allow() {
+        let Some(center) = center() else {
+            return;
+        };
+        let answered = RcBlock::new(|allowed: Bool, _: *mut NSError| {
+            tracing::info!(allowed = allowed.as_bool(), "notifications");
+        });
+        let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        center.requestAuthorizationWithOptions_completionHandler(options, &answered);
+    }
+
+    /// Shows reminder `id`, which says `text`, in `seconds`. One with the
+    /// same id, still to come, is replaced.
+    pub fn remind(id: u64, text: &str, seconds: f64) {
+        let Some(center) = center() else {
+            return;
+        };
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str("Reminder"));
+        content.setBody(&NSString::from_str(text));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let content: &UNNotificationContent = &content;
+        let trigger = UNTimeIntervalNotificationTrigger::triggerWithTimeInterval_repeats(
+            seconds.max(1.0),
+            false,
+        );
+        let trigger: &UNNotificationTrigger = &trigger;
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &name(id),
+            content,
+            Some(trigger),
+        );
+        let added = RcBlock::new(|error: *mut NSError| {
+            if !error.is_null() {
+                tracing::warn!("macOS didn't take a reminder: are notifications off for Anvil?");
+            }
+        });
+        center.addNotificationRequest_withCompletionHandler(&request, Some(&added));
+    }
+
+    /// Takes back reminder `id`: still to come, or shown already.
+    pub fn forget(id: u64) {
+        let Some(center) = center() else {
+            return;
+        };
+        let ids = NSArray::from_retained_slice(&[name(id)]);
+        center.removePendingNotificationRequestsWithIdentifiers(&ids);
+        center.removeDeliveredNotificationsWithIdentifiers(&ids);
+    }
+}
+
 fn install(dir: &Path, path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;

@@ -4,8 +4,6 @@
 //! The system prompt is built once per run and never changes during it, so
 //! llama-server can keep reusing its KV cache for it (design rule 8).
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use anvil_tools::{ToolCall, ToolError, ToolOutput};
 
 /// The system prompt for a run.
@@ -98,6 +96,16 @@ pub fn notes(names: &str) -> String {
          one is made if needed), check_off ticks items off, write_note adds to a note, and \
          read_notes shows one, or the names of all. Use them when the user asks to keep, add, \
          tick off or look up something of theirs. Their notes and lists now: {names}."
+    )
+}
+
+/// The assistant's reminders, as a tool. `now`: the user's day and time;
+/// `set`: the reminders still to come.
+pub fn reminders(now: &str, set: &str) -> String {
+    format!(
+        "\n- set_reminder pops up a reminder for the user at a time. It's {now} now: write `at` \
+         as YYYY-MM-DD HH:MM in their time, and count from now for \"in 20 minutes\". Use it when \
+         they ask to be reminded of something. Reminders still to come: {set}."
     )
 }
 
@@ -209,29 +217,7 @@ pub fn tools_left_out(names: &[String], room: usize) -> String {
 
 /// Today as "2026-12-11".
 pub fn today() -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let days = now.map_or(0, |now| now.as_secs() / 86_400);
-    let (year, month, day) = date(days);
-    format!("{year}-{month:02}-{day:02}")
-}
-
-/// The date `days` after 1 January 1970. Years are counted from March, so a
-/// leap day is the last one of its year and needs no special case.
-fn date(days: u64) -> (u64, u64, u64) {
-    let days = days + 719_468;
-    // 400 years always have the same number of days.
-    let (era, day_of_era) = (days / 146_097, days % 146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month + 2) / 5 + 1;
-    let (month, next) = if month < 10 {
-        (month + 3, 0)
-    } else {
-        (month - 9, 1)
-    };
-    (era * 400 + year_of_era + next, month, day)
+    jiff::ZonedDateTime::now().date().to_string()
 }
 
 /// The first message: the repo map, files the task pinned with `@path` (each
@@ -490,14 +476,6 @@ mod tests {
             short.starts_with("Step 9 (run_command) failed: "),
             "{short}"
         );
-    }
-
-    #[test]
-    fn dates_are_counted_from_1970() {
-        assert_eq!(date(0), (1970, 1, 1));
-        assert_eq!(date(59), (1970, 3, 1));
-        assert_eq!(date(11_016), (2000, 2, 29));
-        assert_eq!(date(20_798), (2026, 12, 11));
     }
 
     #[test]

@@ -188,7 +188,7 @@ pub enum MemoryCall {
     },
 }
 
-/// The user's notes and lists, kept in Anvil.
+/// The user's notes, lists and reminders, kept in Anvil.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NoteCall {
@@ -222,6 +222,13 @@ pub enum NoteCall {
         /// The note's or list's name.
         #[serde(default, deserialize_with = "empty_as_none")]
         title: Option<String>,
+    },
+    /// Remind the user of something at a time: Anvil pops it up then.
+    SetReminder {
+        /// What to remind them of, in a few words, like "Call mum".
+        text: String,
+        /// When, in the user's local time, as YYYY-MM-DD HH:MM.
+        at: String,
     },
 }
 
@@ -258,6 +265,7 @@ impl ToolCall {
             Self::Note(NoteCall::CheckOff { .. }) => "check_off",
             Self::Note(NoteCall::WriteNote { .. }) => "write_note",
             Self::Note(NoteCall::ReadNotes { .. }) => "read_notes",
+            Self::Note(NoteCall::SetReminder { .. }) => "set_reminder",
             Self::Extra(call) => &call.name,
         }
     }
@@ -354,6 +362,10 @@ impl ToolCall {
                 require_text("text", text)
             }
             Self::Note(NoteCall::ReadNotes { .. }) => Ok(()),
+            Self::Note(NoteCall::SetReminder { text, at }) => {
+                require_text("text", text)?;
+                require_text("at", at)
+            }
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
         }

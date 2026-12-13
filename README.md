@@ -402,6 +402,12 @@ them, without asking first: they're yours, and it never rewrites or deletes anyt
 in the sidebar, shows them all: tick items off, change any note, make a new one, or delete one,
 which moves it to `notes/.deleted/`.
 
+**Reminders.** Ask "Remind me to call mum tomorrow at 9", and the assistant sets one, kept in
+`~/.anvil/reminders.json`. When it's due, it pops up over the window (with **Done** and **In 10
+minutes**) and the Dock icon bounces. On a Mac, macOS gets each reminder ahead of time too, so its
+notification shows even with Anvil closed; macOS asks once whether Anvil may show notifications.
+The Notes page lists the reminders still to come, and deletes one.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

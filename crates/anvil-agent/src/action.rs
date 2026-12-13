@@ -156,6 +156,7 @@ pub fn describe_call(call: &ToolCall) -> String {
             format!("check_off {list}: {}", items.join(", "))
         }
         ToolCall::Note(NoteCall::WriteNote { title, .. }) => format!("write_note {title}"),
+        ToolCall::Note(NoteCall::SetReminder { text, at }) => format!("set_reminder {at}: {text}"),
         ToolCall::Note(NoteCall::ReadNotes { title }) => match title {
             Some(title) => format!("read_notes {title}"),
             None => "read_notes".to_string(),

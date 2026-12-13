@@ -76,7 +76,7 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(theme::semibold("Notes and lists").size(20.0));
+                        ui.label(theme::semibold("Notes, lists and reminders").size(20.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let new = (widgets::atom(Icon::Plus, 14.0), "New note");
                             if self.notes_page.new.is_none() && ui.button(new).clicked() {
@@ -84,10 +84,13 @@ impl App {
                             }
                         });
                     });
-                    let text = "Anvil adds to these and ticks items off when you ask in a chat. \
-                                Only you change or delete them.";
+                    let text = "Anvil adds to these, ticks items off and sets reminders when you \
+                                ask in a chat. Only you change or delete them.";
                     ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_2)).wrap());
                     ui.add_space(14.0);
+                    self.reminder_list(ui);
+                    ui.label(theme::semibold("Notes").size(15.0));
+                    ui.add_space(4.0);
                     self.new_note(ui, &notes);
                     if self.notes_page.shown.is_empty() && self.notes_page.new.is_none() {
                         let text = "Nothing yet. Ask in a chat, like \"Add milk to my \

@@ -17,6 +17,7 @@ mod layout;
 mod model_setup;
 mod notes;
 mod plugins;
+mod reminders;
 mod talk;
 mod thinking;
 mod web;
@@ -263,6 +264,8 @@ pub struct App {
     /// Your notes and lists (`~/.anvil/notes`), and the page that shows them.
     notes: Option<Notes>,
     notes_page: notes::NotesPage,
+    /// The reminders that are due, and those to come.
+    reminding: reminders::Reminding,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -409,8 +412,10 @@ impl App {
             own,
             memory: Memory::home(),
             about_you: None,
-            notes: Notes::home(),
+            // Tests never touch your own; one that needs some brings its own.
+            notes: if cfg!(test) { None } else { Notes::home() },
             notes_page: Default::default(),
+            reminding: Default::default(),
             config,
             config_error,
             config_path_missing,
@@ -1375,10 +1380,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
         self.poll_plugins();
+        self.check_reminders(&ctx);
         if self.model_setup.is_none() && !self.plugins.open && !self.plugins.modal_open() {
             self.accept_drops(&ctx);
         }
         self.window(ui, &ctx);
+        self.reminder_cards(&ctx);
         self.palette(&ctx);
         self.settings(&ctx);
         self.restore_dialog(&ctx);

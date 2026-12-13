@@ -31,6 +31,8 @@ tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).
 # rt: spawn_blocking, for the repo map's file reading and parsing.
 tokio = { workspace = true, features = ["sync", "rt"] }
+# Reminders: local times, in the system's time zone.
+jiff.workspace = true
 
 [dev-dependencies]
 # A small tool server to test with.

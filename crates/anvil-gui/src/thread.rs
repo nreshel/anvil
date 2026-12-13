@@ -642,6 +642,7 @@ fn note_title(call: &NoteCall) -> String {
         NoteCall::WriteNote { title, .. } => format!("Writing in {}", code(title)),
         NoteCall::ReadNotes { title: Some(title) } => format!("Reading {}", code(title)),
         NoteCall::ReadNotes { title: None } => "Reading the names of your notes".into(),
+        NoteCall::SetReminder { text, at } => format!("Setting a reminder for {at}: {text}"),
     }
 }
 

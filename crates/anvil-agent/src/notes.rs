@@ -8,6 +8,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::reminders::Reminders;
+
 /// The longest name a note may have.
 const TITLE: usize = 80;
 /// The most the assistant adds to a note at once, in characters.
@@ -20,6 +22,8 @@ const NAMED: usize = 15;
 /// The folder of notes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notes {
+    /// Anvil's own folder, where the reminders are too.
+    home: PathBuf,
     folder: PathBuf,
 }
 
@@ -108,8 +112,14 @@ impl Notes {
     /// The ones in `home`, Anvil's own folder.
     pub fn at(home: &Path) -> Self {
         Self {
+            home: home.to_path_buf(),
             folder: home.join("notes"),
         }
+    }
+
+    /// The reminders, kept next to the notes.
+    pub fn reminders(&self) -> Reminders {
+        Reminders::at(&self.home)
     }
 
     /// The ones in `~/.anvil`.
