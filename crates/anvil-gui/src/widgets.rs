@@ -742,26 +742,6 @@ pub fn segmented<T: PartialEq + Copy>(
         .iter()
         .map(|(_, name, _)| measure(ui, name, 12.5, t.text).size().x + 20.0)
         .collect();
-    segments(ui, value, options, widths)
-}
-
-/// Like `segmented`, as wide as there's room for, the options all as wide.
-pub fn segmented_full<T: PartialEq + Copy>(
-    ui: &mut Ui,
-    value: &mut T,
-    options: &[(T, &str, &str)],
-) -> bool {
-    let each = (ui.available_width() - 4.0) / options.len().max(1) as f32;
-    segments(ui, value, options, vec![each; options.len()])
-}
-
-fn segments<T: PartialEq + Copy>(
-    ui: &mut Ui,
-    value: &mut T,
-    options: &[(T, &str, &str)],
-    widths: Vec<f32>,
-) -> bool {
-    let t = theme::of(ui);
     let size = vec2(widths.iter().sum::<f32>() + 4.0, 28.0);
     let (track, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(track, 8.0, t.raised);

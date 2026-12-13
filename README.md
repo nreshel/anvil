@@ -373,8 +373,8 @@ cargo run -p anvil-gui               # the real thing, on the current folder
 
 ### Everyday assistant, or Developer mode
 
-**Developer mode** decides what the window shows. Switch it at the top of the sidebar
-(**Everyday | Developer**), with ⌘K, or in Settings:
+**Developer mode** decides what the window shows. Turn it on or off with its toggle at the top
+of the sidebar, with ⌘K, or in Settings:
 
 - **Off**, Anvil is an everyday assistant. Chats need no project folder: they work in Anvil's
   own folder (`~/.anvil/model-setup/workspace`, where a first start outside a project puts you

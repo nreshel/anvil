@@ -1286,11 +1286,16 @@ fn without_developer_mode_anvil_is_an_everyday_assistant() {
     h.get_by_role_and_label(Role::ComboBox, "Project");
     h.get_by_label("Side panel");
 
-    // Switched off in Settings: what's for developers goes.
+    // Switched off in Settings: what's for developers goes. The sidebar has
+    // the same switch.
     h.state_mut().settings_open = true;
     frames(&mut h, 3);
     h.get_by_label("Verify command");
-    h.get_by_role_and_label(Role::Switch, "Developer mode")
+    let switches = h.query_all_by_role_and_label(Role::Switch, "Developer mode");
+    assert_eq!(switches.count(), 2);
+    h.query_all_by_role_and_label(Role::Switch, "Developer mode")
+        .next_back()
+        .unwrap()
         .click();
     frames(&mut h, 3);
     assert!(!h.state().prefs.developer);
@@ -1553,7 +1558,7 @@ fn due_reminders_pop_up_until_done_or_put_off() {
 }
 
 #[test]
-fn the_sidebar_switches_between_everyday_and_developer() {
+fn the_sidebar_turns_developer_mode_on_and_off() {
     use egui::accesskit::Role;
     let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut h = demo(project.path());
@@ -1561,7 +1566,7 @@ fn the_sidebar_switches_between_everyday_and_developer() {
     frames(&mut h, 3);
     assert!(h.state().prefs.developer);
 
-    h.get_by_role_and_label(Role::RadioButton, "Everyday")
+    h.get_by_role_and_label(Role::Switch, "Developer mode")
         .click();
     frames(&mut h, 3);
     assert!(!h.state().prefs.developer);
@@ -1572,7 +1577,7 @@ fn the_sidebar_switches_between_everyday_and_developer() {
     );
     picture(&mut h, "mode-switch");
 
-    h.get_by_role_and_label(Role::RadioButton, "Developer")
+    h.get_by_role_and_label(Role::Switch, "Developer mode")
         .click();
     frames(&mut h, 3);
     assert!(h.state().prefs.developer);

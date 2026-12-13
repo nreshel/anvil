@@ -320,21 +320,21 @@ impl App {
         ui.add_space(12.0);
         // The mode is always in sight: it changes the whole window.
         let mut developer = self.prefs.developer;
-        let modes = [
-            (
-                false,
-                "Everyday",
-                "An assistant for everyday life: chats, notes, lists and reminders",
-            ),
-            (
-                true,
-                "Developer",
-                "Projects, the coding modes, a sandbox to review, files and a terminal",
-            ),
-        ];
-        if widgets::segmented_full(ui, &mut developer, &modes) {
-            command = Some(Command::ToggleDeveloper);
-        }
+        let help = "On: projects, the coding modes, a sandbox to review, files and a terminal. \
+                    Off: an assistant for everyday life, with notes, lists and reminders.";
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let t = theme::of(ui);
+            let name = RichText::new("Developer mode").size(13.0).color(t.text_2);
+            ui.label(name).on_hover_text(help);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.0);
+                let switch = widgets::switch(ui, &mut developer, "Developer mode");
+                if switch.on_hover_text(help).changed() {
+                    command = Some(Command::ToggleDeveloper);
+                }
+            });
+        });
         ui.add_space(12.0);
         let t = theme::of(ui);
         let shortcut = Command::NewTask.shortcut().unwrap_or_default();
