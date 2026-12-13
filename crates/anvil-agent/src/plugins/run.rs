@@ -697,6 +697,7 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
             ToolCall::Web(WebCall::WebRead { url, .. }) => ("WebFetch", json!({"url": url})),
             ToolCall::Plugin(call) => ("add_plugin", json!(call)),
             ToolCall::Memory(call) => ("remember", json!(call)),
+            ToolCall::Note(note) => (call.name(), json!(note)),
             ToolCall::Extra(call) => {
                 extra = format!("mcp__{}", call.name);
                 (extra.as_str(), json!(call.arguments))

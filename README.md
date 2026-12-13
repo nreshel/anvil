@@ -395,6 +395,13 @@ own. It won't keep a password or a long number such as a card's. Settings shows 
 **About you**: write there what Anvil should know, change or remove any line, or switch
 **Memory** off, and it neither reads nor adds to it.
 
+**Notes and lists.** Without Developer mode, Anvil keeps your notes and lists: one Markdown file
+each, in `~/.anvil/notes/`. A list is a note with lines like `- [ ] Milk`. In a chat, the
+assistant can add items to a list (making it if needed), tick items off, add to a note, and read
+them, without asking first: they're yours, and it never rewrites or deletes anything. **Notes**,
+in the sidebar, shows them all: tick items off, change any note, make a new one, or delete one,
+which moves it to `notes/.deleted/`.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

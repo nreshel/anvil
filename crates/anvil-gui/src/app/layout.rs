@@ -91,7 +91,7 @@ impl App {
         let on_task = self.current.is_some_and(|index| index < self.tasks.len());
         let room = ui.available_width();
         self.narrow = room < THREAD_MIN + PANEL_MIN;
-        if !self.narrow && !self.plugins.open && self.prefs.developer {
+        if !self.narrow && !self.plugins.open && !self.notes_page.open && self.prefs.developer {
             let mut show = *self.panel_shown();
             egui::Panel::right("side-panel")
                 .resizable(true)
@@ -110,6 +110,8 @@ impl App {
             .show(ui, |ui| {
                 if self.plugins.open {
                     self.plugin_page(ui);
+                } else if self.notes_page.open {
+                    self.notes_page(ui);
                 } else if self.narrow && self.panel_over && self.prefs.developer {
                     self.workspace_panel(ui);
                 } else if on_task {
@@ -287,6 +289,9 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
             .show(ui, |ui| {
+                if !self.prefs.developer {
+                    self.notes_link(ui);
+                }
                 self.plugin_link(ui);
                 ui.horizontal(|ui| {
                     let settings = (widgets::atom(Icon::Gear, 15.0), "Settings");
@@ -480,6 +485,7 @@ impl App {
         {
             if select.is_some() {
                 self.plugins.open = false;
+                self.notes_page.open = false;
             }
             if let Some(index) = select
                 && self.current != select

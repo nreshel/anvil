@@ -21,6 +21,7 @@ mod event;
 mod extras;
 mod lookup;
 mod memory;
+mod notes;
 mod plugins;
 mod project;
 mod prompt;
@@ -42,6 +43,7 @@ pub use check::{Condensed, Problem, condense, problems};
 pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
 pub use lookup::look_up;
 pub use memory::Memory;
+pub use notes::{Note, Notes, item, ticked};
 pub use plugins::{
     Always, Choice, Found, Hook, HookRequest, Moment, Origin, Plugin, PluginError, Skill, Standing,
     Store, ToolServer, Unused, Wants, for_conversation, look_in_folder, look_in_git, servers_in,

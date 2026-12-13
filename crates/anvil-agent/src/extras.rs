@@ -17,7 +17,7 @@ use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
 use anvil_tools::{
-    ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall,
+    ExtraCall, MemoryCall, NoteCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -27,6 +27,7 @@ use tokio::task::JoinSet;
 use crate::action::Action;
 use crate::event::{AgentEvent, ServerNews};
 use crate::memory::Memory;
+use crate::notes::Notes;
 use crate::plugins::{self, PluginError, Store};
 use crate::project::Project;
 use crate::running::RunningServers;
@@ -72,6 +73,8 @@ pub(crate) struct Extras {
     look_only: bool,
     /// What the assistant knows about you, which it may add to.
     memory: Option<Memory>,
+    /// Your notes and lists, which the assistant reads and adds to.
+    notes: Option<Notes>,
     servers: Vec<Started>,
     offered: Vec<Offered>,
     /// Where the servers go when the run ends. None: they're closed.
@@ -350,6 +353,11 @@ impl Extras {
         self.memory = memory;
     }
 
+    /// Lets the assistant read, add to and tick off your notes and lists.
+    pub(crate) fn offer_notes(&mut self, notes: Option<Notes>) {
+        self.notes = notes;
+    }
+
     /// What the assistant knows about you, for its system prompt. Empty
     /// without memory.
     pub(crate) fn about_you(&self) -> String {
@@ -365,6 +373,9 @@ impl Extras {
         let mut text = String::new();
         if self.memory.is_some() {
             text.push_str(prompt::REMEMBER);
+        }
+        if let Some(notes) = &self.notes {
+            text.push_str(&prompt::notes(&notes.summary()));
         }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
@@ -411,6 +422,7 @@ impl Extras {
                     call @ (ToolCall::Web(_)
                     | ToolCall::Plugin(_)
                     | ToolCall::Memory(_)
+                    | ToolCall::Note(_)
                     | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
@@ -425,7 +437,9 @@ impl Extras {
         let plugin = plugin.and_then(|_| schema_of::<PluginCall>().ok());
         let memory = self.memory.as_ref();
         let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
-        let schemas = memory.into_iter().chain(web).chain(plugin);
+        let notes = self.notes.as_ref();
+        let notes = notes.and_then(|_| schema_of::<NoteCall>().ok());
+        let schemas = memory.into_iter().chain(notes).chain(web).chain(plugin);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -452,6 +466,11 @@ impl Extras {
         if self.web.is_some() && ["web_search", "web_read"].contains(&name) {
             let call = WebCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Web(call)));
+        }
+        let note_tools = ["add_to_list", "check_off", "write_note", "read_notes"];
+        if self.notes.is_some() && note_tools.contains(&name) {
+            let call = NoteCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Note(call)));
         }
         if self.memory.is_some() && name == "remember" {
             let call = MemoryCall::deserialize(&value).map_err(words)?;
@@ -542,6 +561,23 @@ impl Extras {
                         exit_code: None,
                     }),
                     Err(error) => Err(ToolError::Rejected(error.to_string())),
+                });
+            }
+            ToolCall::Note(call) => {
+                let notes = self.notes.as_ref()?;
+                let done = match call {
+                    NoteCall::AddToList { list, items } => notes.add_to_list(list, items),
+                    NoteCall::CheckOff { list, items } => notes.check_off(list, items),
+                    NoteCall::WriteNote { title, text } => notes.write(title, text),
+                    NoteCall::ReadNotes { title } => notes.read(title.as_deref()),
+                };
+                return Some(match done {
+                    Ok((summary, text)) => Ok(ToolOutput {
+                        summary,
+                        text,
+                        exit_code: None,
+                    }),
+                    Err(why) => Err(ToolError::Rejected(why)),
                 });
             }
             ToolCall::Memory(MemoryCall::Remember { fact }) => {

@@ -11,7 +11,7 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{ExtraCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -315,6 +315,7 @@ impl Thread {
                         ToolCall::Web(WebCall::WebSearch { query }) => {
                             format!("{} {}", call.name(), code(query))
                         }
+                        ToolCall::Note(note) => note_title(note),
                         _ => describe_call(&call),
                     },
                     detail: String::new(),
@@ -629,6 +630,21 @@ fn code(text: &str) -> String {
 }
 
 /// A plugin's tool and what it was given: "Get time `city: Delft`".
+/// What the assistant does with your notes, while it does it.
+fn note_title(call: &NoteCall) -> String {
+    match call {
+        NoteCall::AddToList { list, items } => {
+            format!("Adding to {}: {}", code(list), items.join(", "))
+        }
+        NoteCall::CheckOff { list, items } => {
+            format!("Ticking off on {}: {}", code(list), items.join(", "))
+        }
+        NoteCall::WriteNote { title, .. } => format!("Writing in {}", code(title)),
+        NoteCall::ReadNotes { title: Some(title) } => format!("Reading {}", code(title)),
+        NoteCall::ReadNotes { title: None } => "Reading the names of your notes".into(),
+    }
+}
+
 fn used(call: &ExtraCall) -> String {
     match arguments(call).as_str() {
         "" => call.title.clone(),

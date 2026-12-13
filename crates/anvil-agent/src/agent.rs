@@ -31,6 +31,7 @@ use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
 use crate::memory::Memory;
+use crate::notes::Notes;
 use crate::plugins::{self, Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
@@ -161,6 +162,8 @@ pub struct Agent<B> {
     skills: String,
     /// For the assistant: what it knows about you.
     memory: Option<Memory>,
+    /// For the assistant: your notes and lists.
+    notes: Option<Notes>,
 }
 
 /// What the verify command said.
@@ -229,6 +232,7 @@ impl<B: Backend> Agent<B> {
             assistant: false,
             skills: String::new(),
             memory: None,
+            notes: None,
         }
     }
 
@@ -283,6 +287,13 @@ impl<B: Backend> Agent<B> {
     /// once you say yes. Only the assistant uses it.
     pub fn with_memory(mut self, memory: Option<Memory>) -> Self {
         self.memory = memory;
+        self
+    }
+
+    /// Your notes and lists: the assistant reads them, adds to them and
+    /// ticks items off, without asking. Only the assistant uses them.
+    pub fn with_notes(mut self, notes: Option<Notes>) -> Self {
+        self.notes = notes;
         self
     }
 
@@ -380,6 +391,7 @@ impl<B: Backend> Agent<B> {
             .offer_plugins(self.store.take(), texts, !writable);
         if self.assistant {
             self.extras.offer_memory(self.memory.take());
+            self.extras.offer_notes(self.notes.take());
         }
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
@@ -1317,6 +1329,9 @@ impl<B: Backend> Agent<B> {
             }
             // It changes what the model is told from now on, in other tasks too.
             (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
+            // Your own notes, kept by Anvil: it reads, adds and ticks off,
+            // and only you rewrite or delete.
+            (_, ToolCall::Note(_)) => false,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.

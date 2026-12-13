@@ -211,6 +211,7 @@ impl Manager {
 impl App {
     pub(super) fn show_plugins(&mut self) {
         self.plugins.open = true;
+        self.notes_page.open = false;
         self.plugins.selected = None;
         self.plugins.refresh();
     }
@@ -561,6 +562,7 @@ impl App {
                             }
                             self.current = Some(i);
                             self.plugins.open = false;
+                            self.notes_page.open = false;
                             self.panel_over = false;
                         }
                         if let Some(plugin) = selected {
@@ -643,6 +645,7 @@ impl App {
         self.registry_servers(ui);
         if ui.button("Back to chat").clicked() {
             self.plugins.open = false;
+            self.notes_page.open = false;
         }
     }
 

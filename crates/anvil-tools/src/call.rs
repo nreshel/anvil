@@ -84,7 +84,7 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last four aren't in this type's schema, and serde never reads
+    // `skip`: the last five aren't in this type's schema, and serde never reads
     // one. A run offers them only if you switched them on (or ask for a plugin);
     // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
@@ -93,6 +93,8 @@ pub enum ToolCall {
     Plugin(PluginCall),
     #[serde(skip)]
     Memory(MemoryCall),
+    #[serde(skip)]
+    Note(NoteCall),
     #[serde(skip)]
     Extra(ExtraCall),
 }
@@ -119,6 +121,7 @@ impl Serialize for ToolCall {
             Self::Web(call) => return call.serialize(serializer),
             Self::Plugin(call) => return call.serialize(serializer),
             Self::Memory(call) => return call.serialize(serializer),
+            Self::Note(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
         };
         let mut call = Map::new();
@@ -185,6 +188,43 @@ pub enum MemoryCall {
     },
 }
 
+/// The user's notes and lists, kept in Anvil.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NoteCall {
+    /// Add items to one of the user's lists. A list that isn't there yet is made.
+    AddToList {
+        /// The list's name, like "Groceries".
+        list: String,
+        /// The items, each one short, like "Milk".
+        #[schemars(length(min = 1))]
+        items: Vec<String>,
+    },
+    /// Tick items off one of the user's lists.
+    CheckOff {
+        /// The list's name.
+        list: String,
+        /// The items to tick off, as they are on the list.
+        #[schemars(length(min = 1))]
+        items: Vec<String>,
+    },
+    /// Add text to the end of one of the user's notes. A note that isn't
+    /// there yet is made.
+    WriteNote {
+        /// The note's name, like "Gift ideas".
+        title: String,
+        /// What to add, in Markdown.
+        text: String,
+    },
+    /// Show one of the user's notes or lists. Leave out the title for the
+    /// names of all of them.
+    ReadNotes {
+        /// The note's or list's name.
+        #[serde(default, deserialize_with = "empty_as_none")]
+        title: Option<String>,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -214,6 +254,10 @@ impl ToolCall {
             Self::Web(WebCall::WebRead { .. }) => "web_read",
             Self::Plugin(PluginCall::AddPlugin { .. }) => "add_plugin",
             Self::Memory(MemoryCall::Remember { .. }) => "remember",
+            Self::Note(NoteCall::AddToList { .. }) => "add_to_list",
+            Self::Note(NoteCall::CheckOff { .. }) => "check_off",
+            Self::Note(NoteCall::WriteNote { .. }) => "write_note",
+            Self::Note(NoteCall::ReadNotes { .. }) => "read_notes",
             Self::Extra(call) => &call.name,
         }
     }
@@ -296,6 +340,20 @@ impl ToolCall {
                 require_text("instructions", instructions)
             }
             Self::Memory(MemoryCall::Remember { fact }) => require_text("fact", fact),
+            Self::Note(
+                NoteCall::AddToList { list, items } | NoteCall::CheckOff { list, items },
+            ) => {
+                require_text("list", list)?;
+                if items.iter().all(|item| item.trim().is_empty()) {
+                    return Err("items must not be empty".into());
+                }
+                Ok(())
+            }
+            Self::Note(NoteCall::WriteNote { title, text }) => {
+                require_text("title", title)?;
+                require_text("text", text)
+            }
+            Self::Note(NoteCall::ReadNotes { .. }) => Ok(()),
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
         }

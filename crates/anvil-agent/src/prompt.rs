@@ -91,6 +91,16 @@ pub const REMEMBER: &str = "\n- remember keeps one short fact about the user for
      will still matter next week: what they like, who's who, what they're working toward. Not \
      for passing things, and never for passwords or numbers to keep safe.";
 
+/// The assistant's notes and lists, as tools. `names`: the ones there are.
+pub fn notes(names: &str) -> String {
+    format!(
+        "\n- The user keeps notes and lists in Anvil. add_to_list adds items to a list (a new \
+         one is made if needed), check_off ticks items off, write_note adds to a note, and \
+         read_notes shows one, or the names of all. Use them when the user asks to keep, add, \
+         tick off or look up something of theirs. Their notes and lists now: {names}."
+    )
+}
+
 /// After `remember`.
 pub fn remembered(fact: &str) -> String {
     format!("Saved for later chats: {fact}")

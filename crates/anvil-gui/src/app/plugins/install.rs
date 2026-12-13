@@ -529,6 +529,7 @@ impl App {
         self.focus_composer = true;
         self.plugins.example = None;
         self.plugins.open = false;
+        self.notes_page.open = false;
     }
 }
 

@@ -15,6 +15,7 @@ mod drafts;
 mod files;
 mod layout;
 mod model_setup;
+mod notes;
 mod plugins;
 mod talk;
 mod thinking;
@@ -24,7 +25,8 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anvil_agent::{
-    Agent, AgentError, AgentEvent, Approval, Memory, Outcome, RunningServers, Sandbox, Settings,
+    Agent, AgentError, AgentEvent, Approval, Memory, Notes, Outcome, RunningServers, Sandbox,
+    Settings,
 };
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
@@ -258,6 +260,9 @@ pub struct App {
     memory: Option<Memory>,
     /// It, as Settings shows it while it's open.
     about_you: Option<String>,
+    /// Your notes and lists (`~/.anvil/notes`), and the page that shows them.
+    notes: Option<Notes>,
+    notes_page: notes::NotesPage,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -404,6 +409,8 @@ impl App {
             own,
             memory: Memory::home(),
             about_you: None,
+            notes: Notes::home(),
+            notes_page: Default::default(),
             config,
             config_error,
             config_path_missing,
@@ -549,6 +556,8 @@ impl App {
     pub(super) fn set_developer(&mut self, on: bool) {
         self.prefs.developer = on;
         if on {
+            // The notes are the assistant's.
+            self.notes_page.open = false;
             return;
         }
         match self.own_folder() {
@@ -567,6 +576,7 @@ impl App {
 
     fn open_project(&mut self, path: PathBuf) {
         self.plugins.open = false;
+        self.notes_page.open = false;
         if !path.is_dir() {
             self.error = Some(format!("{} is not a folder", path.display()));
             return;
@@ -644,6 +654,7 @@ impl App {
             self.workspace.on_new_chat = shown;
         }
         self.plugins.open = false;
+        self.notes_page.open = false;
         self.current = None;
         self.panel_over = false;
     }
@@ -883,6 +894,7 @@ impl App {
         let source = project.clone();
         let memory = self.memory.clone();
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
+        let lists = self.notes.clone().filter(|_| !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -982,6 +994,7 @@ impl App {
                 .with_store(new_plugins)
                 .with_running(servers)
                 .with_memory(memory)
+                .with_notes(lists)
                 .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
@@ -1235,6 +1248,7 @@ impl App {
                 self.settings_open = false;
             } else if self.plugins.open {
                 self.plugins.open = false;
+                self.notes_page.open = false;
             } else if !self.leaves_field(ctx) {
                 self.run(Command::Stop, ctx);
             }

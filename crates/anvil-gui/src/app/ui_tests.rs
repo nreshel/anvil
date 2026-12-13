@@ -1433,3 +1433,69 @@ fn anvil_asks_before_it_remembers_and_settings_shows_what_it_knows() {
     frames(&mut h, 3);
     assert!(h.query_by_role_and_label(Role::Switch, "Memory").is_none());
 }
+
+#[test]
+fn the_notes_page_ticks_off_writes_and_deletes() {
+    use anvil_agent::Notes;
+    use egui::accesskit::Role;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notes = Notes::at(home.path());
+    let items = ["Milk".to_string(), "Eggs".to_string()];
+    notes.add_to_list("Groceries", &items).unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().notes = Some(notes.clone());
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+
+    h.get_by_role_and_label(Role::Button, "Notes").click();
+    frames(&mut h, 3);
+    h.get_by_label("Notes and lists");
+    h.get_by_label("2 of 2 to do");
+    h.get_by_role_and_label(Role::CheckBox, "Milk").click();
+    frames(&mut h, 3);
+    let groceries = home.path().join("notes/groceries.md");
+    let text = std::fs::read_to_string(&groceries).unwrap();
+    assert_eq!(text, "# Groceries\n\n- [x] Milk\n- [ ] Eggs\n");
+    h.get_by_label("1 of 2 to do");
+
+    // A new note opens to be written in, and what you write is kept.
+    h.get_by_label("New note").click();
+    frames(&mut h, 3);
+    h.get_by_role_and_label(Role::TextInput, "New note's name")
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "New note's name")
+        .type_text("Gift ideas");
+    frames(&mut h, 2);
+    h.get_by_label("Create").click();
+    frames(&mut h, 3);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Text of Gift ideas")
+        .focus();
+    h.run();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Text of Gift ideas")
+        .type_text("A scarf for Dana.");
+    frames(&mut h, 3);
+    picture(&mut h, "notes-page");
+    h.get_by_label("Done").click();
+    frames(&mut h, 3);
+    let ideas = notes.find("Gift ideas").unwrap();
+    assert_eq!(ideas.body, "A scarf for Dana.");
+
+    // Deleting asks, then moves it aside.
+    h.get_by_label("Delete Groceries").click();
+    frames(&mut h, 3);
+    h.get_by_label_contains("It goes to the .deleted folder");
+    h.get_by_role_and_label(Role::Button, "Delete").click();
+    frames(&mut h, 3);
+    assert!(!groceries.exists());
+    assert!(home.path().join("notes/.deleted/groceries.md").exists());
+    assert!(h.query_by_label("Groceries").is_none());
+
+    // A chat leaves the page; Developer mode has no notes.
+    h.state_mut().set_developer(true);
+    frames(&mut h, 3);
+    assert!(!h.state().notes_page.open);
+    assert!(h.query_by_role_and_label(Role::Button, "Notes").is_none());
+}

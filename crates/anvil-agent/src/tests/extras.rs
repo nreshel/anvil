@@ -908,3 +908,51 @@ fn offered_any(run: &Run) -> bool {
         .iter()
         .any(|request| request.output != anvil_llm::Output::Text)
 }
+
+#[tokio::test]
+async fn the_assistant_keeps_your_lists_without_asking() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = crate::Notes::at(home.path());
+    notes.write("Gift ideas", "A scarf.").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(vec![
+        says(r#"{"tool": "add_to_list", "list": "Groceries", "items": ["Milk", "Eggs"]}"#),
+        says(r#"{"tool": "answer"}"#),
+        says("Added milk and eggs."),
+    ]);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_notes(Some(notes.clone()))
+        .as_assistant(true);
+    let run = listen(agent, "Put milk and eggs on my shopping", requests, yes()).await;
+    // No question: it's your own list, and nothing is lost.
+    assert_eq!(
+        run.log,
+        [
+            "step 1 add_to_list",
+            "result add_to_list ok",
+            "step 2 done",
+            "done Finished { summary: \"Added milk and eggs.\" }",
+        ]
+    );
+    assert_eq!(
+        offered(&run, 0),
+        [
+            "add_to_list",
+            "check_off",
+            "write_note",
+            "read_notes",
+            "answer"
+        ]
+    );
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("Their notes and lists now: Gift ideas."),
+        "{system}"
+    );
+    assert!(run.told(1).contains("Groceries:\n- [ ] Milk\n- [ ] Eggs"));
+    assert_eq!(notes.find("Groceries").unwrap().items(), (2, 2));
+}
