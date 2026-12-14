@@ -443,6 +443,15 @@ Developer mode is off, one at a time, after any chat that's running. One up to 1
 Mac slept, or Anvil was closed) still runs; one later than that is missed this time. The Notes
 page lists them, with when each runs next, to pause, go on with or delete.
 
+**In the menu bar.** On a Mac, closing the window hides it, and Anvil stays in the menu bar (a
+hammer), out of the Dock: scheduled tasks still start, and reminders still pop up. A notification
+says when a scheduled task is done, with the start of its answer, or when it needs you; clicking
+it opens Anvil. The icon's menu says what Anvil is doing, or does next, with **Open Anvil** and
+**Quit Anvil**; ⌘Q quits too (asking first about unsaved edits). Hidden with nothing running for
+10 minutes, Anvil closes the model it started, to give back the memory; the next chat opens it
+again. Settings → In the background → **Stay in the menu bar** turns it off, and closing the
+window quits, as before.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

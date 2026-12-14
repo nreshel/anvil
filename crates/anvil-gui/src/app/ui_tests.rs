@@ -1854,3 +1854,74 @@ fn anvil_asks_before_it_schedules_a_task_and_runs_it_when_its_due() {
     assert!(h.query_by_label("Tidy my Downloads").is_none());
     assert_eq!(notes.schedules().all().len(), 2);
 }
+
+/// Closes the window, as its red button does.
+fn close_window(h: &mut Harness<'_, App>) {
+    let window = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    window.or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    // The event stays in the harness's input: a real window sends it once.
+    let window = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    window.or_default().events.clear();
+    frames(h, 2);
+}
+
+#[test]
+fn closing_the_window_hides_it_and_scheduled_tasks_still_start() {
+    use anvil_agent::{Notes, seconds_now};
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notes = Notes::at(home.path());
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().notes = Some(notes.clone());
+    h.state_mut().set_developer(false);
+    // As if its icon were in the menu bar: tests put none there.
+    h.state_mut().can_stay = true;
+    frames(&mut h, 3);
+    assert_eq!(h.state().menu_line(), "Nothing scheduled");
+
+    close_window(&mut h);
+    assert!(h.state().hidden(), "the close button hides it");
+    assert!(!h.state().quit && h.state().ask.is_none());
+
+    // Hidden, a scheduled task still starts, and says when it's done.
+    let soon = seconds_now() - 5;
+    let file = format!(
+        r#"[{{"id": 4, "task": "Plan my week", "repeat": "daily", "time": "09:00", "next": {soon}}}]"#
+    );
+    std::fs::write(home.path().join("schedules.json"), file).unwrap();
+    wait_for(&mut h, "the scheduled chat", |h| h.state().tasks.len() == 1);
+    assert_eq!(h.state().tasks[0].scheduled, Some(4));
+    assert_eq!(h.state().menu_line(), "Working on: Plan my week");
+    h.state_mut().tasks[0].stop();
+    wait_for(&mut h, "its notification", |h| h.state().tasks[0].told.done);
+    assert!(h.state().menu_line().starts_with("Next: Plan my week, "));
+
+    // Shown again; then Quit closes it for good.
+    let ctx = h.ctx.clone();
+    h.state_mut().show(&ctx);
+    frames(&mut h, 2);
+    assert!(!h.state().hidden());
+    h.state_mut().leaving = true;
+    close_window(&mut h);
+    assert!(!h.state().hidden(), "Quit doesn't hide it");
+    assert!(h.state().ask.is_none(), "nothing unsaved to ask about");
+
+    // Off in Settings: the close button quits, as before.
+    h.state_mut().leaving = false;
+    h.state_mut().settings_open = true;
+    frames(&mut h, 3);
+    if cfg!(target_os = "macos") {
+        h.get_by_role_and_label(egui::accesskit::Role::Switch, "Stay in the menu bar")
+            .click();
+        frames(&mut h, 2);
+        picture(&mut h, "menu-bar-setting");
+    } else {
+        h.state_mut().prefs.menu_bar = false;
+    }
+    assert!(!h.state().prefs.menu_bar && !h.state().stays());
+    h.state_mut().settings_open = false;
+    close_window(&mut h);
+    assert!(!h.state().hidden());
+}

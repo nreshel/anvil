@@ -9,7 +9,9 @@
 //! `layout` (the window's parts), `workspace` (the side panel), `files` (its
 //! Files and Setup tabs) and `dialogs` (Ctrl+K, Settings, questions).
 
+pub use background::Told;
 pub use drafts::Draft;
+mod background;
 mod dialogs;
 mod drafts;
 mod email;
@@ -146,8 +148,13 @@ pub struct Prefs {
     /// The assistant reads what it knows about you, and may add to it.
     #[serde(default = "remember_by_default")]
     pub remember: bool,
+    /// On a Mac, closing the window hides it, and Anvil stays in the menu
+    /// bar.
+    #[serde(default = "remember_by_default")]
+    pub menu_bar: bool,
 }
 
+/// On unless you turn it off.
 fn remember_by_default() -> bool {
     true
 }
@@ -183,6 +190,7 @@ impl Default for Prefs {
             email: Default::default(),
             developer: false,
             remember: true,
+            menu_bar: true,
         }
     }
 }
@@ -306,6 +314,14 @@ pub struct App {
     after: Option<(usize, After)>,
     /// You said to close the window, unsaved edits or not.
     quit: bool,
+    /// You chose Quit (⌘Q, or in the menu bar): closing the window quits.
+    leaving: bool,
+    /// The window is hidden, and Anvil is in the menu bar.
+    hidden: Option<background::Hidden>,
+    /// Anvil can stay in the menu bar: its icon is there.
+    can_stay: bool,
+    #[cfg(target_os = "macos")]
+    menu_bar: Option<crate::macos::menu_bar::MenuBar>,
     /// The project's files, for @ suggestions.
     files: Vec<String>,
     project_skills: Vec<anvil_agent::Skill>,
@@ -461,6 +477,11 @@ impl App {
             ask: None,
             after: None,
             quit: false,
+            leaving: false,
+            hidden: None,
+            can_stay: false,
+            #[cfg(target_os = "macos")]
+            menu_bar: None,
             files: Vec::new(),
             files_job: None,
             project_skills: Vec::new(),
@@ -535,6 +556,8 @@ impl App {
         if let Some(problem) = problem {
             app.error = Some(format!("{:#}", anyhow::Error::from(problem)));
         }
+        #[cfg(target_os = "macos")]
+        app.menu_bar_as_set();
         app
     }
 
@@ -1182,16 +1205,27 @@ impl App {
         });
     }
 
-    /// The window is about to close: not with unsaved edits, unless you say
-    /// so.
+    /// The window is about to close. Anvil staying in the menu bar, it
+    /// hides instead, unless you chose Quit. Not with unsaved edits, unless
+    /// you say so.
     fn closing(&mut self, ctx: &egui::Context) {
         let closing = ctx.input(|input| input.viewport().close_requested());
-        if closing
-            && !self.quit
-            && (!self.unsaved(|_| true).is_empty() || self.plugins.dirty_file().is_some())
-        {
+        if !closing || self.quit {
+            return;
+        }
+        if self.stays() && !self.leaving {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.hide(ctx);
+            return;
+        }
+        if !self.unsaved(|_| true).is_empty() || self.plugins.dirty_file().is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.ask = Some(Ask::Quit);
+            // Not quitting after all: the close button hides it again.
+            self.leaving = false;
+            if self.hidden() {
+                self.show(ctx);
+            }
         }
     }
 
@@ -1392,22 +1426,28 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// What goes on while the window is hidden too: the chats' runs,
+    /// reminders and scheduled tasks, and closing.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background(ctx);
+        self.poll();
+        self.closing(ctx);
+        self.check_reminders(ctx);
+        self.check_schedules(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.model_setup.is_none() {
             self.shortcuts(&ctx);
         }
-        self.poll();
         self.sync_drafts(&ctx);
         self.go_on(&ctx);
-        self.closing(&ctx);
         let soon = |task: &Task| task.stopping() || task.review.unsettled();
         if self.after.is_some() || self.tasks.iter().any(soon) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
         self.poll_plugins();
-        self.check_reminders(&ctx);
-        self.check_schedules(&ctx);
         if self.model_setup.is_none() && !self.plugins.open && !self.plugins.modal_open() {
             self.accept_drops(&ctx);
         }

@@ -108,6 +108,7 @@ impl App {
             schedule.when()
         );
         task.thread.items.push(Item::Note(note));
+        task.scheduled = Some(schedule.id);
         task.append_turn(None, turn);
         self.tasks.push(task);
         if self.current.is_none() {

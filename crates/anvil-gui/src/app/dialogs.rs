@@ -445,6 +445,22 @@ impl App {
             }
         });
 
+        #[cfg(target_os = "macos")]
+        {
+            ui.add_space(14.0);
+            widgets::section(ui, "In the background");
+            ui.add_space(6.0);
+            let mut on = self.prefs.menu_bar;
+            let help = "Closing the window keeps Anvil running, for schedules and reminders";
+            setting(ui, "Stay in the menu bar", help, |ui| {
+                widgets::switch(ui, &mut on, "Stay in the menu bar");
+            });
+            if on != self.prefs.menu_bar {
+                self.prefs.menu_bar = on;
+                self.menu_bar_as_set();
+            }
+        }
+
         ui.add_space(14.0);
         widgets::section(ui, "Developer mode");
         ui.add_space(6.0);

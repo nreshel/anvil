@@ -40,32 +40,232 @@ fn settings_in(dir: &Path, has_model: impl Fn(&Config) -> bool) -> Option<PathBu
     Some(path)
 }
 
-/// The menu's Quit (⌘Q) ends the app at once, so nobody would ask about unsaved
-/// edits. Now it closes the window, as its red button does, and that asks.
-/// Quitting from the Dock still doesn't.
+/// Anvil's icon in the menu bar, its menu, and the app menu's Quit. What you
+/// choose there is read by the window in its next pass, even while it's
+/// hidden.
 #[cfg(target_os = "macos")]
-pub fn quit_like_the_close_button() {
-    use objc2::{MainThreadMarker, sel};
+pub mod menu_bar {
+    use std::cell::OnceCell;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU8, Ordering};
 
-    let Some(main_thread) = MainThreadMarker::new() else {
-        return;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject, Sel};
+    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSImage, NSMenu, NSMenuItem, NSStatusBar,
+        NSStatusItem, NSVariableStatusItemLength,
     };
-    let app = objc2_app_kit::NSApplication::sharedApplication(main_thread);
-    let menu = app
-        .mainMenu()
-        .filter(|bar| bar.numberOfItems() > 0)
-        .and_then(|bar| bar.itemAtIndex(0)?.submenu());
-    let Some(menu) = menu else {
-        return;
-    };
-    for index in 0..menu.numberOfItems() {
-        if let Some(item) = menu.itemAtIndex(index)
-            && item.action() == Some(sel!(terminate:))
-        {
-            // SAFETY: every window has `performClose:`, and it takes what a
-            // menu item sends.
-            unsafe { item.setAction(Some(sel!(performClose:))) };
+    use objc2_foundation::{NSObjectProtocol, NSString};
+
+    /// What you chose last: 0 nothing, then [`Choice`]'s.
+    static CHOSEN: AtomicU8 = AtomicU8::new(0);
+    /// Wakes the window, to read it.
+    static WAKE: OnceLock<egui::Context> = OnceLock::new();
+
+    thread_local! {
+        /// Menu items don't keep their target: this does, for as long as
+        /// Anvil runs.
+        static TARGET: OnceCell<Retained<Target>> = const { OnceCell::new() };
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Choice {
+        Open = 1,
+        Quit = 2,
+    }
+
+    /// What you chose in a menu since the last time this was asked.
+    pub fn chosen() -> Option<Choice> {
+        match CHOSEN.swap(0, Ordering::SeqCst) {
+            1 => Some(Choice::Open),
+            2 => Some(Choice::Quit),
+            _ => None,
         }
+    }
+
+    fn choose(choice: Choice) {
+        CHOSEN.store(choice as u8, Ordering::SeqCst);
+        if let Some(ctx) = WAKE.get() {
+            ctx.request_repaint();
+        }
+    }
+
+    define_class!(
+        // SAFETY: NSObject has no rules for subclasses, and Target has no
+        // Drop.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "AnvilMenuTarget"]
+        struct Target;
+
+        impl Target {
+            #[unsafe(method(openAnvil:))]
+            fn open_anvil(&self, _sender: Option<&AnyObject>) {
+                choose(Choice::Open);
+            }
+
+            #[unsafe(method(quitAnvil:))]
+            fn quit_anvil(&self, _sender: Option<&AnyObject>) {
+                choose(Choice::Quit);
+            }
+        }
+
+        unsafe impl NSObjectProtocol for Target {}
+    );
+
+    impl Target {
+        fn new(main_thread: MainThreadMarker) -> Retained<Self> {
+            let this = Self::alloc(main_thread).set_ivars(());
+            // SAFETY: NSObject's init, on a new object.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+
+    /// The one target, made the first time.
+    fn target(main_thread: MainThreadMarker) -> Retained<Target> {
+        TARGET.with(|cell| cell.get_or_init(|| Target::new(main_thread)).clone())
+    }
+
+    /// Sets up what you choose, for `ctx`'s window. The app menu's Quit (⌘Q)
+    /// ended the app at once, so nobody would ask about unsaved edits, and
+    /// it would close what stays in the menu bar too: now the window reads
+    /// it, and asks. Quitting from the Dock still doesn't.
+    pub fn start(ctx: &egui::Context) {
+        let _ = WAKE.set(ctx.clone());
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(main_thread);
+        let menu = app
+            .mainMenu()
+            .filter(|bar| bar.numberOfItems() > 0)
+            .and_then(|bar| bar.itemAtIndex(0)?.submenu());
+        let Some(menu) = menu else {
+            return;
+        };
+        let target = target(main_thread);
+        for index in 0..menu.numberOfItems() {
+            if let Some(item) = menu.itemAtIndex(index)
+                && item.action() == Some(sel!(terminate:))
+            {
+                // SAFETY: the target has `quitAnvil:`, and it's kept.
+                unsafe {
+                    item.setAction(Some(sel!(quitAnvil:)));
+                    item.setTarget(Some(&target));
+                }
+            }
+        }
+    }
+
+    /// The icon in the menu bar, while it's there.
+    pub struct MenuBar {
+        item: Retained<NSStatusItem>,
+        /// The menu's first line: what Anvil does, or does next.
+        status: Retained<NSMenuItem>,
+        said: String,
+    }
+
+    impl MenuBar {
+        /// Puts the icon in the menu bar. None off the main thread.
+        pub fn new() -> Option<Self> {
+            let main_thread = MainThreadMarker::new()?;
+            let bar = NSStatusBar::systemStatusBar();
+            let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+            if let Some(button) = item.button(main_thread) {
+                let name = NSString::from_str("hammer");
+                let about = NSString::from_str("Anvil");
+                let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &name,
+                    Some(&about),
+                );
+                if let Some(image) = &image {
+                    image.setTemplate(true);
+                }
+                button.setImage(image.as_deref());
+                button.setToolTip(Some(&about));
+            }
+            let target = target(main_thread);
+            let menu = NSMenu::new(main_thread);
+            menu.setAutoenablesItems(false);
+            let status = entry(main_thread, "Anvil", None, &target);
+            status.setEnabled(false);
+            menu.addItem(&status);
+            menu.addItem(&NSMenuItem::separatorItem(main_thread));
+            let open = Some(sel!(openAnvil:));
+            menu.addItem(&entry(main_thread, "Open Anvil", open, &target));
+            let quit = Some(sel!(quitAnvil:));
+            menu.addItem(&entry(main_thread, "Quit Anvil", quit, &target));
+            item.setMenu(Some(&menu));
+            Some(Self {
+                item,
+                status,
+                said: String::new(),
+            })
+        }
+
+        /// The menu's first line.
+        pub fn say(&mut self, text: &str) {
+            if self.said != text {
+                self.status.setTitle(&NSString::from_str(text));
+                self.said = text.to_string();
+            }
+        }
+    }
+
+    impl Drop for MenuBar {
+        fn drop(&mut self) {
+            NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        }
+    }
+
+    fn entry(
+        main_thread: MainThreadMarker,
+        title: &str,
+        action: Option<Sel>,
+        target: &Target,
+    ) -> Retained<NSMenuItem> {
+        let none = NSString::new();
+        // SAFETY: the target has each action, and it's kept.
+        unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(main_thread),
+                &NSString::from_str(title),
+                action,
+                &none,
+            );
+            if action.is_some() {
+                item.setTarget(Some(target));
+            }
+            item
+        }
+    }
+
+    /// In the Dock and the app switcher, and in front, while the window is
+    /// shown; out of both while it's hidden, as other menu bar apps are.
+    pub fn show_in_dock(shown: bool) {
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(main_thread);
+        if shown {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+            if objc2::available!(macos = 14.0) {
+                app.activate();
+            } else {
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+            }
+        } else {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            app.deactivate();
+        }
+    }
+
+    /// Whether Anvil is the app in front: you clicked its notification, say.
+    pub fn in_front() -> bool {
+        MainThreadMarker::new()
+            .is_some_and(|main_thread| NSApplication::sharedApplication(main_thread).isActive())
     }
 }
 
@@ -132,6 +332,22 @@ pub mod notify {
             }
         });
         center.addNotificationRequest_withCompletionHandler(&request, Some(&added));
+    }
+
+    /// Shows `text` now, under `title`. One with the same `id` is replaced.
+    pub fn tell(id: &str, title: &str, text: &str) {
+        let Some(center) = center() else {
+            return;
+        };
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str(title));
+        content.setBody(&NSString::from_str(text));
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        let content: &UNNotificationContent = &content;
+        let id = NSString::from_str(&format!("anvil-{id}"));
+        let request =
+            UNNotificationRequest::requestWithIdentifier_content_trigger(&id, content, None);
+        center.addNotificationRequest_withCompletionHandler(&request, None);
     }
 
     /// Takes back reminder `id`: still to come, or shown already.

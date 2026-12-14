@@ -94,6 +94,10 @@ pub struct Task {
     pub reads_only: bool,
     /// The thread's drawing state (the heights of its items).
     pub view: crate::view::ThreadView,
+    /// Started by the scheduled task with this id, not by you.
+    pub scheduled: Option<u64>,
+    /// What its notifications said already.
+    pub told: crate::app::Told,
 }
 
 impl Task {
@@ -149,6 +153,8 @@ impl Task {
             reads_only: false,
             view: Default::default(),
             draft: Draft::default(),
+            scheduled: None,
+            told: Default::default(),
         }
     }
 
@@ -258,6 +264,8 @@ impl Task {
             reads_only: false,
             view: Default::default(),
             draft: saved.draft,
+            scheduled: None,
+            told: Default::default(),
         }
     }
 

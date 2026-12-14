@@ -123,12 +123,20 @@ egui = { version = "0.38.0", default-features = false, features = ["monochrome_e
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSImage",
     "NSMenu",
     "NSMenuItem",
     "NSResponder",
     "NSRunningApplication",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
     "NSWorkspace",
     "libc",
+    "objc2-core-foundation",
 ] }
 # Reminders: the system's time zone, and the local times the model writes. rmcp uses it too.
 jiff = "1.1.1"

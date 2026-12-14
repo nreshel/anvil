@@ -96,7 +96,7 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "macos")]
-            macos::quit_like_the_close_button();
+            macos::menu_bar::start(&cc.egui_ctx);
             Ok(Box::new(app::App::new(cc, app, runtime)))
         }),
     );
