@@ -434,6 +434,15 @@ doesn't know, you give its server too. It never sends email: "Say yes to Amy" op
 (**Open this draft?**) in Gmail in your browser, or in your mail app for other accounts, and you
 press Send. Without an account, it still writes drafts.
 
+**Scheduled tasks.** Ask "Every Monday at 9, plan my week from my calendar and lists", and the
+assistant asks first (**Let Anvil do this on its own?**), then keeps it in
+`~/.anvil/schedules.json`: once, every day, on weekdays or on set days of the week. When it's due,
+Anvil starts it as a new chat beside the one you're in, as if you'd asked. It still asks before
+it changes anything, so a run that needs you waits for you. They run while Anvil is open and
+Developer mode is off, one at a time, after any chat that's running. One up to 12 hours late (the
+Mac slept, or Anvil was closed) still runs; one later than that is missed this time. The Notes
+page lists them, with when each runs next, to pause, go on with or delete.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

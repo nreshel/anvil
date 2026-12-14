@@ -239,6 +239,50 @@ pub enum NoteCall {
         /// When, in the user's local time, as YYYY-MM-DD HH:MM.
         at: String,
     },
+    /// Have Anvil do something on its own at a time, once or again and
+    /// again, like planning the week every Monday at 09:00. Anvil asks the
+    /// user first.
+    ScheduleTask {
+        /// What to do, as the user would ask it, like "Plan my week from my
+        /// calendar and lists".
+        task: String,
+        /// once, daily, weekdays (Monday to Friday) or weekly.
+        repeat: Repeat,
+        /// The time, as HH:MM in the user's local time.
+        time: String,
+        /// For once: the day, as YYYY-MM-DD.
+        #[serde(default, deserialize_with = "empty_as_none")]
+        date: Option<String>,
+        /// For weekly: the days.
+        #[serde(default)]
+        days: Vec<Day>,
+    },
+}
+
+/// How often a scheduled task runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Repeat {
+    Once,
+    Daily,
+    /// Monday to Friday.
+    Weekdays,
+    Weekly,
+}
+
+/// A day of the week.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Day {
+    Monday,
+    Tuesday,
+    Wednesday,
+    Thursday,
+    Friday,
+    Saturday,
+    Sunday,
 }
 
 /// The user's own files, outside Anvil: found by name or by what's in
@@ -359,6 +403,7 @@ impl ToolCall {
             Self::Note(NoteCall::WriteNote { .. }) => "write_note",
             Self::Note(NoteCall::ReadNotes { .. }) => "read_notes",
             Self::Note(NoteCall::SetReminder { .. }) => "set_reminder",
+            Self::Note(NoteCall::ScheduleTask { .. }) => "schedule_task",
             Self::File(FileCall::FindFiles { .. }) => "find_files",
             Self::File(FileCall::ReadDocument { .. }) => "read_document",
             Self::Calendar(CalendarCall::CheckCalendar { .. }) => "check_calendar",
@@ -465,6 +510,10 @@ impl ToolCall {
             Self::Note(NoteCall::SetReminder { text, at }) => {
                 require_text("text", text)?;
                 require_text("at", at)
+            }
+            Self::Note(NoteCall::ScheduleTask { task, time, .. }) => {
+                require_text("task", task)?;
+                require_text("time", time)
             }
             Self::File(FileCall::FindFiles { query }) => require_text("query", query),
             Self::File(FileCall::ReadDocument { path }) => require_text("path", path),

@@ -442,6 +442,7 @@ impl Extras {
             let now = jiff::ZonedDateTime::now();
             let set = notes.reminders().summary(&now);
             text.push_str(&prompt::reminders(&crate::now_words(&now), &set));
+            text.push_str(&prompt::schedules(&notes.schedules().summary()));
         }
         if let Some(files) = &self.files {
             text.push_str(&prompt::files(&files.named()));
@@ -573,6 +574,7 @@ impl Extras {
             "write_note",
             "read_notes",
             "set_reminder",
+            "schedule_task",
         ];
         if self.calendar.is_some() && ["check_calendar", "add_event"].contains(&name) {
             let call = CalendarCall::deserialize(&value).map_err(words)?;
@@ -739,6 +741,17 @@ impl Extras {
                     NoteCall::SetReminder { text, at } => {
                         let now = jiff::ZonedDateTime::now();
                         notes.reminders().set(text, at, &now)
+                    }
+                    NoteCall::ScheduleTask {
+                        task,
+                        repeat,
+                        time,
+                        date,
+                        days,
+                    } => {
+                        let now = jiff::ZonedDateTime::now();
+                        let date = date.as_deref();
+                        notes.schedules().set(task, *repeat, time, date, days, &now)
                     }
                 };
                 return Some(match done {

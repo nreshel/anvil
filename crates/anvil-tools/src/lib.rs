@@ -34,8 +34,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub use call::{
-    CalendarCall, ExtraCall, FileCall, MailCall, MemoryCall, NoteCall, PluginCall, ToolCall,
-    WebCall,
+    CalendarCall, Day, ExtraCall, FileCall, MailCall, MemoryCall, NoteCall, PluginCall, Repeat,
+    ToolCall, WebCall,
 };
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;

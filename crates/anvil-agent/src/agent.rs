@@ -22,7 +22,7 @@ use anvil_llm::{
 };
 use anvil_mcp::Web;
 use anvil_sandbox::Sandbox;
-use anvil_tools::{CalendarCall, FileCall, MailCall, ToolCall, ToolError, Toolbox};
+use anvil_tools::{CalendarCall, FileCall, MailCall, NoteCall, ToolCall, ToolError, Toolbox};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -1366,6 +1366,8 @@ impl<B: Backend> Agent<B> {
             }
             // It changes what the model is told from now on, in other tasks too.
             (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
+            // What Anvil does on its own later, you say.
+            (_, ToolCall::Note(NoteCall::ScheduleTask { .. })) => true,
             // Your own notes, kept by Anvil: it reads, adds and ticks off,
             // and only you rewrite or delete.
             (_, ToolCall::Note(_)) => false,

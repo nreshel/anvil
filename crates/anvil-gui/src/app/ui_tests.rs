@@ -1735,3 +1735,122 @@ fn anvil_asks_before_it_adds_an_event_reads_an_email_or_opens_a_draft() {
     h.get_by_label_contains("You let Anvil read the email from Amy Lee");
     h.get_by_label_contains("You opened the draft to amy@example.com");
 }
+
+#[test]
+fn anvil_asks_before_it_schedules_a_task_and_runs_it_when_its_due() {
+    use anvil_agent::{Action, Notes, seconds_now};
+    use anvil_tools::{Day, NoteCall, Repeat, ToolCall, ToolOutput};
+    use egui::accesskit::Role;
+    use tokio::sync::oneshot;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notes = Notes::at(home.path());
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().notes = Some(notes.clone());
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+
+    // The card: what, and when.
+    let call = ToolCall::Note(NoteCall::ScheduleTask {
+        task: "Plan my week from my calendar and lists".into(),
+        repeat: Repeat::Weekly,
+        time: "9:00".into(),
+        date: None,
+        days: vec![Day::Monday],
+    });
+    let ctx = h.ctx.clone();
+    let run = move |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        send(AgentEvent::Step {
+            number: 1,
+            action: Action::Tool(call.clone()),
+        });
+        let (answer, response) = oneshot::channel();
+        send(AgentEvent::ApprovalNeeded {
+            call: call.clone(),
+            answer,
+        });
+        assert!(response.await.unwrap());
+        send(AgentEvent::ToolResult {
+            call,
+            result: Ok(ToolOutput {
+                summary: "Done".into(),
+                text: String::new(),
+                exit_code: None,
+            }),
+        });
+        Ok(Outcome::Finished {
+            summary: String::new(),
+        })
+    };
+    let app = h.state_mut();
+    let own = app.own.clone();
+    let task = Task::start("Plan my week on Mondays", own, None, run, &app.handle, &ctx);
+    app.tasks.push(task);
+    app.current = Some(0);
+    wait_for(&mut h, "the card", |h| {
+        h.query_by_label("Let Anvil do this on its own?").is_some()
+    });
+    h.get_by_label("Plan my week from my calendar and lists\nevery Monday at 09:00");
+    picture(&mut h, "schedule-approval");
+    h.get_by_label("Schedule it").click();
+    wait_for(&mut h, "the answer", |h| {
+        let text = "Scheduled: Plan my week from my calendar and lists, every Monday at 09:00";
+        h.query_by_label_contains(text).is_some()
+    });
+    wait_for(&mut h, "the end of the run", |h| {
+        !h.state().tasks[0].running()
+    });
+
+    // Due: it starts by itself, as a new chat beside this one. Paused: it
+    // waits. Due long ago: it's missed.
+    let now = seconds_now();
+    let (soon, long_ago) = (now - 5, now - 13 * 3600);
+    let file = format!(
+        r#"[
+  {{"id": 1, "task": "Plan my week", "repeat": "weekly", "time": "09:00",
+    "days": ["monday"], "next": {soon}}},
+  {{"id": 2, "task": "Morning news", "repeat": "daily", "time": "08:00",
+    "paused": true, "next": {soon}}},
+  {{"id": 3, "task": "Tidy my Downloads", "repeat": "daily", "time": "18:00",
+    "next": {long_ago}}}
+]"#
+    );
+    std::fs::write(home.path().join("schedules.json"), file).unwrap();
+    wait_for(&mut h, "the scheduled chat", |h| h.state().tasks.len() == 2);
+    let started = &h.state().tasks[1];
+    assert_eq!(started.title, "Plan my week");
+    let note = "Anvil started this on its own: it's scheduled every Monday at 09:00.";
+    assert!(
+        started.thread.items.contains(&Item::Note(note.into())),
+        "{:?}",
+        started.thread.items
+    );
+    assert_eq!(h.state().current, Some(0), "you stay in your chat");
+    let all = notes.schedules().all();
+    assert!(all[0].next.is_some_and(|next| next > now) && all[0].last.is_some());
+    assert_eq!((all[1].next, all[1].last), (Some(soon), None));
+    assert_eq!((all[2].missed, all[2].last), (Some(long_ago), None));
+    assert!(all[2].next.is_some_and(|next| next > now));
+    h.state_mut().tasks[1].stop();
+    wait_for(&mut h, "the scheduled chat to stop", |h| {
+        !h.state().tasks[1].running()
+    });
+
+    // The Notes page lists them, to pause, go on with or delete.
+    h.get_by_role_and_label(Role::Button, "Notes").click();
+    frames(&mut h, 3);
+    h.get_by_label("every Monday at 09:00");
+    h.get_by_label("Paused");
+    h.get_by_label_contains("Missed ");
+    picture(&mut h, "scheduled-tasks");
+    h.get_by_role_and_label(Role::Button, "Go on").click();
+    frames(&mut h, 3);
+    assert!(!notes.schedules().all()[1].paused);
+    h.get_by_role_and_label(Role::Button, "Delete the scheduled task Tidy my Downloads")
+        .click();
+    frames(&mut h, 3);
+    assert!(h.query_by_label("Tidy my Downloads").is_none());
+    assert_eq!(notes.schedules().all().len(), 2);
+}

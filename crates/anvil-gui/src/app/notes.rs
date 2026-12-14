@@ -84,11 +84,13 @@ impl App {
                             }
                         });
                     });
-                    let text = "Anvil adds to these, ticks items off and sets reminders when you \
-                                ask in a chat. Only you change or delete them.";
+                    let text = "Anvil adds to these, ticks items off, and sets reminders and \
+                                scheduled tasks when you ask in a chat. Only you change or delete \
+                                them.";
                     ui.add(Label::new(RichText::new(text).size(13.0).color(t.text_2)).wrap());
                     ui.add_space(14.0);
                     self.reminder_list(ui);
+                    self.schedule_list(ui);
                     ui.label(theme::semibold("Notes").size(15.0));
                     ui.add_space(4.0);
                     self.new_note(ui, &notes);

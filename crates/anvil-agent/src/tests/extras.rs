@@ -946,6 +946,7 @@ async fn the_assistant_keeps_your_lists_without_asking() {
             "write_note",
             "read_notes",
             "set_reminder",
+            "schedule_task",
             "answer"
         ]
     );
@@ -1007,6 +1008,65 @@ async fn the_assistant_sets_a_reminder_from_a_local_time() {
     let set = notes.reminders().all();
     assert_eq!(set.len(), 1);
     assert_eq!(set[0].text, "Call mum");
+}
+
+#[tokio::test]
+async fn the_assistant_schedules_a_task_when_you_agree() {
+    let home = tempfile::tempdir().unwrap();
+    let notes = crate::Notes::at(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let call = r#"{"tool": "schedule_task", "task": "Plan my week from my calendar and lists",
+        "repeat": "weekly", "time": "9:00", "days": ["monday"]}"#;
+    let (first, requests) = script(vec![
+        says(call),
+        says(r#"{"tool": "answer"}"#),
+        says("Done: every Monday at 9."),
+    ]);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let settings_again = settings.clone();
+    let agent = Agent::new(first, toolbox(project.path()), settings)
+        .with_notes(Some(notes.clone()))
+        .as_assistant(true);
+    let asked = "Every Monday at 9, plan my week from my calendar and lists";
+    let run = listen(agent, asked, requests, yes()).await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 schedule_task",
+            "approval schedule_task",
+            "result schedule_task ok",
+            "step 2 done",
+            "done Finished { summary: \"Done: every Monday at 9.\" }",
+        ]
+    );
+    let system = &run.requests[0].messages[0].content;
+    assert!(system.contains("schedule_task has Anvil do"), "{system}");
+    assert!(system.contains("Scheduled now: none."), "{system}");
+    let told = run.told(1);
+    assert!(
+        told.contains("Scheduled every Monday at 09:00: Plan my week from my calendar and lists"),
+        "{told}"
+    );
+    let all = notes.schedules().all();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].when(), "every Monday at 09:00");
+    assert!(all[0].next.is_some());
+
+    // Said no to: nothing is scheduled.
+    let (again, requests) = script(vec![says(call), says(r#"{"tool": "answer"}"#), says("OK.")]);
+    let agent = Agent::new(again, toolbox(project.path()), settings_again)
+        .with_notes(Some(notes.clone()))
+        .as_assistant(true);
+    let run = listen(agent, asked, requests, Answers::default()).await;
+    assert!(
+        run.log.contains(&"approval schedule_task".to_string()),
+        "{:?}",
+        run.log
+    );
+    assert_eq!(notes.schedules().all().len(), 1);
 }
 
 #[tokio::test]

@@ -122,6 +122,11 @@ impl Notes {
         Reminders::at(&self.home)
     }
 
+    /// What the assistant does on its own, at set times.
+    pub fn schedules(&self) -> crate::Schedules {
+        crate::Schedules::at(&self.home)
+    }
+
     /// The ones in `~/.anvil`.
     pub fn home() -> Option<Self> {
         Some(Self::at(&std::env::home_dir()?.join(".anvil")))

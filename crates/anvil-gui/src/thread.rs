@@ -96,6 +96,9 @@ pub enum About {
     /// A draft the assistant would open, for you to send. What's asked about
     /// is the draft: who to, the subject, then the email.
     Draft,
+    /// Something the assistant would do on its own, at set times. What's
+    /// asked about is the task, then when.
+    Schedule,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -385,6 +388,17 @@ impl Thread {
                             what.push_str(&format!("\nat {place}"));
                         }
                         (what, About::Event)
+                    }
+                    ToolCall::Note(NoteCall::ScheduleTask {
+                        task,
+                        repeat,
+                        time,
+                        date,
+                        days,
+                    }) => {
+                        let when =
+                            anvil_agent::schedules::when(*repeat, time, date.as_deref(), days);
+                        (format!("{task}\n{when}"), About::Schedule)
                     }
                     ToolCall::Mail(MailCall::ReadEmail { id, about }) => {
                         let what = about.clone().unwrap_or_else(|| format!("Email {id}"));
@@ -717,6 +731,7 @@ fn note_title(call: &NoteCall) -> String {
         NoteCall::ReadNotes { title: Some(title) } => format!("Reading {}", code(title)),
         NoteCall::ReadNotes { title: None } => "Reading the names of your notes".into(),
         NoteCall::SetReminder { text, at } => format!("Setting a reminder for {at}: {text}"),
+        NoteCall::ScheduleTask { task, .. } => format!("Scheduling {}", code(task)),
     }
 }
 

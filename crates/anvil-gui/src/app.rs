@@ -19,6 +19,7 @@ mod model_setup;
 mod notes;
 mod plugins;
 mod reminders;
+mod schedules;
 mod talk;
 mod thinking;
 mod web;
@@ -276,6 +277,7 @@ pub struct App {
     notes_page: notes::NotesPage,
     /// The reminders that are due, and those to come.
     reminding: reminders::Reminding,
+    scheduling: schedules::Scheduling,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -429,6 +431,7 @@ impl App {
             email_setup: Default::default(),
             notes_page: Default::default(),
             reminding: Default::default(),
+            scheduling: Default::default(),
             config,
             config_error,
             config_path_missing,
@@ -787,7 +790,7 @@ impl App {
             task.demo = true;
             Ok(task)
         } else {
-            self.start_agent(&text, project, ctx, &mut turn)
+            self.start_agent(&text, project, ctx, &mut turn, self.current)
         };
         match started {
             Ok(mut task) => {
@@ -847,12 +850,14 @@ impl App {
         }
     }
 
+    /// A run for `text`, going on from chat `prior` if there is one.
     fn start_agent(
         &self,
         text: &str,
         project: PathBuf,
         ctx: &egui::Context,
         turn: &mut Turn,
+        prior: Option<usize>,
     ) -> Result<Task> {
         let Some((config, _)) = &self.config else {
             bail!("no anvil.toml was found, so there's no model to run (try --demo)");
@@ -862,7 +867,7 @@ impl App {
         };
         let mut notes = Vec::new();
         let attached = Attachments::read(&turn.files)?;
-        let prior = self.current.and_then(|i| self.tasks.get(i));
+        let prior = prior.and_then(|i| self.tasks.get(i));
         let context = prior.map(Task::conversation).unwrap_or_default();
         let sandbox = if let Some(active) = prior.and_then(|t| t.sandbox.clone()) {
             Some(active)
@@ -1402,6 +1407,7 @@ impl eframe::App for App {
         }
         self.poll_plugins();
         self.check_reminders(&ctx);
+        self.check_schedules(&ctx);
         if self.model_setup.is_none() && !self.plugins.open && !self.plugins.modal_open() {
             self.accept_drops(&ctx);
         }

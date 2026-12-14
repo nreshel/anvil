@@ -109,6 +109,17 @@ pub fn reminders(now: &str, set: &str) -> String {
     )
 }
 
+/// The assistant's scheduled tasks, as a tool. `set`: the ones it has.
+pub fn schedules(set: &str) -> String {
+    format!(
+        "\n- schedule_task has Anvil do something on its own at a time, once, daily, on weekdays \
+         or weekly, like planning the week every Monday at 09:00. Anvil asks the user first, then \
+         runs it as a new chat. Write `task` as the user would ask it. Use it when they want \
+         something done regularly or later; set_reminder is for only reminding them. Scheduled \
+         now: {set}."
+    )
+}
+
 /// The assistant's tools for the user's own files. `folders`: where it
 /// looks.
 pub fn files(folders: &str) -> String {

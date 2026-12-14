@@ -160,6 +160,9 @@ pub fn describe_call(call: &ToolCall) -> String {
         }
         ToolCall::Note(NoteCall::WriteNote { title, .. }) => format!("write_note {title}"),
         ToolCall::Note(NoteCall::SetReminder { text, at }) => format!("set_reminder {at}: {text}"),
+        ToolCall::Note(NoteCall::ScheduleTask { task, time, .. }) => {
+            format!("schedule_task {time}: {task}")
+        }
         ToolCall::File(FileCall::FindFiles { query }) => format!("find_files {query}"),
         ToolCall::File(FileCall::ReadDocument { path }) => format!("read_document {path}"),
         ToolCall::Calendar(CalendarCall::CheckCalendar { from, to }) => match to {

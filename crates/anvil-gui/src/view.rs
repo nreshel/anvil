@@ -294,6 +294,11 @@ fn draw(
                     let text = format!("Added to your calendar: {}", event.join(", "));
                     answered(ui, Icon::Check, t.good, &text)
                 }
+                Some(true) if *about == About::Schedule => {
+                    let schedule: Vec<&str> = what.lines().collect();
+                    let text = format!("Scheduled: {}", schedule.join(", "));
+                    answered(ui, Icon::Check, t.good, &text)
+                }
                 Some(true) if *about == About::Email => {
                     let text = format!("You let Anvil read the email from {what}");
                     answered(ui, Icon::Check, t.good, &text)
@@ -808,6 +813,7 @@ fn wanted(tool: &str) -> &'static str {
         "add_event" => "Wants to add",
         "read_email" => "Wants to read",
         "draft_email" => "Wants to open a draft",
+        "schedule_task" => "Wants to schedule",
         _ => "Wants to use",
     }
 }
@@ -885,7 +891,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
-        "check_calendar" | "add_event" => Icon::Calendar,
+        "check_calendar" | "add_event" | "schedule_task" => Icon::Calendar,
         "find_email" | "read_email" | "draft_email" => Icon::Mail,
         "hook" | "add_plugin" => Icon::Plug,
         // "github__create_issue"
@@ -1136,6 +1142,12 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             "Add this to your calendar?".to_string(),
             "Anvil adds it to your default calendar, in the Calendar app.",
         ),
+        About::Schedule => (
+            Icon::Calendar,
+            "Let Anvil do this on its own?".to_string(),
+            "At these times, Anvil starts a new chat with it while it's open. It still asks before \
+             it changes anything. Pause or delete it any time on the Notes page.",
+        ),
         About::Email => (
             Icon::Mail,
             "Read this email?".to_string(),
@@ -1191,6 +1203,7 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             About::File | About::Email => "Read it",
             About::Event => "Add it",
             About::Draft => "Open draft",
+            About::Schedule => "Schedule it",
             _ => "Allow once",
         };
         if widgets::primary_button(ui, yes).clicked() {

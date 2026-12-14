@@ -29,6 +29,7 @@ mod project;
 mod prompt;
 mod reminders;
 mod running;
+pub mod schedules;
 mod sort;
 
 #[cfg(test)]
@@ -63,6 +64,7 @@ pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
 pub use reminders::{Reminder, Reminders, now_words, seconds_now, when_from_now, when_words};
 pub use running::{IDLE, RunningServers};
+pub use schedules::{Schedule, Schedules};
 pub use sort::{
     Needs, Sorted, TaskKind, Weighed, needs, needs_request, needs_tools_anyway, sort, sort_request,
 };
