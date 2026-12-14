@@ -21,6 +21,7 @@ mod event;
 mod extras;
 mod files;
 mod lookup;
+mod mail;
 mod memory;
 mod notes;
 mod plugins;
@@ -44,7 +45,11 @@ pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
 pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
 pub use files::{Files, read_document};
+/// Your calendars and your email, for the everyday assistant.
+pub mod calendar;
+pub use calendar::Calendar;
 pub use lookup::look_up;
+pub use mail::{Mail, PASSWORD as MAIL_PASSWORD, password_page, server_for};
 pub use memory::Memory;
 pub use notes::{Note, Notes, item, ticked};
 pub use plugins::{

@@ -205,7 +205,16 @@ async fn listen(
                 answer
                     .send(answers.approve && !answers.refuse_tools)
                     .unwrap();
-                format!("approval {}", call.name())
+                match &call {
+                    // What you're shown: who it's from and what about.
+                    ToolCall::Mail(anvil_tools::MailCall::ReadEmail {
+                        about: Some(about), ..
+                    }) => {
+                        let (about, _) = about.split_once(" (").unwrap_or((about, ""));
+                        format!("approval {} from {about}", call.name())
+                    }
+                    _ => format!("approval {}", call.name()),
+                }
             }
             AgentEvent::ToolResult { call, result } => {
                 let ok = if result.is_ok() { "ok" } else { "error" };

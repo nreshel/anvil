@@ -84,7 +84,7 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last six aren't in this type's schema, and serde never reads
+    // `skip`: the last eight aren't in this type's schema, and serde never reads
     // one. A run offers them only if you switched them on (or ask for a plugin);
     // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
@@ -97,6 +97,10 @@ pub enum ToolCall {
     Note(NoteCall),
     #[serde(skip)]
     File(FileCall),
+    #[serde(skip)]
+    Calendar(CalendarCall),
+    #[serde(skip)]
+    Mail(MailCall),
     #[serde(skip)]
     Extra(ExtraCall),
 }
@@ -125,6 +129,8 @@ impl Serialize for ToolCall {
             Self::Memory(call) => return call.serialize(serializer),
             Self::Note(call) => return call.serialize(serializer),
             Self::File(call) => return call.serialize(serializer),
+            Self::Calendar(call) => return call.serialize(serializer),
+            Self::Mail(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
         };
         let mut call = Map::new();
@@ -254,6 +260,71 @@ pub enum FileCall {
     },
 }
 
+/// The user's calendars, as the Calendar app on their Mac has them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CalendarCall {
+    /// See what's on the user's calendar, from one day to another.
+    CheckCalendar {
+        /// The first day, as YYYY-MM-DD.
+        from: String,
+        /// The last day, as YYYY-MM-DD. Leave it out for one day.
+        #[serde(default, deserialize_with = "empty_as_none")]
+        to: Option<String>,
+    },
+    /// Add an event to the user's calendar. Anvil asks the user first.
+    AddEvent {
+        /// What it is, in a few words, like "Dentist".
+        title: String,
+        /// When it starts, in the user's local time, as YYYY-MM-DD HH:MM, or
+        /// as YYYY-MM-DD for all day.
+        start: String,
+        /// When it ends, written the same way. Leave it out for an hour, or
+        /// for one day.
+        #[serde(default, deserialize_with = "empty_as_none")]
+        end: Option<String>,
+        /// Where, if the user said.
+        #[serde(default, deserialize_with = "empty_as_none")]
+        place: Option<String>,
+    },
+}
+
+/// The user's email. Anvil never sends one: a draft opens, and the user
+/// sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MailCall {
+    /// Look through the user's email. Gives the newest that match, each with
+    /// its id.
+    FindEmail {
+        /// Words to look for, like "amy dinner". With Gmail, its search words
+        /// work too, like from:amy or newer_than:7d. Leave it out for the
+        /// newest in the inbox.
+        #[serde(default, deserialize_with = "empty_as_none")]
+        query: Option<String>,
+    },
+    /// Read one email that find_email found. Anvil asks the user first.
+    ReadEmail {
+        /// Its id, from find_email.
+        id: u32,
+        /// Who it's from and what about, for the user when Anvil asks them.
+        /// Anvil fills it in: the model doesn't.
+        #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+        #[schemars(skip)]
+        about: Option<String>,
+    },
+    /// Write an email for the user to send: it opens in Gmail or their mail
+    /// app, and they press Send. Anvil asks the user first.
+    DraftEmail {
+        /// Who it's to: an email address, or a few with commas between.
+        to: String,
+        /// What it's about, in a few words.
+        subject: String,
+        /// The email itself, as plain text.
+        body: String,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -290,6 +361,11 @@ impl ToolCall {
             Self::Note(NoteCall::SetReminder { .. }) => "set_reminder",
             Self::File(FileCall::FindFiles { .. }) => "find_files",
             Self::File(FileCall::ReadDocument { .. }) => "read_document",
+            Self::Calendar(CalendarCall::CheckCalendar { .. }) => "check_calendar",
+            Self::Calendar(CalendarCall::AddEvent { .. }) => "add_event",
+            Self::Mail(MailCall::FindEmail { .. }) => "find_email",
+            Self::Mail(MailCall::ReadEmail { .. }) => "read_email",
+            Self::Mail(MailCall::DraftEmail { .. }) => "draft_email",
             Self::Extra(call) => &call.name,
         }
     }
@@ -392,6 +468,14 @@ impl ToolCall {
             }
             Self::File(FileCall::FindFiles { query }) => require_text("query", query),
             Self::File(FileCall::ReadDocument { path }) => require_text("path", path),
+            Self::Calendar(CalendarCall::CheckCalendar { from, .. }) => require_text("from", from),
+            Self::Calendar(CalendarCall::AddEvent { title, start, .. }) => {
+                require_text("title", title).and_then(|()| require_text("start", start))
+            }
+            Self::Mail(MailCall::FindEmail { .. } | MailCall::ReadEmail { .. }) => Ok(()),
+            Self::Mail(MailCall::DraftEmail { to, body, .. }) => {
+                require_text("to", to).and_then(|()| require_text("body", body))
+            }
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
         }

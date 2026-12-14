@@ -265,6 +265,8 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
             "set_reminder",
         ],
         ToolCall::File(_) => &["find_files", "read_document"],
+        ToolCall::Calendar(_) => &["check_calendar", "add_event"],
+        ToolCall::Mail(_) => &["find_email", "read_email", "draft_email"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],
     }

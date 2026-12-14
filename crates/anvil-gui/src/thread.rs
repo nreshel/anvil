@@ -11,7 +11,10 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{
+    CalendarCall, ExtraCall, FileCall, MailCall, MemoryCall, NoteCall, PluginCall, ToolCall,
+    WebCall,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -84,6 +87,15 @@ pub enum About {
     /// A file of yours the assistant would read. What's asked about is its
     /// path.
     File,
+    /// An event the assistant would add to your calendar. What's asked about
+    /// is the event: what, when and where, a line each.
+    Event,
+    /// An email of yours the assistant would read. What's asked about is
+    /// who it's from and what about.
+    Email,
+    /// A draft the assistant would open, for you to send. What's asked about
+    /// is the draft: who to, the subject, then the email.
+    Draft,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,6 +332,8 @@ impl Thread {
                         }
                         ToolCall::Note(note) => note_title(note),
                         ToolCall::File(file) => file_title(file),
+                        ToolCall::Calendar(calendar) => calendar_title(calendar),
+                        ToolCall::Mail(mail) => mail_title(mail),
                         _ => describe_call(&call),
                     },
                     detail: String::new(),
@@ -359,6 +373,27 @@ impl Thread {
                         (fact.clone(), About::Memory)
                     }
                     ToolCall::File(FileCall::ReadDocument { path }) => (path.clone(), About::File),
+                    ToolCall::Calendar(CalendarCall::AddEvent {
+                        title,
+                        start,
+                        end,
+                        place,
+                    }) => {
+                        let when = anvil_agent::calendar::when(start, end.as_deref());
+                        let mut what = format!("{title}\n{when}");
+                        if let Some(place) = place {
+                            what.push_str(&format!("\nat {place}"));
+                        }
+                        (what, About::Event)
+                    }
+                    ToolCall::Mail(MailCall::ReadEmail { id, about }) => {
+                        let what = about.clone().unwrap_or_else(|| format!("Email {id}"));
+                        (what, About::Email)
+                    }
+                    ToolCall::Mail(MailCall::DraftEmail { to, subject, body }) => (
+                        format!("To: {to}\nSubject: {subject}\n\n{body}"),
+                        About::Draft,
+                    ),
                     ToolCall::Plugin(PluginCall::AddPlugin {
                         name,
                         description,
@@ -636,6 +671,31 @@ fn code(text: &str) -> String {
 
 /// A plugin's tool and what it was given: "Get time `city: Delft`".
 /// What the assistant does with your notes, while it does it.
+/// What the assistant does with your calendars, while it does it.
+fn calendar_title(call: &CalendarCall) -> String {
+    match call {
+        CalendarCall::CheckCalendar { from, to: None } => {
+            format!("Looking at your calendar: {}", code(from))
+        }
+        CalendarCall::CheckCalendar { from, to: Some(to) } => {
+            format!("Looking at your calendar: {} to {}", code(from), code(to))
+        }
+        CalendarCall::AddEvent { title, .. } => format!("Adding {} to your calendar", code(title)),
+    }
+}
+
+/// What the assistant does with your email, while it does it.
+fn mail_title(call: &MailCall) -> String {
+    match call {
+        MailCall::FindEmail { query: None } => "Looking at your inbox".to_string(),
+        MailCall::FindEmail { query: Some(query) } => {
+            format!("Looking through your email: {}", code(query))
+        }
+        MailCall::ReadEmail { .. } => "Reading an email".to_string(),
+        MailCall::DraftEmail { to, .. } => format!("Writing to {}", code(to)),
+    }
+}
+
 /// What the assistant does with your files, while it does it.
 fn file_title(call: &FileCall) -> String {
     match call {

@@ -1645,3 +1645,93 @@ fn anvil_asks_before_it_reads_a_file_of_yours() {
     wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
     h.get_by_label_contains("You let Anvil read");
 }
+
+#[test]
+fn anvil_asks_before_it_adds_an_event_reads_an_email_or_opens_a_draft() {
+    use anvil_agent::Action;
+    use anvil_tools::{CalendarCall, MailCall, ToolCall, ToolOutput};
+    use tokio::sync::oneshot;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+
+    let calls = [
+        ToolCall::Calendar(CalendarCall::AddEvent {
+            title: "Dinner with Amy".into(),
+            start: "2030-06-14 19:00".into(),
+            end: Some("21:00".into()),
+            place: Some("Rosa's".into()),
+        }),
+        ToolCall::Mail(MailCall::ReadEmail {
+            id: 9,
+            about: Some("Amy Lee <amy@example.com>: Friday dinner (Thu 10 Dec 13:02)".into()),
+        }),
+        ToolCall::Mail(MailCall::DraftEmail {
+            to: "amy@example.com".into(),
+            subject: "Re: Friday dinner".into(),
+            body: "7pm at Rosa's is great. See you then!".into(),
+        }),
+    ];
+    let ctx = h.ctx.clone();
+    let run = move |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        for (number, call) in (1..).zip(calls) {
+            send(AgentEvent::Step {
+                number,
+                action: Action::Tool(call.clone()),
+            });
+            let (answer, response) = oneshot::channel();
+            send(AgentEvent::ApprovalNeeded {
+                call: call.clone(),
+                answer,
+            });
+            assert!(response.await.unwrap());
+            send(AgentEvent::ToolResult {
+                call,
+                result: Ok(ToolOutput {
+                    summary: "Done".into(),
+                    text: String::new(),
+                    exit_code: None,
+                }),
+            });
+        }
+        Ok(Outcome::Finished {
+            summary: String::new(),
+        })
+    };
+    let app = h.state_mut();
+    let own = app.own.clone();
+    let task = Task::start("Dinner with Amy?", own, None, run, &app.handle, &ctx);
+    app.tasks.push(task);
+    app.current = Some(0);
+
+    wait_for(&mut h, "the event", |h| {
+        h.query_by_label("Add this to your calendar?").is_some()
+    });
+    h.get_by_label_contains("Dinner with Amy\n");
+    h.get_by_label_contains("19:00 to 21:00\nat Rosa's");
+    picture(&mut h, "add-event-approval");
+    h.get_by_label("Add it").click();
+
+    wait_for(&mut h, "the email", |h| {
+        h.query_by_label("Read this email?").is_some()
+    });
+    h.get_by_label("Amy Lee <amy@example.com>: Friday dinner (Thu 10 Dec 13:02)");
+    picture(&mut h, "read-email-approval");
+    h.get_by_label("Read it").click();
+
+    wait_for(&mut h, "the draft", |h| {
+        h.query_by_label("Open this draft?").is_some()
+    });
+    h.get_by_label_contains("To: amy@example.com\nSubject: Re: Friday dinner");
+    picture(&mut h, "draft-approval");
+    h.get_by_label("Open draft").click();
+
+    wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+    h.get_by_label_contains("Added to your calendar: Dinner with Amy");
+    h.get_by_label_contains("You let Anvil read the email from Amy Lee");
+    h.get_by_label_contains("You opened the draft to amy@example.com");
+}

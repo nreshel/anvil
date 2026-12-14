@@ -22,15 +22,17 @@ use anvil_llm::{
 };
 use anvil_mcp::Web;
 use anvil_sandbox::Sandbox;
-use anvil_tools::{FileCall, ToolCall, ToolError, Toolbox};
+use anvil_tools::{CalendarCall, FileCall, MailCall, ToolCall, ToolError, Toolbox};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::action::{Action, Finish, Plan, describe_call};
+use crate::calendar::Calendar;
 use crate::check;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
 use crate::files::Files;
+use crate::mail::Mail;
 use crate::memory::Memory;
 use crate::notes::Notes;
 use crate::plugins::{self, Choice, Moment, Plugin, Store};
@@ -167,6 +169,10 @@ pub struct Agent<B> {
     notes: Option<Notes>,
     /// For the assistant: your own files.
     files: Option<Files>,
+    /// For the assistant: your calendars.
+    calendar: Option<Calendar>,
+    /// For the assistant: your email, and drafts.
+    mail: Option<Mail>,
 }
 
 /// What the verify command said.
@@ -237,6 +243,8 @@ impl<B: Backend> Agent<B> {
             memory: None,
             notes: None,
             files: None,
+            calendar: None,
+            mail: None,
         }
     }
 
@@ -305,6 +313,21 @@ impl<B: Backend> Agent<B> {
     /// one only if you agree. Only the assistant uses them.
     pub fn with_files(mut self, files: Option<Files>) -> Self {
         self.files = files;
+        self
+    }
+
+    /// Your calendars: the assistant looks without asking, and adds an event
+    /// only if you agree. Only the assistant uses them.
+    pub fn with_calendar(mut self, calendar: Option<Calendar>) -> Self {
+        self.calendar = calendar;
+        self
+    }
+
+    /// Your email: the assistant finds emails without asking, and reads one
+    /// or opens a draft only if you agree. It never sends one. Only the
+    /// assistant uses it.
+    pub fn with_mail(mut self, mail: Option<Mail>) -> Self {
+        self.mail = mail;
         self
     }
 
@@ -404,6 +427,8 @@ impl<B: Backend> Agent<B> {
             self.extras.offer_memory(self.memory.take());
             self.extras.offer_notes(self.notes.take());
             self.extras.offer_files(self.files.take());
+            self.extras.offer_calendar(self.calendar.take());
+            self.extras.offer_mail(self.mail.take());
         }
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
@@ -803,7 +828,7 @@ impl<B: Backend> Agent<B> {
             let impossible = self.extras.wont_add(&call);
             let decision = self.rule(&call);
             if impossible.is_none() && decision.is_none() && self.needs_approval(&call) {
-                let asked = call.clone();
+                let asked = self.extras.described(&call);
                 let allowed = self
                     .confirm(events, |answer| AgentEvent::ApprovalNeeded {
                         call: asked,
@@ -1347,6 +1372,14 @@ impl<B: Backend> Agent<B> {
             // Finding gives names only; what's in a file of yours, you say.
             (_, ToolCall::File(FileCall::FindFiles { .. })) => false,
             (_, ToolCall::File(FileCall::ReadDocument { .. })) => true,
+            // Looking changes nothing; adding to your calendar, you say.
+            (_, ToolCall::Calendar(CalendarCall::CheckCalendar { .. })) => false,
+            (_, ToolCall::Calendar(CalendarCall::AddEvent { .. })) => true,
+            // Like files: finding gives who from and what about, and reading
+            // one, you say. A draft opens only once you've seen it, and you
+            // send it yourself.
+            (_, ToolCall::Mail(MailCall::FindEmail { .. })) => false,
+            (_, ToolCall::Mail(MailCall::ReadEmail { .. } | MailCall::DraftEmail { .. })) => true,
             (Approval::Full, _) => false,
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.

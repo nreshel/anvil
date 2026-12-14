@@ -9,7 +9,10 @@
 
 use std::borrow::Cow;
 
-use anvil_tools::{ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{
+    CalendarCall, ExtraCall, FileCall, MailCall, MemoryCall, NoteCall, PluginCall, ToolCall,
+    WebCall,
+};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -159,6 +162,20 @@ pub fn describe_call(call: &ToolCall) -> String {
         ToolCall::Note(NoteCall::SetReminder { text, at }) => format!("set_reminder {at}: {text}"),
         ToolCall::File(FileCall::FindFiles { query }) => format!("find_files {query}"),
         ToolCall::File(FileCall::ReadDocument { path }) => format!("read_document {path}"),
+        ToolCall::Calendar(CalendarCall::CheckCalendar { from, to }) => match to {
+            Some(to) => format!("check_calendar {from} to {to}"),
+            None => format!("check_calendar {from}"),
+        },
+        ToolCall::Calendar(CalendarCall::AddEvent { title, start, .. }) => {
+            format!("add_event {title} at {start}")
+        }
+        ToolCall::Mail(MailCall::FindEmail { query }) => {
+            format!("find_email {}", query.as_deref().unwrap_or("(newest)"))
+        }
+        ToolCall::Mail(MailCall::ReadEmail { id, .. }) => format!("read_email {id}"),
+        ToolCall::Mail(MailCall::DraftEmail { to, subject, .. }) => {
+            format!("draft_email to {to}: {subject}")
+        }
         ToolCall::Note(NoteCall::ReadNotes { title }) => match title {
             Some(title) => format!("read_notes {title}"),
             None => "read_notes".to_string(),

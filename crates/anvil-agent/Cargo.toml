@@ -30,21 +30,34 @@ thiserror.workspace = true
 tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).
 # rt: spawn_blocking, for the repo map's file reading and parsing.
-tokio = { workspace = true, features = ["sync", "rt"] }
+# net, time: your email server, and how long it gets to answer.
+tokio = { workspace = true, features = ["sync", "rt", "net", "time"] }
 # Reminders: local times, in the system's time zone.
 jiff.workspace = true
+# Your email: IMAP over TLS, and the emails it gives.
+async-imap.workspace = true
+tokio-rustls.workspace = true
+rustls-platform-verifier.workspace = true
+mail-parser.workspace = true
+futures-util.workspace = true
+percent-encoding.workspace = true
+# A draft opens in your browser or mail app.
+open.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The text of your PDFs, with PDFKit.
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-pdf-kit.workspace = true
+# Your calendars, with EventKit, and its answer when it asks you first.
+objc2-event-kit.workspace = true
+block2.workspace = true
 
 [dev-dependencies]
 # A small tool server to test with.
 anvil-mcp = { workspace = true, features = ["testing"] }
 # rt + macros: #[tokio::test] and tokio::spawn in the tests.
-tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+tokio = { workspace = true, features = ["sync", "rt", "macros", "net", "io-util"] }
 
 [lints]
 workspace = true

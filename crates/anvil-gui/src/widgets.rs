@@ -47,6 +47,8 @@ pub enum Icon {
     Box,
     Globe,
     Gauge,
+    Calendar,
+    Mail,
 }
 
 /// Draws `icon` inside `rect` (a square), in `color`.
@@ -252,6 +254,18 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&meridian);
         }
         // A dial, with its needle up and to the right.
+        // A page of a calendar, with its two rings at the top.
+        Icon::Calendar => {
+            closed(&[(0.14, 0.22), (0.86, 0.22), (0.86, 0.86), (0.14, 0.86)]);
+            line(&[(0.14, 0.42), (0.86, 0.42)]);
+            line(&[(0.34, 0.1), (0.34, 0.3)]);
+            line(&[(0.66, 0.1), (0.66, 0.3)]);
+        }
+        // An envelope.
+        Icon::Mail => {
+            closed(&[(0.12, 0.24), (0.88, 0.24), (0.88, 0.78), (0.12, 0.78)]);
+            line(&[(0.13, 0.26), (0.5, 0.55), (0.87, 0.26)]);
+        }
         Icon::Gauge => {
             line(&arc((0.5, 0.58), 0.4, 150.0, 390.0));
             line(&[(0.5, 0.6), (0.69, 0.39)]);

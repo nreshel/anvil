@@ -62,6 +62,8 @@ cat > "$contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCalendarsFullAccessUsageDescription</key><string>Anvil's assistant looks at your calendar to answer you, and adds an event when you say so.</string>
+    <key>NSCalendarsUsageDescription</key><string>Anvil's assistant looks at your calendar to answer you, and adds an event when you say so.</string>
 </dict>
 </plist>
 PLIST

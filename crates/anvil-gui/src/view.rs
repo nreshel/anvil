@@ -289,6 +289,21 @@ fn draw(
                     t.good,
                     &format!("You let Anvil read `{what}`"),
                 ),
+                Some(true) if *about == About::Event => {
+                    let event: Vec<&str> = what.lines().collect();
+                    let text = format!("Added to your calendar: {}", event.join(", "));
+                    answered(ui, Icon::Check, t.good, &text)
+                }
+                Some(true) if *about == About::Email => {
+                    let text = format!("You let Anvil read the email from {what}");
+                    answered(ui, Icon::Check, t.good, &text)
+                }
+                Some(true) if *about == About::Draft => {
+                    let to = what.lines().next().unwrap_or_default();
+                    let to = to.strip_prefix("To: ").unwrap_or(to);
+                    let text = format!("You opened the draft to {to}, to send yourself");
+                    answered(ui, Icon::Check, t.good, &text)
+                }
                 Some(true) => answered(ui, Icon::Check, t.good, &format!("You allowed `{what}`")),
                 _ => answered(ui, Icon::Cross, t.bad, &format!("You said no to `{what}`")),
             };
@@ -788,6 +803,11 @@ fn wanted(tool: &str) -> &'static str {
         "add_plugin" => "Wants to add plugin",
         "remember" => "Wants to remember",
         "read_document" => "Wants to read",
+        // Each goes before the rest of the step's title: "Wants to add
+        // `Dentist` to your calendar".
+        "add_event" => "Wants to add",
+        "read_email" => "Wants to read",
+        "draft_email" => "Wants to open a draft",
         _ => "Wants to use",
     }
 }
@@ -865,6 +885,8 @@ pub fn tool_icon(tool: &str) -> Icon {
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
+        "check_calendar" | "add_event" => Icon::Calendar,
+        "find_email" | "read_email" | "draft_email" => Icon::Mail,
         "hook" | "add_plugin" => Icon::Plug,
         // "github__create_issue"
         tool if tool.contains("__") => Icon::Plug,
@@ -1109,6 +1131,22 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             "Read this file?".to_string(),
             "The model sees what's in it, to answer you. Anvil asks for each file.",
         ),
+        About::Event => (
+            Icon::Calendar,
+            "Add this to your calendar?".to_string(),
+            "Anvil adds it to your default calendar, in the Calendar app.",
+        ),
+        About::Email => (
+            Icon::Mail,
+            "Read this email?".to_string(),
+            "The model sees what it says, to answer you. Anvil asks for each email.",
+        ),
+        About::Draft => (
+            Icon::Mail,
+            "Open this draft?".to_string(),
+            "It opens in Gmail or your mail app, for you to check, change and send. Anvil never \
+             sends email itself.",
+        ),
         About::Memory => (
             Icon::Info,
             "Remember this about you?".to_string(),
@@ -1150,7 +1188,9 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
         let yes = match about {
             About::Plugin { .. } => "Add plugin",
             About::Memory => "Remember",
-            About::File => "Read it",
+            About::File | About::Email => "Read it",
+            About::Event => "Add it",
+            About::Draft => "Open draft",
             _ => "Allow once",
         };
         if widgets::primary_button(ui, yes).clicked() {

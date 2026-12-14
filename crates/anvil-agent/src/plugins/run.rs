@@ -699,6 +699,8 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
             ToolCall::Memory(call) => ("remember", json!(call)),
             ToolCall::Note(note) => (call.name(), json!(note)),
             ToolCall::File(file) => (call.name(), json!(file)),
+            ToolCall::Calendar(calendar) => (call.name(), json!(calendar)),
+            ToolCall::Mail(mail) => (call.name(), json!(mail)),
             ToolCall::Extra(call) => {
                 extra = format!("mcp__{}", call.name);
                 (extra.as_str(), json!(call.arguments))

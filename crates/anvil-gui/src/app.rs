@@ -12,6 +12,7 @@
 pub use drafts::Draft;
 mod dialogs;
 mod drafts;
+mod email;
 mod files;
 mod layout;
 mod model_setup;
@@ -26,8 +27,8 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anvil_agent::{
-    Agent, AgentError, AgentEvent, Approval, Files, Memory, Notes, Outcome, RunningServers,
-    Sandbox, Settings,
+    Agent, AgentError, AgentEvent, Approval, Calendar, Files, Memory, Notes, Outcome,
+    RunningServers, Sandbox, Settings,
 };
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
@@ -134,6 +135,8 @@ pub struct Prefs {
     pub always: Vec<String>,
     plugins: plugins::Preferences,
     web: web::Preferences,
+    /// The email account the assistant reads, and where drafts open.
+    email: email::Preferences,
     /// Developer mode: projects, the coding modes, the sandbox and its
     /// changes, files and the terminal, and the settings for them. Off,
     /// Anvil is an everyday assistant, and chats need no folder.
@@ -176,6 +179,7 @@ impl Default for Prefs {
             always: Vec::new(),
             plugins: Default::default(),
             web: Default::default(),
+            email: Default::default(),
             developer: false,
             remember: true,
         }
@@ -265,6 +269,10 @@ pub struct App {
     notes: Option<Notes>,
     /// Your own files, in Desktop, Documents and Downloads, for the assistant.
     your_files: Option<Files>,
+    /// Your calendars, as the Calendar app has them, for the assistant.
+    calendar: Option<Calendar>,
+    /// Your email account, as Settings sets it up.
+    email_setup: email::Setup,
     notes_page: notes::NotesPage,
     /// The reminders that are due, and those to come.
     reminding: reminders::Reminding,
@@ -417,6 +425,8 @@ impl App {
             // Tests never touch your own; one that needs some brings its own.
             notes: if cfg!(test) { None } else { Notes::home() },
             your_files: if cfg!(test) { None } else { Files::home() },
+            calendar: if cfg!(test) { None } else { Calendar::mac() },
+            email_setup: Default::default(),
             notes_page: Default::default(),
             reminding: Default::default(),
             config,
@@ -904,6 +914,9 @@ impl App {
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let lists = self.notes.clone().filter(|_| !prefs.developer);
         let yours = self.your_files.clone().filter(|_| !prefs.developer);
+        let calendar = self.calendar.clone().filter(|_| !prefs.developer);
+        // Tests never open a draft, nor reach an email server.
+        let mail = (!cfg!(test) && !prefs.developer).then(|| prefs.email.mail());
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -1005,6 +1018,8 @@ impl App {
                 .with_memory(memory)
                 .with_notes(lists)
                 .with_files(yours)
+                .with_calendar(calendar)
+                .with_mail(mail)
                 .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);

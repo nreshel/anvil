@@ -417,6 +417,23 @@ Word, RTF and web pages; on a Mac, PDFs with PDFKit and the others with `textuti
 macOS (elsewhere, text only for now). A PDF or Word file you attach or drop on the window is read
 the same way, and a long one is cut to fit.
 
+**Your calendar.** Ask "Am I free Friday evening?" or "Put the dentist in for Monday at 9:30".
+The assistant sees the calendars in the Calendar app on your Mac: iCloud's, and Google's or
+Exchange's once the account is in System Settings → Internet Accounts. macOS asks you once whether
+Anvil may see them (Settings → Email and calendar says where to change that later). Looking
+doesn't ask; adding an event always does (**Add this to your calendar?**), and it goes in your
+default calendar.
+
+**Your email.** Put your address in Settings → Email and calendar, with an app password: a
+password just for Anvil that you make in your account's security settings (Gmail's needs 2-Step
+Verification on first; Settings links to the page). It stays in your Keychain. Then ask "What did
+Amy say about dinner?": the assistant finds emails without asking (who from, what about, when;
+Gmail's search words work, like `from:amy newer_than:7d`), and reads one only after you say so
+(**Read this email?**). Anvil reads Gmail, iCloud, Yahoo and others that speak IMAP; for one Anvil
+doesn't know, you give its server too. It never sends email: "Say yes to Amy" opens a draft
+(**Open this draft?**) in Gmail in your browser, or in your mail app for other accounts, and you
+press Send. Without an account, it still writes drafts.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

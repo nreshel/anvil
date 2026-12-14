@@ -1053,3 +1053,130 @@ async fn the_assistant_finds_your_files_and_reads_one_when_you_agree() {
     assert!(run.told(1).contains("~/Documents/Lease 2025.txt ("));
     assert!(run.told(2).contains("Rent: 900 a month."));
 }
+
+#[tokio::test]
+async fn the_assistant_looks_at_your_calendar_and_adds_an_event_when_you_agree() {
+    let calendar = crate::Calendar::kept(Vec::new());
+    let project = tempfile::tempdir().unwrap();
+    let day = jiff::ZonedDateTime::now()
+        .date()
+        .tomorrow()
+        .unwrap()
+        .to_string();
+    let (script, requests) = script(vec![
+        says(&format!(r#"{{"tool": "check_calendar", "from": "{day}"}}"#)),
+        says(&format!(
+            r#"{{"tool": "add_event", "title": "Dentist", "start": "{day} 09:30", "place": "12 High St"}}"#
+        )),
+        says(r#"{"tool": "answer"}"#),
+        says("The dentist is on your calendar."),
+    ]);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_calendar(Some(calendar.clone()))
+        .as_assistant(true);
+    let run = listen(agent, "Dentist tomorrow at 9:30", requests, yes()).await;
+    // Looking changes nothing; adding asks.
+    assert_eq!(
+        run.log,
+        [
+            "step 1 check_calendar",
+            "result check_calendar ok",
+            "step 2 add_event",
+            "approval add_event",
+            "result add_event ok",
+            "step 3 done",
+            "done Finished { summary: \"The dentist is on your calendar.\" }",
+        ]
+    );
+    assert_eq!(offered(&run, 0), ["check_calendar", "add_event", "answer"]);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("check_calendar shows what's on"),
+        "{system}"
+    );
+    assert!(run.told(1).contains("Nothing on the calendar for"));
+    assert!(run.told(2).contains("Added Dentist to Calendar:"));
+    let added = calendar.events();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].place.as_deref(), Some("12 High St"));
+}
+
+#[tokio::test]
+async fn the_assistant_finds_and_reads_your_email_and_opens_a_draft_when_you_agree() {
+    let port = crate::mail::tests::server("app-pass").await;
+    let mail = crate::Mail::test("you@example.com", port, "app-pass");
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(vec![
+        says(r#"{"tool": "find_email", "query": "dinner"}"#),
+        says(r#"{"tool": "read_email", "id": 9}"#),
+        says(
+            r#"{"tool": "draft_email", "to": "amy@example.com", "subject": "Re: Friday dinner", "body": "7pm is great!"}"#,
+        ),
+        says(r#"{"tool": "answer"}"#),
+        says("Amy asks about 7pm at Rosa's; your reply is open to send."),
+    ]);
+    let settings = Settings {
+        approval: Approval::Ask,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_mail(Some(mail.clone()))
+        .as_assistant(true);
+    let run = listen(
+        agent,
+        "What did Amy say about dinner? Say yes.",
+        requests,
+        yes(),
+    )
+    .await;
+    // Finding gives who from and what about; reading and the draft ask, and
+    // you're shown which email.
+    assert_eq!(
+        run.log,
+        [
+            "step 1 find_email",
+            "result find_email ok",
+            "step 2 read_email",
+            "approval read_email from Amy Lee <amy@example.com>: Friday dinner",
+            "result read_email ok",
+            "step 3 draft_email",
+            "approval draft_email",
+            "result draft_email ok",
+            "step 4 done",
+            "done Finished { summary: \"Amy asks about 7pm at Rosa's; your reply is open to send.\" }",
+        ]
+    );
+    assert_eq!(
+        offered(&run, 0),
+        ["find_email", "read_email", "draft_email", "answer"]
+    );
+    let system = &run.requests[0].messages[0].content;
+    assert!(system.contains("find_email looks through the user's email (you@example.com)"));
+    assert!(run.told(1).contains("\nid 9: "), "{}", run.told(1));
+    assert!(run.told(2).contains("Shall we say 7pm at Rosa's?"));
+    assert!(run.told(3).contains("Anvil sent nothing."));
+    assert_eq!(
+        mail.opened(),
+        ["mailto:amy@example.com?subject=Re%3A%20Friday%20dinner&body=7pm%20is%20great%21"]
+    );
+}
+
+#[tokio::test]
+async fn without_an_account_the_assistant_only_writes_drafts() {
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(vec![says(r#"{"tool": "answer"}"#), says("Sure.")]);
+    let agent = Agent::new(script, toolbox(project.path()), settings())
+        .with_mail(Some(crate::Mail::new("", "")))
+        .as_assistant(true);
+    let run = listen(agent, "Any new email?", requests, yes()).await;
+    assert_eq!(offered(&run, 0), ["draft_email", "answer"]);
+    let system = &run.requests[0].messages[0].content;
+    assert!(
+        system.contains("Anvil can't read the user's email yet"),
+        "{system}"
+    );
+}

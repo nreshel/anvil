@@ -136,7 +136,7 @@ impl<B: Backend> Agent<B> {
             return Err(why);
         }
         if self.needs_approval(call) {
-            let asked = call.clone();
+            let asked = self.extras.described(call);
             let allowed = self
                 .confirm(events, |answer| AgentEvent::ApprovalNeeded {
                     call: asked,

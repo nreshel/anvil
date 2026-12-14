@@ -17,8 +17,8 @@ use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
 use anvil_tools::{
-    ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, ToolError, ToolOutput,
-    Toolbox, WebCall,
+    CalendarCall, ExtraCall, FileCall, MailCall, MemoryCall, NoteCall, PluginCall, ToolCall,
+    ToolError, ToolOutput, Toolbox, WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -26,8 +26,10 @@ use sha2::{Digest, Sha256};
 use tokio::task::JoinSet;
 
 use crate::action::Action;
+use crate::calendar::Calendar;
 use crate::event::{AgentEvent, ServerNews};
 use crate::files::Files;
+use crate::mail::Mail;
 use crate::memory::Memory;
 use crate::notes::Notes;
 use crate::plugins::{self, PluginError, Store};
@@ -79,12 +81,28 @@ pub(crate) struct Extras {
     notes: Option<Notes>,
     /// Your own files, which the assistant finds, and reads if you agree.
     files: Option<Files>,
+    /// Your calendars, which the assistant looks at, and adds to if you agree.
+    calendar: Option<Calendar>,
+    /// Your email, which the assistant finds and reads, and drafts it opens.
+    mail: Option<Mail>,
     servers: Vec<Started>,
     offered: Vec<Offered>,
     /// Where the servers go when the run ends. None: they're closed.
     kept: Option<RunningServers>,
     /// The folder they work in.
     folder: PathBuf,
+}
+
+/// What one of the assistant's own tools did, as a tool's output.
+fn told(done: Result<(String, String), String>) -> Result<ToolOutput, ToolError> {
+    match done {
+        Ok((summary, text)) => Ok(ToolOutput {
+            summary,
+            text,
+            exit_code: None,
+        }),
+        Err(why) => Err(ToolError::Rejected(why)),
+    }
 }
 
 /// Whether the user asks for a plugin to be made: their message is about
@@ -367,6 +385,42 @@ impl Extras {
         self.files = files;
     }
 
+    /// Lets the assistant look at your calendars, and add an event if you
+    /// agree.
+    pub(crate) fn offer_calendar(&mut self, calendar: Option<Calendar>) {
+        self.calendar = calendar;
+    }
+
+    /// Lets the assistant find your email, read one and open a draft, each
+    /// of the last two if you agree.
+    pub(crate) fn offer_mail(&mut self, mail: Option<Mail>) {
+        self.mail = mail;
+    }
+
+    /// `call` as you're asked about it: for an email, who it's from and what
+    /// about, as find_email listed it.
+    pub(crate) fn described(&self, call: &ToolCall) -> ToolCall {
+        match (call, &self.mail) {
+            (ToolCall::Mail(MailCall::ReadEmail { id, .. }), Some(mail)) => {
+                ToolCall::Mail(MailCall::ReadEmail {
+                    id: *id,
+                    about: mail.about(*id),
+                })
+            }
+            _ => call.clone(),
+        }
+    }
+
+    /// The email tools there are: all three if Anvil reads your email, or
+    /// drafts only.
+    fn mail_tools(&self) -> &'static [&'static str] {
+        match &self.mail {
+            Some(mail) if mail.reads() => &["find_email", "read_email", "draft_email"],
+            Some(_) => &["draft_email"],
+            None => &[],
+        }
+    }
+
     /// What the assistant knows about you, for its system prompt. Empty
     /// without memory.
     pub(crate) fn about_you(&self) -> String {
@@ -391,6 +445,17 @@ impl Extras {
         }
         if let Some(files) = &self.files {
             text.push_str(&prompt::files(&files.named()));
+        }
+        if self.calendar.is_some() {
+            text.push_str(prompt::CALENDAR);
+        }
+        if let Some(mail) = &self.mail {
+            let address = mail.reads().then(|| mail.address());
+            text.push_str(&prompt::mail(
+                address,
+                mail.is_gmail(),
+                mail.drafts_open_in(),
+            ));
         }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
@@ -439,6 +504,8 @@ impl Extras {
                     | ToolCall::Memory(_)
                     | ToolCall::Note(_)
                     | ToolCall::File(_)
+                    | ToolCall::Calendar(_)
+                    | ToolCall::Mail(_)
                     | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
@@ -457,10 +524,24 @@ impl Extras {
         let notes = notes.and_then(|_| schema_of::<NoteCall>().ok());
         let files = self.files.as_ref();
         let files = files.and_then(|_| schema_of::<FileCall>().ok());
+        let calendar = self.calendar.as_ref();
+        let calendar = calendar.and_then(|_| schema_of::<CalendarCall>().ok());
+        let mail = self
+            .mail
+            .as_ref()
+            .and_then(|_| schema_of::<MailCall>().ok());
         let schemas = memory.into_iter().chain(notes).chain(files);
-        let schemas = schemas.chain(web).chain(plugin);
+        let schemas = schemas.chain(calendar).chain(mail).chain(web).chain(plugin);
+        let mail_tools = self.mail_tools();
+        let all_mail = ["find_email", "read_email", "draft_email"];
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
+            // Without an account to read, the email tools are drafts only.
+            .filter(|tool| {
+                let name = tool["properties"]["tool"]["const"].as_str();
+                let name = name.or_else(|| tool["properties"]["tool"]["enum"][0].as_str());
+                name.is_none_or(|name| !all_mail.contains(&name) || mail_tools.contains(&name))
+            })
             .collect()
     }
 
@@ -493,6 +574,14 @@ impl Extras {
             "read_notes",
             "set_reminder",
         ];
+        if self.calendar.is_some() && ["check_calendar", "add_event"].contains(&name) {
+            let call = CalendarCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Calendar(call)));
+        }
+        if self.mail_tools().contains(&name) {
+            let call = MailCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Mail(call)));
+        }
         if self.files.is_some() && ["find_files", "read_document"].contains(&name) {
             let call = FileCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::File(call)));
@@ -609,6 +698,36 @@ impl Extras {
                     }),
                     Err(why) => Err(ToolError::Rejected(why)),
                 });
+            }
+            ToolCall::Calendar(call) => {
+                let (calendar, call) = (self.calendar.clone()?, call.clone());
+                // macOS may ask the user first, and this waits for the answer.
+                let done = tokio::task::spawn_blocking(move || {
+                    let now = jiff::ZonedDateTime::now();
+                    match &call {
+                        CalendarCall::CheckCalendar { from, to } => {
+                            calendar.check(from, to.as_deref(), &now)
+                        }
+                        CalendarCall::AddEvent {
+                            title,
+                            start,
+                            end,
+                            place,
+                        } => calendar.add(title, start, end.as_deref(), place.as_deref(), &now),
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| Err("Anvil couldn't finish that.".into()));
+                return Some(told(done));
+            }
+            ToolCall::Mail(call) => {
+                let mail = self.mail.as_ref()?;
+                let done = match call {
+                    MailCall::FindEmail { query } => mail.find(query.as_deref()).await,
+                    MailCall::ReadEmail { id, .. } => mail.read(*id).await,
+                    MailCall::DraftEmail { to, subject, body } => mail.draft(to, subject, body),
+                };
+                return Some(told(done));
             }
             ToolCall::Note(call) => {
                 let notes = self.notes.as_ref()?;

@@ -6,6 +6,8 @@ edition.workspace = true
 
 [dependencies]
 anvil-agent.workspace = true
+# Opens System Settings at Calendars, when Anvil isn't allowed to see them.
+open.workspace = true
 anvil-config.workspace = true
 # The grammars and the definitions behind the editor's outline.
 anvil-context.workspace = true

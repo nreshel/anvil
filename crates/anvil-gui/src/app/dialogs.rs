@@ -460,6 +460,8 @@ impl App {
         if !self.prefs.developer {
             ui.add_space(14.0);
             self.about_you_settings(ui);
+            ui.add_space(14.0);
+            self.email_settings(ui);
         }
         let prefs = &mut self.prefs;
 

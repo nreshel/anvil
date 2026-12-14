@@ -80,6 +80,51 @@ pub fn forget(plugin: &str, names: &[String]) {
     }
 }
 
+/// What the key store lists Anvil's own secrets under, like your email's
+/// app password: apart from the plugins', so no plugin can share a name.
+const OWN: &str = "Anvil";
+
+/// Where Anvil's own secret `name` is kept, in memory (`own:` in front).
+fn own(name: &str) -> String {
+    format!("own:{name}")
+}
+
+/// Keeps Anvil's own secret `name`, in place of an older one.
+pub fn save_own(name: &str, value: &str) -> Result<(), String> {
+    if in_memory(|keys| keys.insert(own(name), value.to_string())).is_some() {
+        return Ok(());
+    }
+    keyring::Entry::new(OWN, name)
+        .and_then(|entry| entry.set_password(value))
+        .map_err(|error| format!("the system's key store didn't take it: {error}"))
+}
+
+/// Anvil's own secret `name`, if one was kept.
+pub fn get_own(name: &str) -> Option<String> {
+    if let Some(found) = in_memory(|keys| keys.get(&own(name)).cloned()) {
+        return found;
+    }
+    match keyring::Entry::new(OWN, name).and_then(|entry| entry.get_password()) {
+        Ok(key) => Some(key),
+        Err(keyring::Error::NoEntry) => None,
+        Err(error) => {
+            tracing::debug!(%error, name, "a secret couldn't be read");
+            None
+        }
+    }
+}
+
+/// Deletes Anvil's own secret `name`, if it's there.
+pub fn forget_own(name: &str) {
+    if in_memory(|keys| keys.remove(&own(name))).is_some() {
+        return;
+    }
+    match keyring::Entry::new(OWN, name).and_then(|entry| entry.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(error) => tracing::warn!(%error, name, "a secret couldn't be deleted"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +138,16 @@ mod tests {
         forget("keys-test-a", &["TOKEN".into(), "OTHER".into()]);
         assert_eq!(get("keys-test-a", "TOKEN"), None);
         assert_eq!(get("keys-test-b", "TOKEN").as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn anvils_own_secrets_are_apart_from_the_plugins() {
+        save("own", "x", "a plugin's").unwrap();
+        save_own("x", "Anvil's").unwrap();
+        assert_eq!(get_own("x").as_deref(), Some("Anvil's"));
+        assert_eq!(get("own", "x").as_deref(), Some("a plugin's"));
+        forget_own("x");
+        assert_eq!(get_own("x"), None);
+        assert_eq!(get("own", "x").as_deref(), Some("a plugin's"));
     }
 }

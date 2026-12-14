@@ -33,7 +33,10 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-pub use call::{ExtraCall, FileCall, MemoryCall, NoteCall, PluginCall, ToolCall, WebCall};
+pub use call::{
+    CalendarCall, ExtraCall, FileCall, MailCall, MemoryCall, NoteCall, PluginCall, ToolCall,
+    WebCall,
+};
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;
 pub use list::project_files;
@@ -185,6 +188,8 @@ impl Toolbox {
             | ToolCall::Memory(_)
             | ToolCall::Note(_)
             | ToolCall::File(_)
+            | ToolCall::Calendar(_)
+            | ToolCall::Mail(_)
             | ToolCall::Extra(_) => Err(ToolError::Rejected(format!(
                 "{} isn't available here",
                 call.name()
