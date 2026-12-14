@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "built": "2026-12-13",
+ "built": "2026-12-14",
  "sources": [
   {
    "name": "Arena",
@@ -4818,7 +4818,7 @@
     "ranked": true
    },
    "coding": {
-    "points": 1451,
+    "points": 1452,
     "judges": [
      "Arena"
     ],
@@ -8650,7 +8650,7 @@
   ],
   "inkling2mini": [
    1344,
-   1451
+   1452
   ],
   "inkling2small": [
    1403,
@@ -8850,7 +8850,7 @@
   ],
   "minimaxm2": [
    1340,
-   1392
+   1391
   ],
   "minimaxm21": [
    1369,
