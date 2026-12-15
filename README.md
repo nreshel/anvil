@@ -78,9 +78,12 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
    says why: the model's score, who gave it, where it would run and about how fast. One you
    have already wins unless a download is clearly better. See
    [Where the recommendations come from](#where-the-recommendations-come-from).
-4. **Tunes it**: the longest context (up to 32K tokens) whose memory fits beside the
-   model, worked out from the model file. If your configuration already has settings for
-   the model, those are tried first. Without a GPU that works, it uses the CPU.
+4. **Tunes it**: every combination of context length (4K up to 128K, never longer than
+   the model learned), cache precision (16, 8 or 4 bits) and prompt batch size, worked out from
+   the model file, and keeps the one that's best for your purpose and fits beside the model.
+   Past 32K and with a larger batch only when the model is all on the GPU; a 4-bit cache only
+   when it buys a much longer context or a better model. If your configuration already has
+   settings for the model, those are tried first. Without a GPU that works, it uses the CPU.
 5. **Speeds it up**: if the model can guess several tokens ahead (multi-token prediction,
    MTP), setup times a reply with and without it and keeps the faster way. Some models have
    this built in. For others it's a small extra file, which setup downloads too.
@@ -132,7 +135,8 @@ one that came with Anvil.
   ([runtimes.json](crates/anvil-setup/src/first_run/runtimes.json)), so the list can't
   change which program runs.
 - **What suits your computer** is worked out on your computer. Anvil tries every size of every
-  model, from 8 bits to less than 2, with contexts from 32K down to 4K tokens, and keeps the combination
+  model, from 8 bits to less than 2, with contexts from 128K down to 4K tokens and a cache in 16, 8
+  or 4 bits, and keeps the combination
   that's best and still quick in the memory you have free. Models your computer could never
   hold aren't shown. If a better one would fit with other programs closed, setup says how much
   memory it lacks, and you can download it before you close them. On a Mac, **Free up memory…**

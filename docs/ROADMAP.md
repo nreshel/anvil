@@ -1,0 +1,129 @@
+# Anvil roadmap
+
+What to add next, why, and in what order. Written 2026-12-15, after fixing the model list
+job and widening setup's tuning. Each item says roughly how large it is: **S** (a day or
+two), **M** (about a week), **L** (several weeks).
+
+## Done in this round
+
+- **The model list job** (`.github/workflows/model-list.yml`, `scripts/model-list/build.py`):
+  - **It crashed on one bad model.** A single model whose file couldn't be read or had an
+    unusual header stopped the whole job, so Anvil kept the previous day's list. Now that model
+    is left out and the rest is published. The checks in `problems()` still stop a list that
+    lost too many models.
+  - **It missed models because of names.** Arena calls a model "Mistral Small 3.2 (2506)" while
+    Hugging Face says "Mistral-Small-3.2-24B-Instruct-2506". A name with a release number now
+    also matches without its size, but only when exactly one model fits.
+  - **It dropped models nobody had scored.** About 120 models a day were dropped this way,
+    many of them common (Qwen3 8B/14B, Ministral 3, granite 4.0). They now get a cautious
+    estimate from their size and age. It's never extrapolated past the newest model with a
+    score, it's set at the low end of what the model could be, and it can't push a tested model
+    out of the list.
+  - **Non-chat models could get in.** Models whose page says they do embeddings, images,
+    speech and so on are no longer offered.
+  - **New releases weren't found.** Only the most downloaded repositories were read, so a model
+    out this week wasn't seen. The newest ones are now read too.
+  - **A failed push wasn't retried.** On 2026-12-11 GitHub refused one push for a moment and the
+    day's list was lost. The push is now retried, and a failed daily run opens (or comments on)
+    an issue.
+  - Result on 2026-12-15, run by hand: about 50 models in about 840 versions, up from 35 in 580.
+- **Tuning** (`crates/anvil-setup/src/first_run/rank.rs`): setup now chooses among:
+  - **Context length:** 4K up to 128K. It never goes past what the model was trained on, and
+    past 32K only when the model is entirely on the GPU.
+  - **KV cache precision:** 16, 8 or 4 bits. A 4-bit cache uses a quarter of the memory and
+    loses some recall, so it's chosen only when it buys more than it costs.
+  - **Prompt batch size:** 2048 tokens instead of 512, on a GPU with room for it. This reads a
+    long prompt up to twice as fast and matters most for coding.
+
+  These come on top of the existing choices: every quantization of every model, mixture-of-experts
+  layouts, and multi-token prediction (MTP). The profile gains `batch_size` and `ubatch_size`,
+  which are checked like the other settings.
+
+## Tuning: what's next
+
+| Item | Why | Size |
+| --- | --- | --- |
+| **Threads on hybrid CPUs**: `--threads` = performance cores only | Intel 12th gen+ and Apple chips slow down when llama.cpp also uses efficiency cores. | S |
+| **Split K/V cache types** (K in 8 bits, V in 4) | K is more sensitive than V. This needs a llama.cpp built with `GGML_CUDA_FA_ALL_QUANTS`; Anvil pins the release in `runtimes.json`, so check it there first. | S |
+| **A "Tuning" panel** in Settings → Models | Show the chosen context, cache, batch, quantization and placement, with the estimated memory for each, and let the user override them. LEARNING.md already notes this as your idea. | M |
+| **Re-tune on change** | When free memory, the GPU or the driver changes, offer to tune again instead of failing to load. Reuse `Assessment::plan` with the new numbers. | M |
+| **Measure two candidates** instead of one | Today setup estimates speed and only measures the winner. For the top two settings, time a short reply (with `--cache-ram`, a reload is quick) and keep the faster one. | M |
+| **Expert placement on discrete GPUs** (`--n-cpu-moe N`) | `--fit` already moves experts to RAM first. Compare its choice with an explicit N on a 8–12 GB card running a 30B MoE, and add the knob only if it's faster. | S |
+| **Draft-model speculative decoding** | The same idea as MTP, for models without it: a 0.5–1.5B model from the same family drafts tokens. List entries would gain a `draft` like `mtp_file`. | M |
+| **Laptop and phone profiles** | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). | M |
+| **Long-context quality check** | Since contexts up to 128K are now offered, add an eval task that needs something from far back in the context, run it with a Q4 cache, and adjust `Kv::loss` from the result. | S |
+
+## Mobile: iOS and Android
+
+### What's different on a phone
+
+- **No child processes on iOS.** Anvil starts `llama-server` as a separate program. iOS doesn't
+  allow that, and Android discourages it. On phones, llama.cpp has to run as a library inside
+  the app.
+- **Memory.** Phones have 6–16 GB shared with the system. iOS stops an app that goes over its
+  limit, which is around half the RAM unless the app has the
+  `com.apple.developer.kernel.increased-memory-limit` entitlement. In practice that means
+  1–4B models at Q4 with a 4–8K context and a Q8 or Q4 cache. The tuner already weighs all of
+  these; it needs a `Phone` budget.
+- **Heat and battery.** Sustained generation throttles a phone within a few minutes, so
+  shorter replies and the laptop/phone profile above matter more here.
+- **No shell or sandbox.** Developer mode's command execution and git sandbox can't run on a
+  phone.
+
+### Recommended architecture
+
+1. **Split the core into a library crate** (`anvil-core`): agent, setup ranking, model list,
+   memory, plugins and skills, with no egui and no process spawning. Most of it already is.
+2. **A `Backend` that runs llama.cpp in the app** (the `llama-cpp-2` crate, Metal on iOS,
+   Vulkan or OpenCL on Android), behind the same interface `anvil-llm` uses for llama-server.
+   The desktop keeps the server; phones use the library.
+3. **Native UI on each phone, using the Rust core** through
+   [UniFFI](https://github.com/mozilla/uniffi-rs): SwiftUI on iOS, Jetpack Compose on Android.
+   egui can target both, but text input, accessibility, keyboards and App Store review all go
+   better with native UI.
+4. **Remote mode first.** The phone connects to Anvil on your own desktop over the local
+   network or a VPN such as Tailscale, and uses its bigger models and Developer mode. It's the
+   most useful thing for the least work, and it uses the HTTP server Anvil already runs. Pair
+   with a QR code and use the same approvals.
+5. **Then local mode**: small models on the phone itself for chat, notes and learning, so it
+   works offline.
+
+Suggested order: remote mode (M) → core split (M) → iOS local (L) → Android local (L).
+
+## Features for everyday use
+
+| Feature | Why | Size |
+| --- | --- | --- |
+| **Vision** (images in chat) | The list now drops VL models. Add the projector file (`mmproj`) as an `extra` like `mtp_file`, and let photos, screenshots and PDFs be asked about. | M |
+| **Your documents** | Index a folder (notes, PDFs, mail exports) with a small embedding model and SQLite, and answer from it with sources. This is the most-asked-for feature in local assistants. | L |
+| **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
+| **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
+| **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
+| **Model manager** | Disk use per model, delete or update, past speed measurements, and "a better model for your computer is out" when the daily list changes. | S |
+| **Live meter** | Tokens/s, memory, and how full the context is, in the status bar. | S |
+| **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
+| **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |
+
+## Developer mode
+
+| Feature | Why | Size |
+| --- | --- | --- |
+| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. This is a faster and more precise signal than rerunning the build. | M |
+| **Tab completion in the editor** (fill-in-the-middle) with a small coder model, loaded beside the main one when memory allows | It's the coding feature people use most. The router and the tuner already handle two models. | M |
+| **Project rules file** (`ANVIL.md`) read into every task in a project | Conventions, commands and things to avoid, the way other agents do it. | S |
+| **Git end to end**: a branch per task, a written commit message, and a PR through `gh` | The sandbox already uses git, so this is mostly glue. | S |
+| **Semantic code search** beside the repo map | Embeddings for "where do we handle X" in large projects. Shares its index with "Your documents". | M |
+| **Try N approaches** in parallel sandboxes (worktrees) and keep the one whose tests pass | It trades local compute for quality, which suits small models. | M |
+| **Keep the project's prompt cached** (`--cache-reuse`, slot save and restore) | The repo map and files at the start of every task are read once, not on every task. | S |
+| **"Explain or fix this"** from the terminal: an error in the terminal tab becomes a task in one click | S |
+| **Containers for commands** (Docker or devcontainer) as a stricter sandbox, as an option | S |
+| **Eval dashboard**: `anvil eval` results over time, per model and setting, in the window | It shows whether a new model or tuning change actually helped. | S |
+
+## Suggested order
+
+1. Tuning panel + threads + model manager + live meter (small things that make the new tuning visible).
+2. Diagnostics after edits + project rules file + prompt caching (developer mode quality).
+3. Remote mode for phones.
+4. Vision + your documents.
+5. Core split, then local models on iOS and Android.
+6. Voice, organization and learning on top of the mobile apps.

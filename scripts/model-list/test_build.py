@@ -31,6 +31,21 @@ class Names(unittest.TestCase):
             self.assertEqual(build.same_name(name), "qwen330ba3b2507")
         self.assertNotEqual(build.same_name("Qwen3.5-4B"), build.same_name("Qwen3.5-9B"))
 
+    def test_arena_may_leave_out_the_size_of_a_released_model(self):
+        self.assertEqual(build.without_size("mistralai/Mistral-Small-3.2-24B-Instruct-2506"), "mistralsmall322506")
+        self.assertEqual(build.without_size("Qwen/Qwen3-30B-A3B-Instruct-2507"), "qwen32507")
+        self.assertEqual(build.without_size("google/gemma-3n-E4B-it"), "gemma3n")
+        self.assertEqual(build.without_size("Qwen/Qwen2.5-1.5B"), "qwen25")
+        table = {"mistralsmall322506": 1338, "qwen3": 1300}
+        build.matched(table, ["mistralai/Mistral-Small-3.2-24B-Instruct-2506", "Qwen/Qwen3-8B"])
+        self.assertEqual(table["mistralsmall3224b2506"], 1338)
+        # Without a release it could be any size.
+        self.assertNotIn("qwen38b", table)
+        # Two sizes of one release: it can't tell which.
+        table = {"model2506": 1200}
+        build.matched(table, ["lab/Model-8B-2506", "lab/Model-24B-2506"])
+        self.assertEqual(table, {"model2506": 1200})
+
     def test_a_file_name_says_the_compression_and_the_part(self):
         self.assertEqual(build.quant_of("Q8_0/a-Q8_0-00001-of-00002.gguf"), ("Q8_0", 1, 2))
         self.assertEqual(build.quant_of("a-UD-Q4_K_XL.gguf"), ("Q4_K_M", 1, 1))
@@ -44,6 +59,25 @@ class Names(unittest.TestCase):
 
 
 class Scores(unittest.TestCase):
+    def test_an_untested_model_is_estimated_from_size_and_age_on_the_low_side(self):
+        facts, ranked = {}, {}
+        for i in range(20):
+            size, age = i % 5, i % 4 / 2
+            facts[f"m{i}"] = build.Facts("lab", size, age)
+            ranked[f"m{i}"] = (1000 + 40 * size + 60 * age + (5 if i % 2 else -5), ["arena"])
+        facts["new"] = build.Facts("lab", 3, 1)
+        facts["stranger"] = build.Facts("elsewhere", 3, 1)
+        found = build.weigh_facts(ranked, facts)
+        self.assertLess(found["new"], 1180)
+        self.assertGreater(found["new"], 1160)
+        self.assertLess(found["stranger"], found["new"])
+        # Not taken further than the newest model it learned from.
+        facts["future"] = build.Facts("lab", 3, 9)
+        facts["newest"] = build.Facts("lab", 3, 1.5)
+        found = build.weigh_facts(ranked, facts)
+        self.assertAlmostEqual(found["future"], found["newest"])
+        self.assertEqual(build.weigh_facts({}, facts), {})
+
     def test_a_source_is_brought_to_arenas_scale(self):
         arena = {f"m{i}": 1000 + 10 * i for i in range(20)}
         tables = {"arena": arena, "percent": {name: points / 20 for name, points in arena.items()}}
@@ -173,6 +207,23 @@ class Shapes(unittest.TestCase):
         loops = self.shape("inkling2_loop", **self.QWEN_7B, loop__start=7, loop__end=21, loop__count=3)
         self.assertEqual((loops["cache_per_token"], loops["passes"]), (57344 * 2, 2.0))
 
+    def test_a_number_given_per_layer_is_read_as_the_largest(self):
+        # A mixture whose feed-forward size and expert counts come per layer:
+        # once that tried to make a list of billions of items.
+        shape = self.shape(
+            "mixed",
+            20e9,
+            block_count=4,
+            embedding_length=[2048, 2048, 2048, 2048],
+            feed_forward_length=[0, 1024, 1024, 1024],
+            attention__head_count=16,
+            attention__head_count_kv=4,
+            expert_count=[64, 64, 64, 64],
+            expert_used_count=8,
+        )
+        self.assertEqual(shape["experts_used"], 0.125)
+        self.assertAlmostEqual(shape["expert_share"], 3 * 2048 * 1024 * 64 * 4 / 20e9, places=3)
+
 
 def file(path, gib):
     return {"path": path, "size": int(gib * 2**30), "lfs": {"oid": DIGEST}}
@@ -229,6 +280,11 @@ class Choices(unittest.TestCase):
         chosen = {repo["id"] for _, repo in build.candidates(labs, repos)}
         self.assertEqual(chosen, {"unsloth/gemma-4-12b-it-GGUF", "bartowski/Qwen_Qwen3.8-27B-GGUF"})
 
+    def test_a_model_for_embeddings_or_images_isnt_offered(self):
+        labs = {"allenai/specter3": model_id("allenai/specter3", pipeline_tag="feature-extraction")}
+        repos = [gguf("unsloth/specter3-GGUF", "allenai/specter3")]
+        self.assertEqual(build.candidates(labs, repos), [])
+
     def test_a_model_stays_unless_another_beats_it_at_everything(self):
         good = offer("good", 5, 1400, 1400)
         # Larger and worse.
@@ -237,8 +293,15 @@ class Choices(unittest.TestCase):
         # Worse, but a mixture of experts is quicker.
         quick = offer("quick", 8, 1300, 1300, expert_share=0.9, experts_used=0.05)
         close = offer("close", 5, 1390, 1390)
+        for model in [good, outdone, smaller, quick, close]:
+            model["chat"]["judges"] = ["Arena"]
         left = build.without_outdone([good, outdone, smaller, quick, close])
         self.assertEqual([model["name"] for model in left], ["good", "smaller", "quick", "close"])
+        # An estimate doesn't push out a tested model, however good it looks.
+        guessed = offer("guessed", 1, 1500, 1500)
+        guessed["chat"]["judges"] = []
+        left = build.without_outdone([guessed, smaller])
+        self.assertEqual([model["name"] for model in left], ["guessed", "smaller"])
 
 
 class Publishing(unittest.TestCase):

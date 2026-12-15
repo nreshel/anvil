@@ -284,6 +284,8 @@ pub fn server_command(
     add("--ctx-size", profile.ctx_size.map(|n| n.to_string()));
     add("--cache-type-k", profile.cache_type_k.clone());
     add("--cache-type-v", profile.cache_type_v.clone());
+    add("--batch-size", profile.batch_size.map(|n| n.to_string()));
+    add("--ubatch-size", profile.ubatch_size.map(|n| n.to_string()));
     add(
         "--chat-template-file",
         profile

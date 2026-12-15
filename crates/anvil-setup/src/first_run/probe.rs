@@ -32,8 +32,9 @@ pub(super) enum Trial {
 /// Little memory, and nothing a driver might not know.
 const SAFE: Setting = Setting {
     ctx: rank::SMALLEST,
-    compact: false,
+    kv: Kv::Full,
     apart: false,
+    big_batch: false,
 };
 
 /// RAM a model needs when nothing of it goes to the GPU.
@@ -54,15 +55,25 @@ pub(super) fn trials(
     let yours = model.settings.as_ref().and_then(|s| s.ctx_size).is_some();
     let shape = model.about.shape.as_ref();
     let mut setting = scan.plan(model.bytes, shape, purpose).setting;
-    // Room for guessing ahead is worth a smaller cache, but not a shorter one.
+    // Room for guessing ahead is worth a smaller cache or batch, but not a
+    // shorter context, nor a cache in 4 bits.
     if let Some(ahead) = ahead {
-        let smaller = Setting {
-            compact: true,
-            ..setting
-        };
         let fits =
             |setting| scan.spare_ram() >= scan.ram_for(model.bytes + ahead.ram, shape, setting);
-        if !fits(setting) && fits(smaller) {
+        let smaller = [
+            Setting {
+                big_batch: false,
+                ..setting
+            },
+            Setting {
+                kv: setting.kv.max(Kv::Q8),
+                big_batch: false,
+                ..setting
+            },
+        ];
+        if !fits(setting)
+            && let Some(smaller) = smaller.into_iter().find(|smaller| fits(*smaller))
+        {
             setting = smaller;
         }
     }
@@ -99,6 +110,8 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         cache_type_k: None,
         cache_type_v: None,
         experts_in_file: None,
+        batch_size: None,
+        ubatch_size: None,
         mtp_tokens: None,
         mtp_file: None,
         temperature: None,
@@ -127,21 +140,23 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         profile.reasoning_effort = Some("low".into());
     }
     profile.load_timeout_secs = profile.load_timeout_secs.or(Some(60));
-    let (ctx, gpu_layers, compact) = match trial {
+    let (ctx, gpu_layers, tuned) = match trial {
         Trial::Yours => (profile.ctx_size, profile.gpu_layers, None),
-        Trial::Automatic(setting) => (Some(setting.ctx), None, Some(setting.compact)),
-        Trial::CpuOnly { ctx } => (Some(ctx), Some(0), Some(false)),
+        Trial::Automatic(setting) => (Some(setting.ctx), None, Some(setting)),
+        Trial::CpuOnly { ctx } => (Some(ctx), Some(0), Some(SAFE)),
     };
     if trial != Trial::Yours {
         let apart = matches!(trial, Trial::Automatic(Setting { apart: true, .. }));
         profile.experts_in_file = apart.then_some(true);
     }
     (profile.ctx_size, profile.gpu_layers) = (ctx, gpu_layers);
-    if let Some(compact) = compact {
+    if let Some(setting) = tuned {
         // Tried again once the model runs (`Ahead`).
         (profile.mtp_tokens, profile.mtp_file) = (None, None);
-        let kind = compact.then(|| "q8_0".to_owned());
+        let kind = setting.kv.cache_type().map(str::to_owned);
         (profile.cache_type_k, profile.cache_type_v) = (kind.clone(), kind);
+        let batch = setting.big_batch.then_some(rank::BIG_BATCH);
+        (profile.batch_size, profile.ubatch_size) = (batch, batch);
     }
     // Rounded up to a tenth, so the file is pleasant to read.
     profile.min_free_ram_gb = Some((ram_needed as f64 / GIB as f64 * 10.0).ceil() / 10.0);
@@ -547,8 +562,13 @@ pub async fn configure(
         let config = configuration(&scan.root, &runtime, profile, purpose)?;
         status(match trial {
             Trial::Yours => format!("Loading {} with your settings", model.name),
-            Trial::Automatic(Setting { ctx, .. }) => {
-                format!("Loading {} with a {ctx} token context", model.name)
+            Trial::Automatic(Setting { ctx, kv, .. }) => {
+                let kept = match kv {
+                    Kv::Full => "",
+                    Kv::Q8 => ", kept in 8 bits",
+                    Kv::Q4 => ", kept in 4 bits",
+                };
+                format!("Loading {} with a {ctx} token context{kept}", model.name)
             }
             Trial::CpuOnly { .. } => format!("Loading {} without the GPU", model.name),
         });

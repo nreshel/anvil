@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 pub use list::Rating;
 use list::{Files, List, Model};
 pub use probe::{Verified, configure, download};
-pub use rank::{Outlook, Place, Setting};
+pub use rank::{Kv, Outlook, Place, Setting};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

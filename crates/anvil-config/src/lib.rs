@@ -237,6 +237,11 @@ pub struct Profile {
     /// Leaves a mixture's experts in the model's file, for the processor to read.
     /// On a Mac that takes far less memory, and is a little slower.
     pub experts_in_file: Option<bool>,
+    /// Tokens of a prompt read at once (`--batch-size`, `--ubatch-size`). More
+    /// reads a long prompt faster on a GPU, and takes more of its memory. Left
+    /// out: llama.cpp's own, 2048 and 512.
+    pub batch_size: Option<u32>,
+    pub ubatch_size: Option<u32>,
     /// Multi-token prediction: how many tokens the model guesses ahead, which
     /// it then checks at once. Faster, with the same answers. Left out: none.
     pub mtp_tokens: Option<u32>,
@@ -652,6 +657,22 @@ impl Config {
                     if p.mtp_file.is_some() && p.mtp_tokens.is_none() {
                         problems.push(format!("{at} mtp_file needs mtp_tokens, such as 3"));
                     }
+                    for (key, size) in
+                        [("batch_size", p.batch_size), ("ubatch_size", p.ubatch_size)]
+                    {
+                        if let Some(size) = size
+                            && !(32..=65536).contains(&size)
+                        {
+                            problems.push(format!("{at} {key} = {size} must be 32 to 65536"));
+                        }
+                    }
+                    if let (Some(batch), Some(ubatch)) = (p.batch_size, p.ubatch_size)
+                        && ubatch > batch
+                    {
+                        problems.push(format!(
+                            "{at} ubatch_size = {ubatch} can't be more than batch_size = {batch}"
+                        ));
+                    }
                     if let Some(v) = &p.cache_type_v
                         && !FULL_PRECISION.contains(&v.as_str())
                         && !server.flash_attn
@@ -669,6 +690,8 @@ impl Config {
                         ("cache_type_k", p.cache_type_k.is_some()),
                         ("cache_type_v", p.cache_type_v.is_some()),
                         ("experts_in_file", p.experts_in_file.is_some()),
+                        ("batch_size", p.batch_size.is_some()),
+                        ("ubatch_size", p.ubatch_size.is_some()),
                         ("mtp_tokens", p.mtp_tokens.is_some()),
                         ("mtp_file", p.mtp_file.is_some()),
                     ];

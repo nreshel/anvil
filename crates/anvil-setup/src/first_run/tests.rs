@@ -109,8 +109,9 @@ fn fixture(dir: &Path) -> Assessment {
 fn with(ctx: u32, compact: bool) -> Trial {
     Trial::Automatic(Setting {
         ctx,
-        compact,
+        kv: if compact { Kv::Q8 } else { Kv::Full },
         apart: false,
+        big_batch: false,
     })
 }
 
@@ -629,7 +630,9 @@ fn the_memory_needed_matches_llama_cpp() {
     ] {
         let setting = Setting {
             ctx: 32768,
-            compact,
+            kv: if compact { Kv::Q8 } else { Kv::Full },
+            apart: false,
+            big_batch: false,
         };
         let ram = scan.ram_for(bytes, Some(&shape), setting) - rank::OVERHEAD;
         let ram = ram as f64 / MIB;
@@ -867,11 +870,16 @@ fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
     let Trial::Automatic(full) = first(&scan, None) else {
         unreachable!()
     };
-    assert!(!full.compact);
+    assert_eq!(full.kv, Kv::Full);
     let shape = model.about.shape.as_ref();
     scan.available = scan.ram_for(model.bytes, shape, full) + scan.reserve();
     assert_eq!(first(&scan, None), Trial::Automatic(full));
-    assert_eq!(first(&scan, Some(&ahead)), with(full.ctx, true));
+    let smaller = Setting {
+        kv: Kv::Q8,
+        big_batch: false,
+        ..full
+    };
+    assert_eq!(first(&scan, Some(&ahead)), Trial::Automatic(smaller));
     let too_much = Ahead {
         ram: GIB,
         ..ahead.clone()
@@ -918,8 +926,9 @@ fn a_mac_can_run_a_mixture_of_experts_that_doesnt_fit_whole() {
     let local = local(dir.path(), "model", 1.0);
     let apart = Trial::Automatic(Setting {
         ctx: 8192,
-        compact: false,
+        kv: Kv::Full,
         apart: true,
+        big_batch: false,
     });
     let made = |trial| profile(&local, trial, Purpose::Chat, GIB).experts_in_file;
     assert_eq!((made(apart), made(with(8192, false))), (Some(true), None));
@@ -930,6 +939,9 @@ fn the_smallest_versions_are_a_last_resort() {
     let dir = tempfile::tempdir().unwrap();
     let mut scan = fixture(dir.path());
     (scan.vram, scan.ram) = (0, 16 * GIB);
+    // Memory as fast as a Mac's, so that it's about memory and not speed: on
+    // a PC's slower RAM a 9 GiB model is too slow to win anyway.
+    scan.ram_speed = gpu_speed(8 * GIB);
     let sizes = [("Q4_K_M", 9.0), ("IQ2_M", 5.0), ("IQ1_S", 3.0)];
     scan.list.models = vec![
         listed("Good", 1400.0, plain(), &sizes),
@@ -1099,4 +1111,96 @@ async fn a_listed_model_passes_setup() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_roomy_gpu_gets_a_long_context_and_a_large_batch_for_coding() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.gpu_speed) = (24 * GIB, gpu_speed(24 * GIB));
+    let long = gguf::Shape {
+        trained_context: Some(131_072),
+        ..plain()
+    };
+    let plan = |scan: &Assessment, shape: &gguf::Shape, purpose| {
+        scan.plan(5 * GIB, Some(shape), purpose).setting
+    };
+    let coding = plan(&scan, &long, Purpose::Coding);
+    assert_eq!(
+        (coding.ctx, coding.big_batch),
+        (131_072, true),
+        "{coding:?}"
+    );
+    // 4 GiB of cache in 16 bits fits: nothing to lose.
+    assert_eq!(coding.kv, Kv::Full);
+    // Never longer than it learned.
+    assert_eq!(plan(&scan, &plain(), Purpose::Coding).ctx, 32768);
+    // A smaller card: a long context in 8 or 4 bits beats a short one in 16.
+    (scan.vram, scan.gpu_speed) = (8 * GIB, gpu_speed(8 * GIB));
+    let tight = plan(&scan, &long, Purpose::Coding);
+    assert!(tight.ctx >= 32768, "{tight:?}");
+    // Every setting it may choose fits here.
+    for setting in scan.settings(5 * GIB, Some(&long)) {
+        assert!(scan.ram_for(5 * GIB, Some(&long), setting) <= scan.spare_ram());
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn without_a_gpu_the_context_stays_short_and_the_batch_small() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    (scan.vram, scan.ram, scan.available) = (0, 64 * GIB, 60 * GIB);
+    let long = gguf::Shape {
+        trained_context: Some(131_072),
+        ..plain()
+    };
+    for purpose in [Purpose::Chat, Purpose::Coding] {
+        let setting = scan.plan(4 * GIB, Some(&long), purpose).setting;
+        assert!(setting.ctx <= 8192 && !setting.big_batch, "{setting:?}");
+    }
+}
+
+#[test]
+fn the_tuned_cache_and_batch_reach_llama_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let model = local(root, "model", 1.0);
+    let tuned = Trial::Automatic(Setting {
+        ctx: 65536,
+        kv: Kv::Q4,
+        apart: false,
+        big_batch: true,
+    });
+    let made = profile(&model, tuned, Purpose::Coding, GIB);
+    assert_eq!(made.cache_type_k.as_deref(), Some("q4_0"));
+    assert_eq!(made.cache_type_v.as_deref(), Some("q4_0"));
+    assert_eq!(
+        (made.batch_size, made.ubatch_size),
+        (Some(2048), Some(2048))
+    );
+    let plain = profile(&model, with(8192, false), Purpose::Coding, GIB);
+    assert_eq!((plain.cache_type_k, plain.batch_size), (None, None));
+    let config = configuration(
+        root,
+        &server(Path::new("llama-server")),
+        made,
+        Purpose::Coding,
+    );
+    let config = config.unwrap();
+    let name = Purpose::Coding.key();
+    let (_, args) = crate::server_command(&config, name, &config.profiles[name]).unwrap();
+    let line = args.join(" ");
+    assert!(
+        line.contains("--cache-type-k q4_0 --cache-type-v q4_0"),
+        "{line}"
+    );
+    assert!(
+        line.contains("--batch-size 2048 --ubatch-size 2048"),
+        "{line}"
+    );
+    for kv in Kv::ALL {
+        assert_eq!(Kv::from_cache_type(kv.cache_type()), kv);
+    }
 }

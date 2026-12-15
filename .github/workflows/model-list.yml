@@ -10,6 +10,8 @@ on:
 
 permissions:
   contents: write
+  # To open an issue when the job fails, so that nobody has to look.
+  issues: write
 
 concurrency: model-list
 
@@ -39,4 +41,26 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add models.json
           git diff --cached --quiet || git commit -m "Model list of $(date -I)"
-          git push origin model-list
+          # GitHub sometimes refuses a push for a moment ("fatal error in
+          # commit_refs_rules", 2026-12-11). Try again, a little later each time.
+          for wait in 0 15 60 180; do
+            sleep "$wait"
+            if git push origin model-list; then
+              exit 0
+            fi
+          done
+          exit 1
+      - name: Say so if it failed
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The model list wasn't updated"
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "Again on $(date -I): $RUN"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The job failed on $(date -I), so Anvil still offers the last list: $RUN"
+          fi
