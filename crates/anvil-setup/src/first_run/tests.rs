@@ -863,7 +863,7 @@ fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
     let again = profile(&again, with(8192, false), Purpose::Chat, GIB);
     assert_eq!((again.mtp_tokens, again.mtp_file), (None, None));
 
-    // A smaller cache makes room for it. A shorter context isn't worth it.
+    // A smaller batch or cache makes room for it. A shorter context isn't worth it.
     let mut scan = fixture(root);
     scan.vram = 0;
     let first = |scan: &Assessment, ahead| trials(scan, &model, Purpose::Chat, ahead)[0];
@@ -874,14 +874,24 @@ fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
     let shape = model.about.shape.as_ref();
     scan.available = scan.ram_for(model.bytes, shape, full) + scan.reserve();
     assert_eq!(first(&scan, None), Trial::Automatic(full));
-    let smaller = Setting {
-        kv: Kv::Q8,
-        big_batch: false,
-        ..full
+    // The batch goes first: on a Mac, where the GPU has room for a large one,
+    // that's enough. Without a GPU there's no large batch, and the cache goes
+    // to 8 bits.
+    let smaller = if full.big_batch {
+        Setting {
+            big_batch: false,
+            ..full
+        }
+    } else {
+        Setting {
+            kv: Kv::Q8,
+            ..full
+        }
     };
     assert_eq!(first(&scan, Some(&ahead)), Trial::Automatic(smaller));
+    // More than a smaller batch and cache could free together.
     let too_much = Ahead {
-        ram: GIB,
+        ram: 4 * GIB,
         ..ahead.clone()
     };
     assert_eq!(first(&scan, Some(&too_much)), Trial::Automatic(full));
