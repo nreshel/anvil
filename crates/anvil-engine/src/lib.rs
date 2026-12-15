@@ -102,7 +102,11 @@ fn backend() -> Result<&'static LlamaBackend, EngineError> {
     static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
-            llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
+            // With ANVIL_ENGINE_LOG set, llama.cpp writes its own log to stderr:
+            // where an app has no log, as in a test on the simulator.
+            if std::env::var_os("ANVIL_ENGINE_LOG").is_none() {
+                llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default());
+            }
             LlamaBackend::init().map_err(|error| error.to_string())
         })
         .as_ref()

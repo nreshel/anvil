@@ -19,7 +19,9 @@ targets=(aarch64-apple-ios aarch64-apple-ios-sim)
 
 rustup target add "${targets[@]}"
 for target in "${targets[@]}"; do
-    cargo build -p anvil-mobile --lib --locked --profile "$profile" --target "$target"
+    # Only the static library: an iOS app can't load a library of its own.
+    cargo rustc -p anvil-mobile --lib --crate-type staticlib --locked \
+        --profile "$profile" --target "$target"
 done
 
 rm -rf "$out"

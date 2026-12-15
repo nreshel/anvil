@@ -57,7 +57,9 @@ jobs:
           phones = [d for r, ds in sorted(runtimes.items()) if "iOS" in r for d in ds
                     if d["name"].startswith("iPhone")]
           print(phones[-1]["udid"])')
-          TEST_RUNNER_ANVIL_TEST_MODEL="$RUNNER_TEMP/smollm2.gguf" xcodebuild test \
+          # llama.cpp's own log too: there's none in the app.
+          TEST_RUNNER_ANVIL_TEST_MODEL="$RUNNER_TEMP/smollm2.gguf" TEST_RUNNER_ANVIL_ENGINE_LOG=1 \
+            xcodebuild test \
             -project Anvil.xcodeproj -scheme Anvil \
             -destination "platform=iOS Simulator,id=$device" \
             -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \

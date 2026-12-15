@@ -61,6 +61,8 @@ final class AnvilTests: XCTestCase {
         )
         XCTAssertFalse(reply.text.isEmpty)
         XCTAssertEqual(heard.said, reply.text)
-        print("Reply on the simulator: \(reply.text) (\(reply.tokensPerSecond ?? 0) tokens/s)")
+        print("Reply on the simulator: \(reply.text)")
+        print("\(reply.promptTokens ?? 0) tokens read, the first token after "
+            + "\(reply.secondsToFirstToken ?? 0) s, \(reply.tokensPerSecond ?? 0) tokens/s")
     }
 }

@@ -388,6 +388,7 @@ impl Model {
             },
             // The simulator's Metal lacks what llama.cpp's GPU code needs.
             gpu_layers: cfg!(target_env = "sim").then_some(0),
+            threads: Some(threads()),
             ..Settings::default()
         };
         let engine = LocalEngine::load(&PathBuf::from(path), &settings).map_err(failed)?;
@@ -455,6 +456,14 @@ impl Model {
             seconds: seconds(response.stats.elapsed),
         })
     }
+}
+
+/// Threads for what the processor does: one core left for the app, and no
+/// more than 4. llama.cpp's threads wait for each other at every step, so one
+/// the system puts aside holds up all of them.
+fn threads() -> u32 {
+    let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
+    u32::try_from(cores.saturating_sub(1).clamp(1, 4)).unwrap_or(1)
 }
 
 /// Runs a future on this thread. The engine works on its own thread, so this
