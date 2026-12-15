@@ -5,6 +5,8 @@
 
 // The helpers outside #[test] functions panic too: that's a failed test here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// Windows has no engine (see Cargo.toml).
+#![cfg(not(windows))]
 
 use std::path::PathBuf;
 

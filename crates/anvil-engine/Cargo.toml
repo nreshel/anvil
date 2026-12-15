@@ -10,7 +10,11 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+
 # llama.cpp, built from source by cmake. "common" brings JSON schema → grammar.
+# Not on Windows, where llama-server runs the models: its Rust side is made with
+# libclang, which Windows computers seldom have. There this crate is empty.
+[target.'cfg(not(any(windows, target_os = "macos", target_os = "ios")))'.dependencies]
 llama-cpp-2 = { workspace = true, default-features = false, features = ["common"] }
 
 # On a Mac, iPhone and iPad the GPU runs it, through Metal.

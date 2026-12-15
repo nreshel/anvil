@@ -64,6 +64,8 @@ sha2 = "0.11.3"
 # llama.cpp in Anvil's own process (anvil-engine), where no server program may
 # run: iPhone and iPad. Built from source by cmake.
 llama-cpp-2 = { version = "0.1.161", default-features = false }
+# Swift and Kotlin bindings for the phone apps (anvil-mobile).
+uniffi = "0.33"
 # The Model Context Protocol, from its makers: talks to tool servers (plugins' and web
 # search), both the 2026 protocol and the older one most servers still speak. `reqwest`
 # brings TLS (rustls), for servers on the web.

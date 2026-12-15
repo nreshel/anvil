@@ -1,0 +1,78 @@
+# Builds the iPhone and iPad app, and tests it on the simulator: the Rust library
+# with llama.cpp, the Swift bindings, the app, and a reply from a small model.
+name: iOS
+
+on:
+  push:
+    paths:
+      - ios/**
+      - crates/anvil-mobile/**
+      - crates/anvil-engine/**
+      - crates/anvil-setup/**
+      - crates/anvil-llm/**
+      - crates/uniffi-bindgen/**
+      - Cargo.lock
+      - .github/workflows/ios.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target/ios
+  CARGO_TERM_COLOR: never
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look at this Mac
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          sw_vers && rustc --version && xcodebuild -version
+          brew install xcodegen
+      - name: Build the Rust library
+        run: ios/build-rust.sh
+      - name: Make the Xcode project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Get a small model to test with
+        run: |
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/smollm2.gguf" \
+            https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
+      - name: Test on the simulator
+        working-directory: ios
+        run: |
+          # The newest iPhone this Xcode has.
+          device=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          phones = [d for r, ds in sorted(runtimes.items()) if "iOS" in r for d in ds
+                    if d["name"].startswith("iPhone")]
+          print(phones[-1]["udid"])')
+          TEST_RUNNER_ANVIL_TEST_MODEL="$RUNNER_TEMP/smollm2.gguf" xcodebuild test \
+            -project Anvil.xcodeproj -scheme Anvil \
+            -destination "platform=iOS Simulator,id=$device" \
+            -resultBundlePath "$RUNNER_TEMP/tests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO
+      # From here on, each step runs even if the one before failed.
+      - name: Build for iPhone
+        if: ${{ !cancelled() }}
+        working-directory: ios
+        run: |
+          xcodebuild build -project Anvil.xcodeproj -scheme Anvil \
+            -destination "generic/platform=iOS" -configuration Release \
+            CODE_SIGNING_ALLOWED=NO
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: test-results
+          path: ${{ runner.temp }}/tests.xcresult
+          retention-days: 5

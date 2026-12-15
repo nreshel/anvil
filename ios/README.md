@@ -1,0 +1,59 @@
+# Anvil for iPhone and iPad
+
+The app recommends the open-weight model that suits your iPhone or iPad, downloads it, and
+runs it on the device. Nothing you write leaves it.
+
+## How it works
+
+iOS lets no app start another program, so the desktop's way (Anvil starts `llama-server`
+and talks to it) can't work here. Instead llama.cpp runs inside the app:
+
+| Part | What it does |
+| --- | --- |
+| `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
+| `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
+| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Stop` |
+| `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it |
+
+On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
+and counts only what iOS gives this app: closing other apps doesn't give it more. The
+`increased-memory-limit` entitlement raises that limit (on an 8 GB iPhone, to about 6 GB).
+
+## Build it
+
+On a Mac with Xcode 16 or newer, [rustup](https://rustup.rs) and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`):
+
+```sh
+ios/build-rust.sh          # Rust for iPhone and the simulator, and the Swift bindings
+cd ios && xcodegen generate
+open Anvil.xcodeproj
+```
+
+The first `build-rust.sh` compiles llama.cpp twice and takes several minutes. Run it again
+after changing any Rust. `PROFILE=dev ios/build-rust.sh` builds faster, but the model then
+runs far slower.
+
+To run it on your iPhone, choose your team under Signing & Capabilities. A free Apple
+account may not offer the Increased Memory Limit capability: remove it from
+`Anvil/Anvil.entitlements` then, and the tuner will pick smaller models.
+
+## Test it
+
+```sh
+cd ios
+xcodebuild test -project Anvil.xcodeproj -scheme Anvil \
+  -destination "platform=iOS Simulator,name=iPhone 16"
+```
+
+`TEST_RUNNER_ANVIL_TEST_MODEL=/path/to/small.gguf` before it also runs a reply from a real
+model. In the simulator llama.cpp runs on the processor: its Metal lacks what llama.cpp's GPU
+code needs. The [iOS workflow](../.github/workflows/ios.yml) does all of this on every push
+that touches the app or the crates it uses.
+
+## Not yet
+
+- Downloads stop when you leave the app (no background session yet).
+- Thinking levels, tools and Agent mode, which the desktop has.
+- Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
+- Remote mode: using the models on your computer from the phone.

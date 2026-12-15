@@ -64,31 +64,37 @@ two), **M** (about a week), **L** (several weeks).
   limit, which is around half the RAM unless the app has the
   `com.apple.developer.kernel.increased-memory-limit` entitlement. In practice that means
   1–4B models at Q4 with a 4–8K context and a Q8 or Q4 cache. The tuner already weighs all of
-  these; it needs a `Phone` budget.
+  these, with a phone budget (`Assessment::device`).
 - **Heat and battery.** Sustained generation throttles a phone within a few minutes, so
   shorter replies and the laptop/phone profile above matter more here.
 - **No shell or sandbox.** Developer mode's command execution and git sandbox can't run on a
   phone.
 
-### Recommended architecture
+### Architecture (iOS local mode: started)
 
-1. **Split the core into a library crate** (`anvil-core`): agent, setup ranking, model list,
-   memory, plugins and skills, with no egui and no process spawning. Most of it already is.
-2. **A `Backend` that runs llama.cpp in the app** (the `llama-cpp-2` crate, Metal on iOS,
-   Vulkan or OpenCL on Android), behind the same interface `anvil-llm` uses for llama-server.
-   The desktop keeps the server; phones use the library.
-3. **Native UI on each phone, using the Rust core** through
-   [UniFFI](https://github.com/mozilla/uniffi-rs): SwiftUI on iOS, Jetpack Compose on Android.
-   egui can target both, but text input, accessibility, keyboards and App Store review all go
-   better with native UI.
-4. **Remote mode first.** The phone connects to Anvil on your own desktop over the local
-   network or a VPN such as Tailscale, and uses its bigger models and Developer mode. It's the
-   most useful thing for the least work, and it uses the HTTP server Anvil already runs. Pair
-   with a QR code and use the same approvals.
-5. **Then local mode**: small models on the phone itself for chat, notes and learning, so it
-   works offline.
+Done, in [ios/](../ios/README.md):
 
-Suggested order: remote mode (M) → core split (M) → iOS local (L) → Android local (L).
+1. **The tuner without the desktop**: `anvil-setup` builds without its `desktop` feature as
+   just the model list and the tuner. `Assessment::device` takes what the app measures, and
+   the tuner counts only the memory iOS gives the app, keeps the context to 32K, skips the
+   large batch, and recommends only models the app's llama.cpp can run.
+2. **llama.cpp in the app** (`anvil-engine`, a second `Backend`): Metal on iOS, the KV cache
+   kept between turns, JSON-schema grammars and tool calls.
+3. **Native UI through [UniFFI](https://github.com/mozilla/uniffi-rs)** (`anvil-mobile`):
+   SwiftUI on iOS. Choose a model, download it with its checksum checked, chat.
+4. **CI**: every push builds the library, the bindings and the app, and gets a reply from a
+   small model on the simulator.
+
+Next:
+
+| Step | What | Size |
+| --- | --- | --- |
+| Run it on real iPhones | Measure what the in-app engine really takes on 6, 8 and 12 GB phones and correct the tuner's phone overhead, then set the speed efficiency from measured tokens/s | S |
+| Background downloads | A background `URLSession`, so a 2 GB model keeps downloading when you leave the app | S |
+| Thinking levels and tools on the phone | Pass `reasoning_effort` and the template's switches to the engine | S |
+| **Remote mode** | The phone uses Anvil on your own computer over the local network or Tailscale: its bigger models and Developer mode. Pair with a QR code, use the same approvals | M |
+| Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
+| Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
 
 ## Features for everyday use
 
@@ -123,7 +129,7 @@ Suggested order: remote mode (M) → core split (M) → iOS local (L) → Androi
 
 1. Tuning panel + threads + model manager + live meter (small things that make the new tuning visible).
 2. Diagnostics after edits + project rules file + prompt caching (developer mode quality).
-3. Remote mode for phones.
+3. Real-iPhone measurements and background downloads, then remote mode for phones.
 4. Vision + your documents.
-5. Core split, then local models on iOS and Android.
+5. Android on the same mobile library.
 6. Voice, organization and learning on top of the mobile apps.

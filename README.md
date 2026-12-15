@@ -63,6 +63,9 @@ It's built for the processor of the Mac running the script.
 Under **Project**, choose **Open a folder…** to work on your own files.
 Anvil remembers your recent projects.
 
+On an iPhone or iPad, Anvil runs a small model in the app itself, chosen for the device by
+the same tuner. It's early: build it with Xcode as [ios/README.md](ios/README.md) says.
+
 ## Set up a model
 
 On a computer without a model, Anvil opens **Set up a local model** when it starts. It's

@@ -9,7 +9,11 @@
 //! and the reply streams back. What the last reply left in the model's memory
 //! (the KV cache) is kept, so the next request in a conversation only reads
 //! what's new.
+//!
+//! Empty on Windows, where llama-server runs the models (see Cargo.toml).
+#![cfg(not(windows))]
 
+mod architectures;
 mod think;
 mod tools;
 mod worker;
@@ -22,6 +26,7 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::model::LlamaModel;
 use tokio::sync::mpsc::UnboundedSender;
 
+pub use architectures::ARCHITECTURES;
 pub use think::ThinkSplitter;
 
 /// How finely the model remembers the context: Anvil's tuner chooses it

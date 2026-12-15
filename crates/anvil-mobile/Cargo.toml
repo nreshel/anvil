@@ -1,0 +1,27 @@
+[package]
+name = "anvil-mobile"
+description = "Anvil for iPhone, iPad and Android: the tuner and the engine, for Swift and Kotlin"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "anvil_mobile"
+# staticlib: what the iOS app links, and what uniffi-bindgen (the crate of that
+# name) reads the interface from. cdylib: what an Android app loads.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+anvil-engine.workspace = true
+anvil-llm.workspace = true
+# Only the model list and the tuner: no llama-server, no agent.
+anvil-setup = { path = "../anvil-setup", default-features = false }
+sha2.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[lints]
+workspace = true
