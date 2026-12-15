@@ -53,6 +53,9 @@ that touches the app or the crates it uses.
 
 ## Not yet
 
+- llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
+  simulator, and the system keeps the result for later launches. Building them into the app
+  (a `.metallib`) would remove the wait.
 - Downloads stop when you leave the app (no background session yet).
 - Thinking levels, tools and Agent mode, which the desktop has.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
