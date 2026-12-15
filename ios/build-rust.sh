@@ -15,7 +15,8 @@ out=ios/Generated
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target/ios}
 # The oldest iOS the app runs on (project.yml), for llama.cpp's C++ too.
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
-targets=(aarch64-apple-ios aarch64-apple-ios-sim)
+# IOS_TARGETS=aarch64-apple-ios builds only for a real iPhone: half the time.
+read -r -a targets <<< "${IOS_TARGETS:-aarch64-apple-ios aarch64-apple-ios-sim}"
 
 rustup target add "${targets[@]}"
 for target in "${targets[@]}"; do
@@ -26,9 +27,9 @@ done
 
 rm -rf "$out"
 mkdir -p "$out/headers"
-# The interface is in the library: any of the two will do.
+# The interface is in the library: any of them will do.
 cargo run -p uniffi-bindgen --locked -- generate \
-    --library "$CARGO_TARGET_DIR/aarch64-apple-ios/$folder/libanvil_mobile.a" \
+    --library "$CARGO_TARGET_DIR/${targets[0]}/$folder/libanvil_mobile.a" \
     --language swift --out-dir "$out/swift"
 mv "$out/swift/anvil_mobileFFI.h" "$out/headers/"
 # Xcode looks for this name.

@@ -19,6 +19,20 @@ On a phone the tuner keeps the context to 32K tokens at most, never uses the lar
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
 `increased-memory-limit` entitlement raises that limit (on an 8 GB iPhone, to about 6 GB).
 
+## Put it on your iPhone
+
+On a Mac with Xcode, [rustup](https://rustup.rs) and [Homebrew](https://brew.sh):
+
+1. In Xcode, open Settings > Accounts and add your Apple ID. A free one will do.
+2. Plug in your iPhone or iPad, unlock it and tap Trust. Turn on Settings > Privacy &
+   Security > Developer Mode on it (it restarts).
+3. In Terminal, in this repository: `ios/install-on-iphone.sh`
+
+The script installs XcodeGen if needed, builds the app, signs it with your Apple ID, installs
+it and opens it. The first time, iOS asks you to trust the developer (you): Settings >
+General > VPN & Device Management. With a free Apple ID the app opens for 7 days; run the
+script again to renew it.
+
 ## Build it
 
 On a Mac with Xcode 16 or newer, [rustup](https://rustup.rs) and
