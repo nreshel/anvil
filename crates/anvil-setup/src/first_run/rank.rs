@@ -12,12 +12,6 @@ use super::*;
 
 /// Scratch space for the model's calculations.
 const WORKSPACE: u64 = GIB / 2;
-/// RAM llama-server takes for itself, whatever the model: most of it for the
-/// graphics card, and what `install::limits` lets it remember. Measured: 1.6 to
-/// 1.7 GiB with granite 4.2 3b on the card, divided, and in RAM. Apple's chips
-/// have no card to serve: with `WORKSPACE`, 0.6 GiB there (Qwen3.5 0.8B and
-/// granite 4.2 3b), and half a GiB of earlier conversations once there are some.
-pub(super) const OVERHEAD: u64 = if UNIFIED { 3 * GIB / 4 } else { 7 * GIB / 4 };
 /// Contexts to try, never longer than the model learned. Without a GPU, reading
 /// a longer prompt than `USEFUL` would take minutes; beyond `LONG`, only a model
 /// all on the GPU reads it quickly enough.
@@ -28,6 +22,7 @@ const LONG: u32 = 32768;
 /// 2048 tokens at once, for a vocabulary of up to 256K words.
 const BIG_BATCH_WORKSPACE: u64 = 3 * GIB / 2;
 /// That batch, in tokens (`--batch-size`, `--ubatch-size`).
+#[cfg(feature = "desktop")]
 pub(super) const BIG_BATCH: u32 = 2048;
 /// The smallest context that leaves a chat or a task some room.
 pub(super) const SMALLEST: u32 = 4096;
@@ -153,15 +148,6 @@ impl Setting {
         apart: false,
         big_batch: false,
     };
-
-    /// The same, for a model of this shape.
-    fn least(shape: Option<&Shape>) -> Self {
-        let apart = UNIFIED && shape.is_some_and(|shape| shape.expert_share > 0.0);
-        Self {
-            apart,
-            ..Self::LEAST
-        }
-    }
 
     /// Points lost to it. A coding task reads files, and a chat is mostly short.
     /// Beyond 32K a little is won: a whole module, or a long conversation.
@@ -304,13 +290,37 @@ impl Candidate {
 }
 
 impl Assessment {
+    /// RAM llama-server takes for itself, whatever the model: most of it for
+    /// the graphics card, and what `install::limits` lets it remember.
+    /// Measured: 1.6 to 1.7 GiB with granite 4.2 3b on the card, divided, and
+    /// in RAM. Apple's chips have no card to serve: with `WORKSPACE`, 0.6 GiB
+    /// there (Qwen3.5 0.8B and granite 4.2 3b), and half a GiB of earlier
+    /// conversations once there are some. A phone's app runs it the same way.
+    pub(super) fn overhead(&self) -> u64 {
+        if self.unified() {
+            3 * GIB / 4
+        } else {
+            7 * GIB / 4
+        }
+    }
+
+    /// What a model must at least have room for here. Only a Mac leaves a
+    /// mixture's experts in the file: a phone's system ends an app sooner.
+    fn least(&self, shape: Option<&Shape>) -> Setting {
+        let apart = UNIFIED && !self.phone && shape.is_some_and(|shape| shape.expert_share > 0.0);
+        Setting {
+            apart,
+            ..Setting::LEAST
+        }
+    }
+
     /// RAM a model needs: what doesn't fit on the GPU, and some for the server.
     /// Tables never go to the GPU.
     pub(super) fn ram_for(&self, bytes: u64, shape: Option<&Shape>, setting: Setting) -> u64 {
         let shape = shape.copied().unwrap_or_default();
         if setting.apart {
             let experts = bytes as f64 * shape.expert_share;
-            let fixed = bytes - experts as u64 + setting.beside(&shape) + OVERHEAD;
+            let fixed = bytes - experts as u64 + setting.beside(&shape) + self.overhead();
             // Other programs get what they need from the experts' part, so
             // nothing has to be kept free beside it.
             let at_hand = (experts * EXPERTS_AT_HAND) as u64;
@@ -318,25 +328,29 @@ impl Assessment {
         }
         let tables = (shape.table_share * bytes as f64) as u64;
         let rest = (bytes + setting.beside(&shape)).saturating_sub(self.spare_vram());
-        rest.max(tables) + OVERHEAD
+        rest.max(tables) + self.overhead()
     }
 
     /// The least RAM a model runs with here.
     pub(super) fn least_ram(&self, candidate: &Candidate) -> u64 {
         let shape = candidate.shape();
-        self.ram_for(candidate.bytes(), shape, Setting::least(shape))
+        self.ram_for(candidate.bytes(), shape, self.least(shape))
     }
 
     /// The settings a model has room for here: every context, every kind of
     /// cache, with and without a larger batch, and with the experts in the file
-    /// where that's possible.
+    /// where that's possible. A phone reads a prompt too slowly for more than
+    /// `LONG`, and its memory is better spent on the model than on a batch.
     pub(super) fn settings(&self, bytes: u64, shape: Option<&Shape>) -> Vec<Setting> {
-        let gpu = UNIFIED || self.spare_vram() > 0;
+        let gpu = self.unified() || self.spare_vram() > 0;
         let longest = if shape.is_none() || !gpu {
             USEFUL
+        } else if self.phone {
+            LONG
         } else {
             CONTEXTS[0]
         };
+        let big_batch = gpu && !self.phone;
         let trained = shape.and_then(|shape| shape.trained_context);
         let mut contexts: Vec<u32> = CONTEXTS
             .into_iter()
@@ -349,7 +363,7 @@ impl Assessment {
             for kv in Kv::ALL {
                 for apart in [false, true] {
                     // Without a GPU there's no batch to speed up.
-                    for big_batch in [false, gpu] {
+                    for big_batch in [false, big_batch] {
                         settings.push(Setting {
                             ctx,
                             kv,
@@ -362,7 +376,7 @@ impl Assessment {
         }
         settings.dedup();
         settings.retain(|setting| {
-            (!setting.apart || Setting::least(shape).apart)
+            (!setting.apart || self.least(shape).apart)
                 && self.spare_ram() >= self.ram_for(bytes, shape, *setting)
         });
         settings
@@ -391,7 +405,7 @@ impl Assessment {
                     || (outlook.setting.ctx <= LONG && !outlook.setting.big_batch)
             })
             .reduce(|best, next| if next.score > best.score { next } else { best })
-            .unwrap_or_else(|| outlook(Setting::least(shape)))
+            .unwrap_or_else(|| outlook(self.least(shape)))
     }
 
     /// Where a model runs here and how fast, from its size and shape.
@@ -416,7 +430,7 @@ impl Assessment {
         if setting.apart {
             return (Place::Both, APART / seconds);
         }
-        let place = if UNIFIED || dense + experts <= room {
+        let place = if self.unified() || dense + experts <= room {
             Place::Gpu
         } else if room > GIB as f64 {
             Place::Both
@@ -474,8 +488,11 @@ impl Assessment {
     }
 
     /// The same after a restart, at best: the system alone, and nothing that
-    /// starts by itself.
+    /// starts by itself. A phone gives an app the same however many are open.
     fn idle_ram(&self) -> u64 {
+        if self.phone {
+            return self.available;
+        }
         let system = (self.ram / 6).max(3 * GIB);
         self.available.max(self.ram.saturating_sub(system))
     }

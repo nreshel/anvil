@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use super::*;
-use crate::models::{Host, Machine};
+use crate::models::{Host, Machine, free_ram};
 use crate::{Build, client_for, profile_strategy, sampling_for, tool_settings};
 use anvil_agent::Action;
 use anvil_config::{RouteConfig, StructuredOutput};
@@ -11,6 +11,7 @@ use anvil_llm::{
     CancellationToken, ChatRequest, LlmError, Message, Stats, StructuredError, chat_json,
 };
 use anvil_tools::{ToolCall, Toolbox};
+use sysinfo::System;
 
 pub struct Verified {
     pub config: Config,

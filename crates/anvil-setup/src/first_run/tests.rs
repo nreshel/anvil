@@ -1,3 +1,4 @@
+use super::computer::*;
 use super::probe::{Ahead, Trial, answered, configuration, profile, save, trials};
 use super::*;
 
@@ -95,13 +96,14 @@ fn fixture(dir: &Path) -> Assessment {
             ]
             .into(),
         },
-        runtime: Asset {
+        runtime: Some(Asset {
             name: "llama.zip".into(),
             bytes: GIB / 32,
             sha256: "0".repeat(64),
             url: "https://example.invalid/download/b13056/llama.zip".into(),
-        },
+        }),
         root: dir.to_owned(),
+        phone: false,
     }
 }
 
@@ -634,7 +636,7 @@ fn the_memory_needed_matches_llama_cpp() {
             apart: false,
             big_batch: false,
         };
-        let ram = scan.ram_for(bytes, Some(&shape), setting) - rank::OVERHEAD;
+        let ram = scan.ram_for(bytes, Some(&shape), setting) - scan.overhead();
         let ram = ram as f64 / MIB;
         assert!((ram - expected).abs() < 512.0, "{ram:.0}, not {expected}");
     }
@@ -883,10 +885,7 @@ fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
             ..full
         }
     } else {
-        Setting {
-            kv: Kv::Q8,
-            ..full
-        }
+        Setting { kv: Kv::Q8, ..full }
     };
     assert_eq!(first(&scan, Some(&ahead)), Trial::Automatic(smaller));
     // More than a smaller batch and cache could free together.
