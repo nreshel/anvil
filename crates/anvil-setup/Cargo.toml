@@ -5,26 +5,43 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-anvil-agent.workspace = true
 anvil-config.workspace = true
 anvil-llm.workspace = true
-anvil-tools.workspace = true
-# Finds a running llama-server, and how much RAM is free (per-task routing).
-sysinfo = { workspace = true, features = ["gpu", "disk"] }
-# Verified downloads, portable profile files and atomic installation.
 anyhow.workspace = true
-toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Checks every file downloaded.
 sha2.workspace = true
-tempfile.workspace = true
-# time: load limits. rt: spawn_blocking. sync: the answer to "may I close it?".
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "process"] }
-thiserror.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+# The rest only for a computer, where llama-server runs beside Anvil: without
+# `desktop`, this crate is the model list and the tuner, for the phone app.
+anvil-agent = { workspace = true, optional = true }
+anvil-tools = { workspace = true, optional = true }
+# Finds a running llama-server, and how much RAM is free (per-task routing).
+sysinfo = { workspace = true, features = ["gpu", "disk"], optional = true }
+# Portable profile files and atomic installation.
+toml = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+# time: load limits. rt: spawn_blocking. sync: the answer to "may I close it?".
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "process"], optional = true }
+thiserror = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+[features]
+default = ["desktop"]
+desktop = [
+    "dep:anvil-agent",
+    "dep:anvil-tools",
+    "dep:sysinfo",
+    "dep:toml",
+    "dep:tempfile",
+    "dep:tokio",
+    "dep:thiserror",
+    "dep:tracing-subscriber",
+]
 
 [dev-dependencies]
+tempfile.workspace = true
 # test-util: a clock that skips the waiting, so a 60-second limit is tested at once.
 tokio = { workspace = true, features = ["test-util"] }
 

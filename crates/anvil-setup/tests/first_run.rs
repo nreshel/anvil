@@ -1,3 +1,5 @@
+#![cfg(feature = "desktop")]
+
 use anvil_llm::CancellationToken;
 use anvil_setup::first_run::{Assessment, Purpose, configure};
 use anyhow::Result;

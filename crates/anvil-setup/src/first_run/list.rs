@@ -10,12 +10,14 @@
 //! llama.cpp to run. An entry that breaks a rule is left out.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "desktop")]
 use std::time::Duration;
 
 use super::gguf::Shape;
 use super::*;
 
-const URL: &str = "https://raw.githubusercontent.com/nreshel/anvil/model-list/models.json";
+/// Where the newest list is. A phone's app downloads it itself (`check_list`).
+pub const LIST_URL: &str = "https://raw.githubusercontent.com/nreshel/anvil/model-list/models.json";
 /// Who may supply the files. The job has the same list.
 const PUBLISHERS: [&str; 3] = ["unsloth", "ggml-org", "bartowski"];
 /// The list is about 230 KB.
@@ -23,6 +25,7 @@ const LARGEST_LIST: u64 = 2 << 20;
 const LARGEST_MODEL: u64 = 150 * GIB;
 const LARGEST_MTP: u64 = 8 * GIB;
 /// How long a downloaded list is used before asking for the next one.
+#[cfg(feature = "desktop")]
 const FRESH: Duration = Duration::from_secs(12 * 60 * 60);
 
 #[derive(Clone)]
@@ -110,6 +113,7 @@ struct EntryPart {
 
 /// The newest list there is. `runnable` are the kinds of model the llama.cpp
 /// that comes with Anvil can run.
+#[cfg(feature = "desktop")]
 pub(super) fn current(root: &Path, online: bool, runnable: &BTreeSet<String>) -> Result<List> {
     let saved = root.join("model-list.json");
     let age = |path: &Path| path.metadata().ok()?.modified().ok()?.elapsed().ok();
@@ -119,16 +123,27 @@ pub(super) fn current(root: &Path, online: bool, runnable: &BTreeSet<String>) ->
     {
         tracing::info!("no new model list: {error:#}");
     }
+    newest(fs::read(&saved).ok().as_deref(), runnable)
+}
+
+/// The saved list, unless the one that came with Anvil is newer: after an
+/// update of Anvil, it may be.
+pub(super) fn newest(saved: Option<&[u8]>, runnable: &BTreeSet<String>) -> Result<List> {
     let built_in = parse(include_bytes!("models.json"), runnable)?;
-    let saved = fs::read(&saved).ok();
-    let saved = saved.and_then(|bytes| parse(&bytes, runnable).ok());
-    // After an update of Anvil, the one that came with it may be newer.
+    let saved = saved.and_then(|bytes| parse(bytes, runnable).ok());
     Ok(saved
         .filter(|saved| saved.built >= built_in.built)
         .unwrap_or(built_in))
 }
 
+/// Checks a list a phone's app downloaded from `LIST_URL`, before it replaces
+/// the saved one. The day it was made, if it's usable.
+pub fn check_list(bytes: &[u8], runnable: &BTreeSet<String>) -> Result<String> {
+    Ok(parse(bytes, runnable)?.built)
+}
+
 /// Replaces the saved list, once the new one has proved usable.
+#[cfg(feature = "desktop")]
 fn refresh(root: &Path, saved: &Path, runnable: &BTreeSet<String>) -> Result<()> {
     fs::create_dir_all(root)?;
     let file = tempfile::NamedTempFile::new_in(root)?;
@@ -139,7 +154,7 @@ fn refresh(root: &Path, saved: &Path, runnable: &BTreeSet<String>) -> Result<()>
         .args(["--max-filesize", &LARGEST_LIST.to_string()])
         .arg("--output")
         .arg(file.path())
-        .arg(URL)
+        .arg(LIST_URL)
         .output()?;
     ensure!(
         output.status.success(),
@@ -438,20 +453,31 @@ mod tests {
 
     #[test]
     fn a_newer_saved_list_replaces_the_one_that_came_with_anvil() {
+        let runtimes: Runtimes = serde_json::from_str(include_str!("runtimes.json")).unwrap();
+        let now = |saved: &[u8]| newest(Some(saved), &runtimes.architectures).unwrap();
+        let built_in = newest(None, &runtimes.architectures).unwrap().built;
+        let saved = |built: &str| {
+            let list = json!({"schema": 1, "built": built, "models": [entry()], "known": {}});
+            list.to_string().into_bytes()
+        };
+        assert_eq!(now(&saved("2999-01-01")).built, "2999-01-01");
+        assert_eq!(now(&saved("2020-01-01")).built, built_in);
+        assert_eq!(now(b"half a li").built, built_in);
+        assert_eq!(
+            check_list(&saved("2999-01-01"), &runtimes.architectures).unwrap(),
+            "2999-01-01"
+        );
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_saved_list_is_read_from_the_setup_folder() {
         let dir = tempfile::tempdir().unwrap();
         let runtimes: Runtimes = serde_json::from_str(include_str!("runtimes.json")).unwrap();
         let now = || current(dir.path(), false, &runtimes.architectures).unwrap();
-        let built_in = now().built;
-        let save = |built: &str| {
-            let list = json!({"schema": 1, "built": built, "models": [entry()], "known": {}});
-            fs::write(dir.path().join("model-list.json"), list.to_string()).unwrap();
-        };
-        save("2999-01-01");
+        let list = json!({"schema": 1, "built": "2999-01-01", "models": [entry()], "known": {}});
+        fs::write(dir.path().join("model-list.json"), list.to_string()).unwrap();
         assert_eq!(now().built, "2999-01-01");
-        save("2020-01-01");
-        assert_eq!(now().built, built_in);
-        fs::write(dir.path().join("model-list.json"), "half a li").unwrap();
-        assert_eq!(now().built, built_in);
     }
 
     #[test]

@@ -275,7 +275,10 @@ pub(super) async fn prepare(
     cancel: &CancellationToken,
     status: &impl Fn(String),
 ) -> Result<Prepared> {
-    let runtime = &scan.runtime;
+    let runtime = scan
+        .runtime
+        .as_ref()
+        .context("Anvil has no llama.cpp for this device")?;
     let bin = if let Some(installed) = scan.selected_runtime(candidate) {
         status(format!(
             "Checking installed llama.cpp at {}",

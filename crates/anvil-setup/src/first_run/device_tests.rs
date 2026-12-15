@@ -1,0 +1,87 @@
+//! The tuner on a phone: the app may take only so much, whatever else is open.
+
+use super::*;
+
+fn runnable() -> BTreeSet<String> {
+    let runtimes: Runtimes = serde_json::from_str(include_str!("runtimes.json")).unwrap();
+    runtimes.architectures
+}
+
+fn phone(dir: &Path, ram: u64, available: u64) -> Assessment {
+    let device = Device {
+        name: "iPhone".into(),
+        chip: "Apple A18 Pro".into(),
+        ram,
+        available,
+        disk: 64 * GIB,
+        memory_speed: Some(60e9),
+    };
+    Assessment::device(device, dir.to_owned(), None, &runnable()).unwrap()
+}
+
+#[test]
+fn a_phone_gets_a_model_that_fits_what_the_app_may_take() {
+    let dir = tempfile::tempdir().unwrap();
+    // RAM and what an app may take, with Apple's larger limit and without.
+    for (ram, available) in [(6, 3.0), (8, 3.5), (8, 5.5), (12, 8.0), (16, 11.0)] {
+        let available = (available * GIB as f64) as u64;
+        let scan = phone(dir.path(), ram * GIB, available);
+        for purpose in [Purpose::Chat, Purpose::Coding] {
+            let best = scan.choices(purpose).into_iter().next().unwrap();
+            assert_eq!(scan.problem(&best), None, "{}", best.name());
+            let Outlook { setting, speed, .. } = scan.outlook(&best, purpose);
+            eprintln!(
+                "{ram} GiB, {:.1} free, {purpose:?}: {} ({:.1} GiB), {setting:?}, {speed:.0} tokens/s",
+                available as f64 / GIB as f64,
+                best.name(),
+                best.bytes() as f64 / GIB as f64,
+            );
+            assert!(setting.ctx <= 32768 && !setting.big_batch && !setting.apart);
+            let needed = scan.ram_for(best.bytes(), best.shape(), setting);
+            assert!(needed + GIB / 2 <= available, "{}", best.name());
+            // Nothing to install beside it, and no file that guesses ahead.
+            assert_eq!(scan.download_bytes(&best), best.bytes());
+        }
+    }
+}
+
+#[test]
+fn closing_other_apps_gives_a_phone_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let scan = phone(dir.path(), 8 * GIB, 4 * GIB);
+    assert_eq!(scan.idle().available, scan.available);
+    assert!(scan.out_of_reach(Purpose::Chat).is_none());
+    // The largest of all doesn't fit, and only a smaller one helps.
+    let model = scan
+        .list
+        .models
+        .iter()
+        .max_by_key(|m| m.files[0].parts[0].bytes);
+    let model = model.unwrap();
+    let largest = Candidate::Download(Download::new(model, &model.files[0]));
+    assert_eq!(scan.obstacle(&largest), Some(Obstacle::TooLarge));
+    assert!(scan.problem(&largest).unwrap().contains("device"));
+}
+
+#[test]
+fn a_downloaded_list_is_used_if_newer() {
+    let dir = tempfile::tempdir().unwrap();
+    let built_in = phone(dir.path(), 8 * GIB, 4 * GIB).list_date().to_owned();
+    let device = |list: &[u8]| {
+        let device = Device {
+            name: "iPad".into(),
+            chip: "Apple M4".into(),
+            ram: 16 * GIB,
+            available: 10 * GIB,
+            disk: 100 * GIB,
+            memory_speed: None,
+        };
+        Assessment::device(device, dir.path().to_owned(), Some(list), &runnable()).unwrap()
+    };
+    let mut newer: serde_json::Value =
+        serde_json::from_slice(include_bytes!("models.json")).unwrap();
+    newer["built"] = "2999-01-01".into();
+    let newer = newer.to_string();
+    assert_eq!(device(newer.as_bytes()).list_date(), "2999-01-01");
+    assert_eq!(device(b"not a list").list_date(), built_in);
+}

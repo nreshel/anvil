@@ -64,7 +64,8 @@ LICENSES = {"apache-2.0", "mit", "openmdw-1.1", "gemma", "llama3.1", "llama3.2",
 NOT_CHAT = re.compile(
     r"(^|[-_.])(base|pt|pretrain\w*|draft|assistant|mtp|eagle\w*|dflash|embed\w*|rerank\w*|reward|"
     r"guard\w*|safeguard|prm|math|ocr|asr|tts|audio|omni|translate\w*|medgemma|"
-    r"abliterated|uncensored|heretic|research|diffusion\w*|\w+-vl|vl)([-_.]|$)",
+    r"abliterated|uncensored|heretic|research|diffusion\w*|\w+-vl|vl|image|vision|video|realtime|"
+    r"transcribe|voxtral\w*|smolvlm\w*|docling|molmoweb\w*|gui|ui|mt\d*|prover|safety|ecom)([-_.]|$)",
     re.IGNORECASE,
 )
 
@@ -101,6 +102,9 @@ CARD_TESTS = {
     ("ScaleAI/SWE-bench_Pro", "SWE_Bench_Pro"): "swe_bench_pro",
     ("harborframework/terminal-bench-2.1", "terminalbench_2_1"): "terminal_bench",
 }
+# What a model page may say a model for talking to does. Not saying is allowed.
+TALKS = {None, "text-generation", "image-text-to-text", "any-to-any"}
+
 # Its terms don't allow copying its results, also not by way of someone else.
 NOT_REUSABLE = "artificialanalysis"
 
@@ -154,9 +158,10 @@ def fetch_json(url):
     return json.loads(fetch(url)[0])
 
 
-def hub_models(query, pages):
-    """Hugging Face's list of models, 100 at a time."""
-    url = f"{HUB}/api/models?{query}&sort=downloads&direction=-1&limit=100"
+def hub_models(query, pages, sort="downloads"):
+    """Hugging Face's list of models, 100 at a time, the most downloaded (or
+    newest) first."""
+    url = f"{HUB}/api/models?{query}&sort={sort}&direction=-1&limit=100"
     for _ in range(pages):
         body, headers = fetch(url)
         yield from json.loads(body)
@@ -201,6 +206,37 @@ def same_name(name):
     name = HOW_IT_RAN.sub("", name.rsplit("/", 1)[-1].lower())
     name = re.sub(r"[-_ ](it|instruct|chat|bf16|nvfp4)(?=$|[-_ (])", "", name)
     return re.sub(r"[^a-z0-9]", "", name)
+
+
+# A size such as "24b", "e4b" or "30b-a3b" in a name, and a release such as
+# "2506" at its end.
+SIZE = re.compile(r"(?<![a-z0-9.])e?\d+(?:\.\d+)?b(?:[-_]?a\d+(?:\.\d+)?b)?(?![a-z0-9])")
+RELEASE = re.compile(r"\d{4}$")
+
+
+def without_size(name):
+    """ "mistral-small-3.2-24b-instruct-2506" -> "mistralsmall322506": Arena
+    leaves the size out of a name that has a release number."""
+    plain = re.sub(r"[-_ ](it|instruct|chat)(?=$|[-_ ])", "", name.rsplit("/", 1)[-1].lower())
+    return re.sub(r"[^a-z0-9]", "", SIZE.sub("", plain))
+
+
+def matched(table, names):
+    """Adds to `table` (a leaderboard: {name: value}) the models in `names` that
+    it has under a shorter spelling, if only one of them has it."""
+    found = {}
+    for name in names:
+        if name in table:
+            continue
+        short = without_size(name)
+        # Only with a release number, which says which model it is: "qwen3"
+        # alone could be any of eight sizes.
+        if RELEASE.search(short) and short in table and short != same_name(name):
+            found.setdefault(short, []).append(same_name(name))
+    for short, longer in found.items():
+        if len(longer) == 1:
+            table[longer[0]] = table[short]
+    return table
 
 
 # --- Scores -----------------------------------------------------------------
@@ -315,6 +351,28 @@ def weigh_claims(ranked, claimed, facts):
     return {name: points - error * (1 if facts[name].lab in known else 2) for name, points in guess.items()}
 
 
+def weigh_facts(ranked, facts):
+    """What a model nobody tested is worth, from its size and age alone, learned
+    from the models that have a rank: {name: points}. The low end of what it
+    could be, so that a tested model wins whenever it's about as good."""
+    both = [name for name in ranked if name in facts]
+    if len(both) < 2 * ENOUGH:
+        return {}
+    # Not beyond what it learned from: a model newer than every ranked one is
+    # taken for as new as the newest.
+    newest = max(facts[name].age for name in both)
+    rows = {name: [1.0, fact.size, min(fact.age, newest)] for name, fact in facts.items()}
+    weights = least_squares([rows[name] for name in both], [ranked[name][0] for name in both])
+    guess = {name: sum(w * x for w, x in zip(weights, row)) for name, row in rows.items()}
+    error = statistics.mean(abs(guess[name] - ranked[name][0]) for name in both)
+    print(
+        f"  size and age: {len(both)} models to learn from, off by {error:.0f} points;"
+        f" {weights[1]:+.0f} points per doubling in size, {weights[2]:+.0f} a year"
+    )
+    known = {facts[name].lab for name in ranked if name in facts}
+    return {name: points - error * (2 if facts[name].lab in known else 3) for name, points in guess.items()}
+
+
 def quality(tables, facts):
     """{purpose: {name: (points, judges, True if those rank every model themselves)}}"""
     scores = {}
@@ -324,7 +382,9 @@ def quality(tables, facts):
         ranked = on_one_scale(tables, independent, scale)
         claimed = on_one_scale(tables, pages, scale)
         guess = weigh_claims(ranked, claimed, facts)
-        scores[purpose] = {name: (points, claimed[name][1], False) for name, points in guess.items()}
+        # Neither a rank nor a result: an estimate, with nobody to name.
+        scores[purpose] = {name: (points, [], False) for name, points in weigh_facts(ranked, facts).items()}
+        scores[purpose] |= {name: (points, claimed[name][1], False) for name, points in guess.items()}
         scores[purpose] |= {name: (points, judges, True) for name, (points, judges) in ranked.items()}
     # No coding test? Then how well it chats says what to expect.
     chat, coding = scores["chat"], scores["coding"]
@@ -512,6 +572,11 @@ def header(data):
 
 # How often a layer sees the whole context, for kinds whose files leave it out.
 WHOLE_EVERY = {"gemma2": 2, "gemma3": 6, "gpt-oss": 2}
+# The values that may be given per layer, and are read that way.
+PER_LAYER = {
+    "attention.head_count", "attention.head_count_kv", "attention.sliding_window_pattern",
+    "attention.recurrent_layers", "feed_forward_length",
+}  # fmt: skip
 # What llama.cpp adds to a window: the prompt is read in pieces of this size.
 PIECE = 512
 
@@ -532,7 +597,12 @@ def shape_of(values, parameters):
     kind = values["general.architecture"]
 
     def get(name, missing=0):
-        return values.get(f"{kind}.{name}", missing) or missing
+        found = values.get(f"{kind}.{name}", missing) or missing
+        # Some models give a number per layer where most give one. Where one
+        # is needed, the largest is the one that takes the memory.
+        if isinstance(found, list) and name not in PER_LAYER:
+            return max(found, default=missing)
+        return found
 
     def per_layer(name, missing=0):
         found = get(name, missing)
@@ -573,7 +643,7 @@ def shape_of(values, parameters):
         shape["passes"] = round(repeats / layers, 2)
     experts, used = get("expert_count"), get("expert_used_count")
     sparse = layers - get("leading_dense_block_count")
-    inner = get("expert_feed_forward_length", get("feed_forward_length"))
+    inner = get("expert_feed_forward_length") or max(per_layer("feed_forward_length"))
     share = 0
     if experts and used:
         # Three matrices each. Capped, because some layers may differ.
@@ -601,6 +671,10 @@ def candidates(labs, repos):
     for repo in repos:
         model = labs.get(base_of(repo))
         if not model or repo.get("gated") or NOT_CHAT.search(model["id"].rsplit("/", 1)[-1]):
+            continue
+        # What its page says it does, if it says: embeddings, images, speech
+        # and the like aren't for talking to.
+        if model.get("pipeline_tag") not in TALKS:
             continue
         # Some publishers put the lab's name in front. Any other difference: a
         # changed copy.
@@ -641,8 +715,11 @@ def without_outdone(models):
     clearly = 25
 
     def beats(a, b):
+        # Only what someone tested: an estimate mustn't push out a model
+        # whose results are known.
         return (
-            usual_size(a) <= 1.05 * usual_size(b)
+            bool(a["chat"]["judges"])
+            and usual_size(a) <= 1.05 * usual_size(b)
             and read_per_token(a) <= 1.15 * read_per_token(b)
             and all(a[purpose]["points"] >= b[purpose]["points"] + clearly for purpose in JUDGES)
         )
@@ -671,7 +748,7 @@ def describe(model, repo, scores, runnable):
     )[0]
     try:
         shape = shape_of(header(start), parameters)
-    except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+    except (LookupError, TypeError, ValueError, ArithmeticError, struct.error, MemoryError) as error:
         return None, f"unusual header: {error!r}"
     if shape["architecture"] not in runnable:
         return None, f"Anvil's llama.cpp can't run {shape['architecture']}"
@@ -699,18 +776,25 @@ def describe(model, repo, scores, runnable):
 
 
 def build():
-    fields = ["cardData", "downloads", "gated", "sha", "gguf", "safetensors", "createdAt", "evalResults"]
+    fields = [
+        "cardData", "downloads", "gated", "sha", "gguf", "safetensors", "createdAt", "evalResults", "pipeline_tag",
+    ]  # fmt: skip
     expand = "&".join(f"expand[]={field}" for field in fields)
     labs = {}
     for lab in LABS:
+        # The most downloaded, and the newest: a model out this week has few
+        # downloads yet.
         for model in hub_models(f"author={lab}&{expand}", pages=2):
             labs[model["id"].lower()] = model
+        for model in hub_models(f"author={lab}&{expand}", pages=1, sort="createdAt"):
+            labs[model["id"].lower()] = model
     print(f"{len(labs)} models from {len(LABS)} labs")
-    repos = [
-        repo
+    repos = {
+        repo["id"]: repo
         for publisher in PUBLISHERS
-        for repo in hub_models(f"author={publisher}&filter=gguf&{expand}", pages=5)
-    ]
+        for sort, pages in (("downloads", 5), ("createdAt", 2))
+        for repo in hub_models(f"author={publisher}&filter=gguf&{expand}", pages=pages, sort=sort)
+    }.values()
     text = arena("text")
     tables = {
         "arena_text": text["overall"],
@@ -718,6 +802,9 @@ def build():
         "arena_webdev": arena("webdev")["overall"],
         "arena_agent": arena("agent")["overall"],
     }
+    ids = [model["id"] for model in labs.values()]
+    for table in tables.values():
+        matched(table, ids)
     for test in CARD_TESTS.values():
         tables[test] = {}
     for model in labs.values():
@@ -729,7 +816,12 @@ def build():
 
     models = []
     for model, repo in candidates(labs, repos):
-        described, why_not = describe(model, repo, scores, runnable)
+        # One file that can't be read leaves out one model, not the whole list.
+        # `problems` still stops a list that lost too many.
+        try:
+            described, why_not = describe(model, repo, scores, runnable)
+        except (OSError, ValueError, LookupError, TypeError, ArithmeticError, struct.error, MemoryError) as error:
+            described, why_not = None, f"couldn't read it: {error!r}"
         if described:
             models.append(described)
         else:

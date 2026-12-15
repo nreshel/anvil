@@ -1,29 +1,49 @@
 //! First launch and Settings use the same hardware assessment, installer and calibration.
+//!
+//! On a computer, `Assessment::scan` finds out what it has, and llama-server runs
+//! the model (`install`, `probe`). A phone tells its own (`Assessment::device`),
+//! and its app runs the model itself: only the list and the tuner are shared.
+#[cfg(feature = "desktop")]
+mod computer;
+#[cfg(test)]
+mod device_tests;
 mod gguf;
+#[cfg(feature = "desktop")]
 mod install;
 mod list;
+#[cfg(feature = "desktop")]
 mod probe;
 mod rank;
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 mod tests;
 
-use crate::models::free_ram;
-use anvil_config::{BackendKind, Config, Profile};
+use anvil_config::Profile;
+#[cfg(feature = "desktop")]
+use anvil_config::{BackendKind, Config};
 use anyhow::{Context, Result, ensure};
-pub use list::Rating;
+#[cfg(feature = "desktop")]
+pub use computer::{free_disk, has_model, home};
 use list::{Files, List, Model};
+pub use list::{LIST_URL, Rating, check_list};
+#[cfg(feature = "desktop")]
 pub use probe::{Verified, configure, download};
-pub use rank::{Outlook, Place, Setting};
+pub use rank::{Kv, Outlook, Place, Setting};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "desktop"))]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use sysinfo::{Disks, Gpus, System};
 pub const GIB: u64 = 1 << 30;
 
-/// Apple silicon: the GPU uses the same memory as everything else.
-const UNIFIED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+/// Apple silicon, and phones: the GPU uses the same memory as everything else.
+const UNIFIED: bool = cfg!(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    target_os = "ios",
+    target_os = "android"
+));
 
 /// Bytes per second, where there's too little free memory to measure it.
 const SLOW_RAM: f64 = 20e9;
@@ -60,12 +80,24 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// Where to download it from.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+    /// Its checksum, in hex: a download that doesn't have it is no good.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     /// The name it has until it's whole. With part of the checksum, so that a
     /// new version of the file doesn't continue an old one's download.
-    fn partial(&self) -> String {
+    pub fn partial(&self) -> String {
         format!("{}.{}.part", self.name, &self.sha256[..8])
     }
-    fn remaining(&self, dir: &Path) -> u64 {
+    pub fn remaining(&self, dir: &Path) -> u64 {
         let len = |name: &str| fs::metadata(dir.join(name)).map_or(0, |m| m.len());
         if len(&self.name) == self.bytes {
             return 0;
@@ -109,6 +141,10 @@ impl Download {
             coding: model.coding.clone(),
         }
     }
+    /// The files to download, the first of them the one to load.
+    pub fn files(&self) -> &[Asset] {
+        &self.files
+    }
     /// Who made the files, such as "unsloth".
     pub fn publisher(&self) -> &str {
         self.page.rsplit('/').nth(1).unwrap_or_default()
@@ -123,6 +159,11 @@ impl Download {
 
 /// The llama.cpp that Anvil installs. Reviewed and updated with Anvil, never
 /// from outside: this decides which program runs.
+#[cfg(any(test, feature = "desktop"))]
+#[cfg_attr(
+    not(feature = "desktop"),
+    allow(dead_code, reason = "tests read the kinds")
+)]
 #[derive(Deserialize)]
 struct Runtimes {
     /// Such as "b13056".
@@ -271,106 +312,40 @@ pub struct Assessment {
     pub disk: u64,
     pub local: Vec<Local>,
     list: List,
-    runtime: Asset,
+    /// The llama.cpp to install. None on a phone, whose app has it built in.
+    runtime: Option<Asset>,
     pub installed_runtime: Option<PathBuf>,
     /// False if it's older than Anvil's, so it may not know the newest models.
     installed_is_current: bool,
     /// What you chose, if you did.
     pub use_installed_runtime: Option<bool>,
     pub root: PathBuf,
+    /// A phone or tablet (`Device`).
+    pub phone: bool,
 }
 
-pub fn home() -> Result<PathBuf> {
-    Ok(std::env::home_dir()
-        .context("Home folder unavailable")?
-        .join(".anvil")
-        .join("model-setup"))
-}
-
-pub fn free_disk(path: &Path) -> Result<u64> {
-    Disks::new_with_refreshed_list()?
-        .iter()
-        .filter(|disk| path.starts_with(disk.mount_point()))
-        .max_by_key(|disk| disk.mount_point().components().count())
-        .map(|disk| disk.available_space())
-        .context("Couldn't measure free space on the model drive")
-}
-
-/// A graphics card, and its memory in bytes.
-#[derive(Debug, PartialEq)]
-struct Graphics {
-    name: String,
-    free: u64,
-    total: u64,
-}
-
-/// The GPU with the most free memory of its own.
-fn graphics() -> Option<Graphics> {
-    // nvidia-smi sees what every program uses. Windows tells a program only
-    // what it uses itself, so elsewhere a model another program has open on
-    // the GPU goes unnoticed until the trial.
-    nvidia().or_else(|| {
-        let gpus = Gpus::new_with_refreshed_list().ok()?;
-        let gpu = gpus.iter().max_by_key(|gpu| gpu.total_memory())?;
-        let free = match (gpu.total_memory(), gpu.used_memory()) {
-            (Some(total), Some(used)) => total.saturating_sub(used),
-            _ => 0,
-        };
-        Some(Graphics {
-            name: gpu.model().unwrap_or("GPU").to_owned(),
-            free,
-            total: gpu.total_memory().unwrap_or(0),
-        })
-    })
-}
-
-fn nvidia() -> Option<Graphics> {
-    let mut command = std::process::Command::new("nvidia-smi");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = command
-        .args([
-            "--query-gpu=memory.free,memory.total,name",
-            "--format=csv,noheader,nounits",
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    nvidia_free(&String::from_utf8_lossy(&output.stdout))
-}
-
-/// "14577, 16311, NVIDIA GeForce RTX 5060 Ti": MiB free, MiB in all and the
-/// name, a line per GPU.
-fn nvidia_free(text: &str) -> Option<Graphics> {
-    text.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, ',').map(str::trim);
-            let mut memory = || Some(parts.next()?.parse::<u64>().ok()? << 20);
-            let (free, total) = (memory()?, memory()?);
-            Some(Graphics {
-                name: parts.next()?.to_owned(),
-                free,
-                total,
-            })
-        })
-        .max_by_key(|gpu| gpu.free)
-}
-
-/// How fast a graphics card reads its memory. No system says, but cards with
-/// more memory have faster memory: most read all of it 28 times a second (an
-/// RTX 5060 Ti) to 55 times. The low end, so that the estimate is careful.
-fn gpu_speed(total: u64) -> f64 {
-    28.0 * total.max(GIB) as f64
+/// A phone or tablet, as its app sees it.
+#[derive(Debug, Clone)]
+pub struct Device {
+    /// Such as "iPhone 16 Pro".
+    pub name: String,
+    /// Such as "Apple A18 Pro".
+    pub chip: String,
+    pub ram: u64,
+    /// What the system still lets the app take: on iOS,
+    /// `os_proc_available_memory`. The system ends an app that takes more, so
+    /// this is all a model gets, however many other apps are closed.
+    pub available: u64,
+    /// Free space where models are kept.
+    pub disk: u64,
+    /// How fast it reads its memory, in bytes per second, if the app knows.
+    /// Otherwise measured.
+    pub memory_speed: Option<f64>,
 }
 
 /// How fast this computer reads its RAM, in bytes per second: measured, in
 /// about a twentieth of a second.
-fn ram_speed() -> f64 {
+pub fn ram_speed() -> f64 {
     /// Larger than the processor's own memory, which is far faster.
     const PIECE: usize = 32 << 20;
     const TIMES: usize = 4;
@@ -394,133 +369,59 @@ fn ram_speed() -> f64 {
 }
 
 /// How hard the model in a file can think; `None` if the file can't be read.
+#[cfg(feature = "desktop")]
 pub(crate) fn template_thinking(model: &Path) -> Option<anvil_llm::Thinking> {
     Some(gguf::about(model)?.thinking)
 }
 
-/// True if one of `config`'s models is on this computer, with something to
-/// run it: whoever opens Anvil then needs no setup.
-pub fn has_model(config: &Config) -> bool {
-    config
-        .profiles
-        .values()
-        .any(|profile| match profile.backend {
-            BackendKind::LlamaServer => {
-                profile.model_path.as_ref().is_some_and(|p| p.is_file())
-                    && find_runtime(Some(config)).is_some()
-            }
-            BackendKind::Ollama => {
-                let manifests = |dir: PathBuf| ollama_manifests(&dir, &profile.model);
-                ollama_dir()
-                    .map(manifests)
-                    .is_some_and(|files| files.iter().any(|file| file.is_file()))
-            }
-        })
-}
-
 impl Assessment {
-    /// `online`: look for a newer model list. Nothing else goes out, and
-    /// nothing about this computer does.
-    pub fn scan(root: PathBuf, config: Option<&Config>, online: bool) -> Result<Self> {
-        let mut system = System::new()?;
-        system.refresh_memory();
-        system.refresh_cpu_all();
-        let cpu = system
-            .cpus()
-            .first()
-            .map_or("CPU", |c| c.brand())
-            .to_owned();
-        let gpu = graphics();
-        let ours: Runtimes = serde_json::from_str(include_str!("runtimes.json"))?;
-        let list = list::current(&root, online, &ours.architectures)?;
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            other => anyhow::bail!("Unsupported processor: {other}"),
-        };
-        let platform = match std::env::consts::OS {
-            "macos" if arch == "arm64" => "macos-arm64-metal".into(),
-            "macos" => "macos-x64-cpu".into(),
-            "windows" => format!(
-                "win-{arch}-{}",
-                if gpu.is_some() { "vulkan" } else { "cpu" }
-            ),
-            other => anyhow::bail!("Model setup is available on Windows and macOS ({other})"),
-        };
-
+    /// A phone or tablet. `root` is where the app keeps the list and models
+    /// (`models` in it), `list` a newer list than the one built in, if the app
+    /// downloaded one (`LIST_URL`), and `runnable` the kinds of model its
+    /// llama.cpp can run.
+    pub fn device(
+        device: Device,
+        root: PathBuf,
+        list: Option<&[u8]>,
+        runnable: &BTreeSet<String>,
+    ) -> Result<Self> {
+        let list = list::newest(list, runnable)?;
         let mut local = Vec::new();
-        if let Some(config) = config {
-            local.extend(configured(config));
-        }
         collect_ggufs(&root.join("models"), 0, &mut local);
-        for cache in hub_caches() {
-            collect_ggufs(&cache, 0, &mut local);
-            for repo in entries(&cache) {
-                if repo
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("models--"))
-                {
-                    for snapshot in entries(&repo.join("snapshots")) {
-                        collect_ggufs(&snapshot, 1, &mut local);
-                    }
-                }
-            }
-        }
-        if let Some(dir) = ollama_dir() {
-            local.extend(ollama_models(&dir));
-        }
-        if let Some(user) = std::env::home_dir() {
-            // LM Studio stores models under <publisher>/<repository>/<file>.
-            for root in [
-                user.join(".lmstudio/models"),
-                user.join(".cache/lm-studio/models"),
-            ] {
-                collect_ggufs(&root, 2, &mut local);
-            }
-        }
-        let mut seen = BTreeSet::new();
-        local.retain(|m| !m.about.helper && seen.insert(m.path.clone()));
+        local.retain(|model| !model.about.helper);
         for model in &mut local {
             list.complete(model);
         }
-        let gpu = gpu.unwrap_or_else(|| Graphics {
-            name: "No GPU identified".to_owned(),
-            free: 0,
-            total: 0,
-        });
-        let installed_runtime = find_runtime(config);
-        let ours_is = ours.release.trim_start_matches('b').parse().ok();
-        let available = free_ram(&system);
-        Ok(Self {
-            installed_is_current: installed_runtime
-                .as_deref()
-                .is_some_and(|server| install::build_of(server) >= ours_is),
-            installed_runtime,
-            use_installed_runtime: None,
-            cpu,
-            gpu: gpu.name,
-            ram: system.total_memory(),
-            available,
-            closable: None,
-            vram: gpu.free,
-            gpu_speed: gpu_speed(gpu.total),
-            // Measuring takes half a GiB for a moment.
-            ram_speed: if available > 3 * GIB {
+        // Measuring takes half a GiB for a moment.
+        let ram_speed = device.memory_speed.unwrap_or_else(|| {
+            if device.available > 3 * GIB {
                 ram_speed()
             } else {
                 SLOW_RAM
-            },
-            disk: free_disk(&root)?,
-            runtime: ours
-                .runtimes
-                .get(&platform)
-                .context("No runtime for this platform")?
-                .clone(),
-            root,
+            }
+        });
+        Ok(Self {
+            cpu: device.chip,
+            gpu: device.name,
+            ram: device.ram,
+            available: device.available,
+            // Closing other apps gives this one no more.
+            closable: Some(0),
+            vram: 0,
+            gpu_speed: ram_speed,
+            ram_speed,
+            disk: device.disk,
             local,
             list,
+            runtime: None,
+            installed_runtime: None,
+            installed_is_current: false,
+            use_installed_runtime: None,
+            root,
+            phone: true,
         })
     }
+
     /// A model file you chose, to be set up like any other.
     pub fn model_at(&self, path: PathBuf) -> Result<Candidate> {
         let mut model = Local::from_file(path)?;
@@ -528,21 +429,19 @@ impl Assessment {
         Ok(Candidate::Existing(model))
     }
 
-    /// The same computer, measured again: other programs come and go while
-    /// you choose, and during a long download.
-    pub fn measured_again(mut self) -> Result<Self> {
-        let mut system = System::new()?;
-        system.refresh_memory();
-        self.available = free_ram(&system);
-        self.vram = graphics().map_or(0, |gpu| gpu.free);
-        self.disk = free_disk(&self.root)?;
-        Ok(self)
+    /// RAM to keep free, for other programs to grow. A little more than the test
+    /// after loading insists on (`probe::TIGHT`). On a phone, for the app itself.
+    fn reserve(&self) -> u64 {
+        if self.phone {
+            GIB / 2
+        } else {
+            (self.ram / 10).max(3 * GIB / 2)
+        }
     }
 
-    /// RAM to keep free, for other programs to grow. A little more than the test
-    /// after loading insists on (`probe::TIGHT`).
-    fn reserve(&self) -> u64 {
-        (self.ram / 10).max(3 * GIB / 2)
+    /// True where the GPU shares the memory of everything else.
+    fn unified(&self) -> bool {
+        UNIFIED || self.phone
     }
 
     /// RAM a model may use.
@@ -553,7 +452,7 @@ impl Assessment {
     /// Graphics memory a model may use, with some left for the screen and
     /// other programs. 0 where the GPU shares the computer's RAM.
     fn spare_vram(&self) -> u64 {
-        if UNIFIED {
+        if self.unified() {
             0
         } else {
             self.vram.saturating_sub(GIB)
@@ -574,8 +473,8 @@ impl Assessment {
     }
     pub fn runtime_release(&self) -> String {
         self.runtime
-            .url
-            .rsplit_once('/')
+            .as_ref()
+            .and_then(|runtime| runtime.url.rsplit_once('/'))
             .map_or_else(String::new, |(version, _)| {
                 version.replace("/download/", "/tag/")
             })
@@ -584,9 +483,9 @@ impl Assessment {
         self.needed_bytes(c) + self.mtp_bytes(c)
     }
     /// The file that makes it faster, unless the disk has no room for that too:
-    /// the model runs without it.
+    /// the model runs without it. A phone's app doesn't use it.
     fn mtp_to_get<'a>(&self, c: &'a Candidate) -> Option<&'a Asset> {
-        let file = c.mtp_file()?;
+        let file = c.mtp_file().filter(|_| !self.phone)?;
         let bytes = file.remaining(&self.root.join("models"));
         (self.disk >= self.needed_bytes(c) + bytes + GIB).then_some(file)
     }
@@ -596,14 +495,7 @@ impl Assessment {
             .map_or(0, |file| file.remaining(&self.root.join("models")))
     }
     fn needed_bytes(&self, c: &Candidate) -> u64 {
-        let runtime = if self.selected_runtime(c).is_some()
-            || install::binary(&self.root, &self.runtime).is_some()
-        {
-            0
-        } else {
-            self.runtime.remaining(&self.root)
-        };
-        runtime
+        self.runtime_bytes(c)
             + match c {
                 Candidate::Existing(_) => 0,
                 Candidate::Download(m) => m
@@ -613,6 +505,24 @@ impl Assessment {
                     .sum(),
             }
     }
+    /// What's left to download of llama.cpp, if this model needs it.
+    #[cfg(feature = "desktop")]
+    fn runtime_bytes(&self, c: &Candidate) -> u64 {
+        match &self.runtime {
+            Some(runtime)
+                if self.selected_runtime(c).is_none()
+                    && install::binary(&self.root, runtime).is_none() =>
+            {
+                runtime.remaining(&self.root)
+            }
+            _ => 0,
+        }
+    }
+    #[cfg(not(feature = "desktop"))]
+    fn runtime_bytes(&self, _: &Candidate) -> u64 {
+        0
+    }
+
     /// True for a model Anvil downloaded that never passed its test: setup was
     /// left there, most likely for want of memory.
     pub fn unfinished(&self, c: &Candidate) -> bool {
@@ -653,6 +563,10 @@ impl Assessment {
                 "Too little memory, even with your open apps closed. It might fit after a \
                  restart. A smaller model is the safer choice."
             }
+            Obstacle::TooLarge if self.phone => {
+                "This model needs more memory than this device gives an app. Choose a smaller \
+                 one."
+            }
             Obstacle::TooLarge => {
                 "This model needs more memory than this computer could free. Choose a smaller \
                  one."
@@ -660,90 +574,6 @@ impl Assessment {
             Obstacle::Disk => "Too little free disk space for installation.",
         })
     }
-}
-
-/// The models in your settings file, with the settings they run with.
-fn configured(config: &Config) -> Vec<Local> {
-    let ours = |name: &str| {
-        [Purpose::Chat, Purpose::Coding]
-            .iter()
-            .any(|p| p.key() == name)
-    };
-    // A file can be in two profiles. Yours come first: the profiles an earlier
-    // setup wrote are only measurements, and this setup measures again.
-    let (measured, yours): (Vec<_>, Vec<_>) =
-        config.profiles.iter().partition(|(name, _)| ours(name));
-    yours
-        .into_iter()
-        .chain(measured)
-        .filter(|(_, profile)| profile.backend == BackendKind::LlamaServer)
-        .filter_map(|(name, profile)| {
-            let mut model = Local::from_file(profile.model_path.clone()?).ok()?;
-            model.name.clone_from(&profile.model);
-            let mut settings = profile.clone();
-            settings.chat_template_file.take_if(|file| !file.is_file());
-            if ours(name) {
-                settings.ctx_size = None;
-                settings.temperature = None;
-                settings.top_p = None;
-            }
-            model.settings = Some(Box::new(settings));
-            Some(model)
-        })
-        .collect()
-}
-
-fn find_runtime(config: Option<&Config>) -> Option<PathBuf> {
-    let names = if cfg!(windows) {
-        ["llama-server.exe", "llama.exe"]
-    } else {
-        ["llama-server", "llama"]
-    };
-    let configured = config.map(|c| c.server.binary.clone()).filter(|p| {
-        p.is_absolute()
-            && p.file_name()
-                .is_some_and(|file| names.iter().any(|name| file.eq_ignore_ascii_case(name)))
-    });
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut dirs: Vec<_> = std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .collect();
-    // Finder does not inherit the PATH configured in a login shell.
-    if cfg!(target_os = "macos") {
-        if let Some(user) = std::env::home_dir() {
-            dirs.push(user.join(".local/bin"));
-        }
-        dirs.extend([
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ]);
-    }
-    configured
-        .into_iter()
-        .chain(
-            dirs.into_iter()
-                .flat_map(|dir| names.map(|name| dir.join(name))),
-        )
-        .find(|p| p.is_file())
-}
-
-fn hub_caches() -> std::collections::BTreeSet<PathBuf> {
-    let env = |key| {
-        std::env::var_os(key)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    [
-        env("LLAMA_CACHE"),
-        env("HF_HUB_CACHE"),
-        env("HUGGINGFACE_HUB_CACHE"),
-        env("HF_HOME").map(|p| p.join("hub")),
-        env("XDG_CACHE_HOME").map(|p| p.join("huggingface/hub")),
-        std::env::home_dir().map(|p| p.join(".cache/huggingface/hub")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
 }
 
 fn collect_ggufs(dir: &Path, depth: usize, local: &mut Vec<Local>) {
@@ -774,62 +604,4 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .collect()
-}
-
-fn ollama_dir() -> Option<PathBuf> {
-    std::env::var_os("OLLAMA_MODELS")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".ollama/models")))
-}
-
-/// The folders Ollama describes its models in, and the one in them for those
-/// from its own library. Newer versions put a new model only in the first.
-const OLLAMA_MANIFESTS: [(&str, &str); 2] = [
-    ("manifests-v2", "ollama.com"),
-    ("manifests", "registry.ollama.ai"),
-];
-
-/// Where Ollama may keep the description of `model` ("gpt-oss:20b", "me/mine").
-fn ollama_manifests(dir: &Path, model: &str) -> [PathBuf; 2] {
-    let (name, tag) = model.rsplit_once(':').unwrap_or((model, "latest"));
-    let owner = if name.contains('/') { "" } else { "library" };
-    OLLAMA_MANIFESTS.map(|(folder, registry)| {
-        let registry = dir.join(folder).join(registry);
-        registry.join(owner).join(name).join(tag)
-    })
-}
-
-/// Every model Ollama has: <registry>/<owner>/<model>/<tag>.
-fn ollama_models(dir: &Path) -> Vec<Local> {
-    let inside = |dirs: Vec<PathBuf>| dirs.iter().flat_map(|dir| entries(dir)).collect();
-    let mut found: Vec<PathBuf> = OLLAMA_MANIFESTS.map(|(folder, _)| dir.join(folder)).into();
-    for _ in 0..4 {
-        found = inside(found);
-    }
-    found
-        .iter()
-        .filter_map(|manifest| ollama_model(dir, manifest))
-        .collect()
-}
-
-fn ollama_model(root: &Path, manifest: &Path) -> Option<Local> {
-    if !manifest.is_file() || manifest.metadata().ok()?.len() > 256 * 1024 {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
-    let layer = json["layers"]
-        .as_array()?
-        .iter()
-        .find(|l| l["mediaType"] == "application/vnd.ollama.image.model")?;
-    let digest = layer["digest"].as_str()?.strip_prefix("sha256:")?;
-    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut m = Local::from_file(root.join("blobs").join(format!("sha256-{digest}"))).ok()?;
-    m.name = format!(
-        "{}:{} (Ollama)",
-        manifest.parent()?.file_name()?.to_str()?,
-        manifest.file_name()?.to_str()?
-    );
-    Some(m)
 }

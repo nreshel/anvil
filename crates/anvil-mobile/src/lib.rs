@@ -1,0 +1,625 @@
+//! Anvil on a phone or tablet: which model suits it, and the model itself,
+//! run inside the app. iOS lets no app start another program, so there's no
+//! llama-server here: `anvil-engine` runs llama.cpp in this process.
+//!
+//! Swift and Kotlin see this through UniFFI. Everything that takes a while
+//! (`recommend`, `file_is_whole`, `Model::load`, `Model::reply`) blocks:
+//! call it off the main thread. Nothing here goes online: the app downloads
+//! the list and the models itself, so the system can do it in the background.
+//!
+//! Empty on Windows, like anvil-engine.
+#![cfg(not(windows))]
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
+
+use anvil_engine::{Cache, LocalEngine, Settings};
+use anvil_llm::{Backend, CancellationToken, ChatRequest, FinishReason, Message, Sampling};
+use anvil_setup::first_run::{self, Assessment, Candidate, Kv};
+use sha2::{Digest, Sha256};
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum MobileError {
+    /// What went wrong, to show.
+    #[error("{0}")]
+    Failed(String),
+}
+
+fn failed(error: impl std::fmt::Display) -> MobileError {
+    MobileError::Failed(format!("{error:#}"))
+}
+
+/// The phone or tablet, as the app measures it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceInfo {
+    /// Such as "iPhone 16 Pro".
+    pub name: String,
+    /// Such as "Apple A18 Pro".
+    pub chip: String,
+    /// Bytes of RAM.
+    pub ram: u64,
+    /// Bytes the app may still take: `os_proc_available_memory()` on iOS.
+    pub available: u64,
+    /// Free bytes where models are kept.
+    pub disk: u64,
+    /// Bytes per second it reads its memory, if known (`measure_memory_speed`).
+    pub memory_speed: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Purpose {
+    Chat,
+    Coding,
+}
+
+impl From<Purpose> for first_run::Purpose {
+    fn from(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Chat => Self::Chat,
+            Purpose::Coding => Self::Coding,
+        }
+    }
+}
+
+/// A file to download, and how to know it arrived whole.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelFile {
+    /// Its name in the models folder.
+    pub name: String,
+    pub url: String,
+    pub bytes: u64,
+    /// Hex. `file_is_whole` checks it.
+    pub sha256: String,
+}
+
+/// A model to offer, best first.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Recommendation {
+    pub name: String,
+    /// How it's compressed, such as "Q4_K_M". None for one already here.
+    pub quant: Option<String>,
+    /// Who made the files, such as "unsloth".
+    pub publisher: Option<String>,
+    pub license: Option<String>,
+    /// Where its files are described.
+    pub page: Option<String>,
+    /// Bytes on disk.
+    pub bytes: u64,
+    /// Bytes still to download.
+    pub download_bytes: u64,
+    /// Already on the device.
+    pub on_device: bool,
+    /// The file to load: where it is, or will be once downloaded.
+    pub path: String,
+    /// The files to download, the first of them `path`. Empty if it's here.
+    pub files: Vec<ModelFile>,
+    /// A mixture of experts: fast for its size.
+    pub experts: bool,
+    /// Tokens of a reply per second, about.
+    pub tokens_per_second: f64,
+    /// How to load it (`Model::load`).
+    pub settings: LoadSettings,
+    /// How good it is, on the scale of Arena's main board, if known.
+    pub points: Option<f64>,
+    /// Which tests say so. Empty: an estimate.
+    pub judges: Vec<String>,
+    /// Why it can't run here, if it can't.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Recommendations {
+    /// The day the list was made, as 2026-12-10.
+    pub list_date: String,
+    pub models: Vec<Recommendation>,
+}
+
+/// How to run a model: from `Recommendation::settings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct LoadSettings {
+    /// Tokens it can look at.
+    pub context: u32,
+    /// Bits per number of what it remembers of them: 16, 8 or 4.
+    pub cache_bits: u8,
+}
+
+/// Where the newest model list is. Download it, check it (`check_list`), and
+/// pass it to `recommend`.
+#[uniffi::export]
+pub fn list_url() -> String {
+    first_run::LIST_URL.to_owned()
+}
+
+/// The kinds of model this app's llama.cpp can run.
+fn runnable() -> BTreeSet<String> {
+    anvil_engine::ARCHITECTURES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// The day a downloaded list was made, if this app can use it.
+#[uniffi::export]
+pub fn check_list(list: Vec<u8>) -> Result<String, MobileError> {
+    first_run::check_list(&list, &runnable()).map_err(failed)
+}
+
+/// How fast this device reads its memory, in bytes per second. Takes about a
+/// twentieth of a second and half a GiB for that time: measure once and keep it.
+#[uniffi::export]
+pub fn measure_memory_speed() -> f64 {
+    first_run::ram_speed()
+}
+
+/// Every model this device could run, the best first. `folder` is where the
+/// app keeps them, in `models` inside it; `list` the newest list it
+/// downloaded, if it did (otherwise the one built in).
+#[uniffi::export]
+pub fn recommend(
+    device: DeviceInfo,
+    folder: String,
+    list: Option<Vec<u8>>,
+    purpose: Purpose,
+) -> Result<Recommendations, MobileError> {
+    let device = first_run::Device {
+        name: device.name,
+        chip: device.chip,
+        ram: device.ram,
+        available: device.available,
+        disk: device.disk,
+        memory_speed: device.memory_speed,
+    };
+    let scan =
+        Assessment::device(device, folder.into(), list.as_deref(), &runnable()).map_err(failed)?;
+    let models = scan
+        .choices(purpose.into())
+        .iter()
+        .map(|candidate| describe(&scan, candidate, purpose.into()))
+        .collect();
+    Ok(Recommendations {
+        list_date: scan.list_date().to_owned(),
+        models,
+    })
+}
+
+fn describe(
+    scan: &Assessment,
+    candidate: &Candidate,
+    purpose: first_run::Purpose,
+) -> Recommendation {
+    let folder = scan.root.join("models");
+    let outlook = scan.outlook(candidate, purpose);
+    let rating = scan.rating(candidate, purpose);
+    let mut recommendation = Recommendation {
+        name: candidate.name().to_owned(),
+        quant: None,
+        publisher: None,
+        license: None,
+        page: None,
+        bytes: candidate.bytes(),
+        download_bytes: scan.download_bytes(candidate),
+        on_device: candidate.existing(),
+        path: String::new(),
+        files: Vec::new(),
+        experts: candidate.experts(),
+        tokens_per_second: outlook.speed,
+        settings: LoadSettings {
+            context: outlook.setting.ctx,
+            cache_bits: match outlook.setting.kv {
+                Kv::Full => 16,
+                Kv::Q8 => 8,
+                Kv::Q4 => 4,
+            },
+        },
+        points: rating.as_ref().map(|rating| rating.points),
+        judges: rating.map(|rating| rating.judges).unwrap_or_default(),
+        problem: scan.problem(candidate).map(str::to_owned),
+    };
+    match candidate {
+        Candidate::Existing(model) => {
+            recommendation.path = model.path.to_string_lossy().into_owned();
+        }
+        Candidate::Download(model) => {
+            recommendation.quant = Some(model.quant.clone());
+            recommendation.publisher = Some(model.publisher().to_owned());
+            recommendation.license = Some(model.license.clone());
+            recommendation.page = Some(model.page.clone());
+            if let Some(first) = model.files().first() {
+                let path = folder.join(&first.name);
+                recommendation.path = path.to_string_lossy().into_owned();
+            }
+            recommendation.files = model
+                .files()
+                .iter()
+                .map(|file| ModelFile {
+                    name: file.name.clone(),
+                    url: file.url().to_owned(),
+                    bytes: file.bytes(),
+                    sha256: file.sha256().to_owned(),
+                })
+                .collect();
+        }
+    }
+    recommendation
+}
+
+/// True if the file at `path` is `file`, whole: its size and its checksum.
+/// Reads all of it.
+#[uniffi::export]
+pub fn file_is_whole(path: String, file: ModelFile) -> bool {
+    let whole = || -> std::io::Result<bool> {
+        let mut opened = File::open(&path)?;
+        if opened.metadata()?.len() != file.bytes {
+            return Ok(false);
+        }
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            let read = opened.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hash.update(buffer.get(..read).unwrap_or_default());
+        }
+        let hex: String = hash
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Ok(hex.eq_ignore_ascii_case(&file.sha256))
+    };
+    whole().unwrap_or(false)
+}
+
+/// What a loaded model is.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ModelDetails {
+    /// From the file, if it says.
+    pub name: Option<String>,
+    /// Tokens it can look at, as loaded.
+    pub context: u32,
+    /// The most it learned to.
+    pub trained_context: u32,
+    pub parameters: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ChatMessage {
+    pub role: Role,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, uniffi::Record)]
+pub struct ReplyOptions {
+    /// The longest reply, in tokens.
+    pub max_tokens: Option<u32>,
+    /// 0 always takes the likeliest word. None: the engine's usual.
+    pub temperature: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Finish {
+    /// The model finished its answer.
+    Done,
+    /// It reached `ReplyOptions::max_tokens`, or the context was full.
+    Length,
+    /// `Stop::stop` was called.
+    Stopped,
+    Other,
+}
+
+/// A whole reply, with what it took.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Reply {
+    pub text: String,
+    /// What it thought first, if it thinks.
+    pub thinking: String,
+    pub finish: Finish,
+    pub prompt_tokens: Option<u32>,
+    /// Of those, the ones it remembered from the last reply.
+    pub cached_tokens: Option<u32>,
+    pub generated_tokens: Option<u32>,
+    pub tokens_per_second: Option<f64>,
+    pub seconds_to_first_token: Option<f64>,
+    pub seconds: f64,
+}
+
+/// Hears a reply as it's written.
+#[uniffi::export(callback_interface)]
+pub trait ReplyListener: Send + Sync {
+    /// The next piece of the answer.
+    fn text(&self, piece: String);
+    /// The next piece of its thinking.
+    fn thinking(&self, piece: String);
+}
+
+/// Stops a reply: make one per reply, and call `stop` from any thread.
+#[derive(Debug, Default, uniffi::Object)]
+pub struct Stop {
+    token: CancellationToken,
+}
+
+#[uniffi::export]
+impl Stop {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn stop(&self) {
+        self.token.cancel();
+    }
+}
+
+/// A model in memory. Replies are written one at a time.
+#[derive(uniffi::Object)]
+pub struct Model {
+    engine: LocalEngine,
+}
+
+#[uniffi::export]
+impl Model {
+    /// Loads the model at `path` (the first file of a model in parts) onto
+    /// the GPU. Takes a few seconds.
+    #[uniffi::constructor]
+    pub fn load(path: String, settings: LoadSettings) -> Result<Arc<Self>, MobileError> {
+        let settings = Settings {
+            ctx: settings.context,
+            cache: match settings.cache_bits {
+                4 => Cache::Q4,
+                8 => Cache::Q8,
+                _ => Cache::Full,
+            },
+            // The simulator's Metal lacks what llama.cpp's GPU code needs.
+            gpu_layers: cfg!(target_env = "sim").then_some(0),
+            threads: Some(threads()),
+            ..Settings::default()
+        };
+        let engine = LocalEngine::load(&PathBuf::from(path), &settings).map_err(failed)?;
+        Ok(Arc::new(Self { engine }))
+    }
+
+    pub fn details(&self) -> ModelDetails {
+        let info = self.engine.info();
+        ModelDetails {
+            name: info.name.clone(),
+            context: info.context,
+            trained_context: info.trained_context,
+            parameters: info.parameters,
+            bytes: info.bytes,
+        }
+    }
+
+    /// The model's reply to `conversation`, told to `listener` as it's
+    /// written. What the last reply read is remembered: send the whole
+    /// conversation each time, and only the new part is read.
+    pub fn reply(
+        &self,
+        conversation: Vec<ChatMessage>,
+        options: ReplyOptions,
+        listener: Box<dyn ReplyListener>,
+        stop: Arc<Stop>,
+    ) -> Result<Reply, MobileError> {
+        let request = ChatRequest {
+            messages: conversation
+                .into_iter()
+                .map(|message| match message.role {
+                    Role::System => Message::system(message.text),
+                    Role::User => Message::user(message.text),
+                    Role::Assistant => Message::assistant(message.text),
+                })
+                .collect(),
+            max_tokens: options.max_tokens,
+            sampling: Sampling {
+                temperature: options.temperature,
+                ..Sampling::default()
+            },
+            ..ChatRequest::default()
+        };
+        let mut heard = |event| match event {
+            anvil_llm::StreamEvent::Content(piece) => listener.text(piece),
+            anvil_llm::StreamEvent::Reasoning(piece) => listener.thinking(piece),
+        };
+        let response =
+            block_on(self.engine.chat(&request, &stop.token, &mut heard)).map_err(failed)?;
+        let seconds = |time: Duration| time.as_secs_f64();
+        Ok(Reply {
+            text: response.content,
+            thinking: response.reasoning,
+            finish: match response.finish {
+                FinishReason::Stop => Finish::Done,
+                FinishReason::Length => Finish::Length,
+                FinishReason::Cancelled => Finish::Stopped,
+                FinishReason::ToolCalls | FinishReason::Other(_) => Finish::Other,
+            },
+            prompt_tokens: response.stats.prompt_tokens,
+            cached_tokens: response.stats.cached_tokens,
+            generated_tokens: response.stats.generated_tokens,
+            tokens_per_second: response.stats.tokens_per_second,
+            seconds_to_first_token: response.stats.time_to_first_token.map(seconds),
+            seconds: seconds(response.stats.elapsed),
+        })
+    }
+}
+
+/// Threads for what the processor does: one core left for the app, and no
+/// more than 4. llama.cpp's threads wait for each other at every step, so one
+/// the system puts aside holds up all of them.
+fn threads() -> u32 {
+    let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
+    u32::try_from(cores.saturating_sub(1).clamp(1, 4)).unwrap_or(1)
+}
+
+/// Runs a future on this thread. The engine works on its own thread, so this
+/// one only waits for its news.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GIB: u64 = 1 << 30;
+
+    fn iphone(available: f64) -> DeviceInfo {
+        DeviceInfo {
+            name: "iPhone".into(),
+            chip: "Apple A18 Pro".into(),
+            ram: 8 * GIB,
+            available: (available * GIB as f64) as u64,
+            disk: 64 * GIB,
+            memory_speed: Some(60e9),
+        }
+    }
+
+    #[test]
+    fn a_phone_is_offered_models_its_llama_cpp_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_string_lossy().into_owned();
+        let found = recommend(iphone(5.5), folder, None, Purpose::Chat).unwrap();
+        let best = &found.models[0];
+        assert_eq!(best.problem, None, "{best:?}");
+        assert!(!best.on_device && !best.files.is_empty());
+        assert!(best.path.ends_with(&best.files[0].name));
+        assert!(best.files[0].url.starts_with("https://huggingface.co/"));
+        assert_eq!(best.download_bytes, best.bytes);
+        assert!(best.settings.context <= 32768);
+        assert!([4, 8, 16].contains(&best.settings.cache_bits));
+        // Nothing the phone couldn't hold.
+        assert!(found.models.iter().all(|model| model.problem.is_none()));
+    }
+
+    #[test]
+    fn a_list_from_elsewhere_must_be_one() {
+        assert!(check_list(b"<html>".to_vec()).is_err());
+        let list = include_bytes!("../../anvil-setup/src/first_run/models.json");
+        assert!(check_list(list.to_vec()).is_ok());
+    }
+
+    #[test]
+    fn a_download_is_whole_only_with_its_size_and_checksum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("model.gguf");
+        std::fs::write(&path, b"GGUF").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let digest = Sha256::digest(b"GGUF");
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let file = ModelFile {
+            name: "model.gguf".into(),
+            url: String::new(),
+            bytes: 4,
+            sha256: hex.to_uppercase(),
+        };
+        assert!(file_is_whole(path.clone(), file.clone()));
+        let other = ModelFile {
+            sha256: "0".repeat(64),
+            ..file.clone()
+        };
+        assert!(!file_is_whole(path.clone(), other));
+        let longer = ModelFile {
+            bytes: 5,
+            ..file.clone()
+        };
+        assert!(!file_is_whole(path, longer));
+        assert!(!file_is_whole("/nowhere/model.gguf".into(), file));
+    }
+
+    /// With a real model, as the app uses it: set ANVIL_TEST_MODEL to a small
+    /// chat model's GGUF file.
+    #[test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    fn a_model_replies_as_the_app_asks() {
+        #[derive(Default)]
+        struct Heard(std::sync::Mutex<String>);
+        impl ReplyListener for Arc<Heard> {
+            fn text(&self, piece: String) {
+                self.0.lock().unwrap().push_str(&piece);
+            }
+            fn thinking(&self, _: String) {}
+        }
+        let path = std::env::var("ANVIL_TEST_MODEL").unwrap();
+        let settings = LoadSettings {
+            context: 2048,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        assert_eq!(model.details().context, 2048);
+        let heard = Arc::new(Heard::default());
+        let question = ChatMessage {
+            role: Role::User,
+            text: "What is the capital of France?".into(),
+        };
+        let options = ReplyOptions {
+            max_tokens: Some(32),
+            temperature: Some(0.0),
+        };
+        let reply = model
+            .reply(
+                vec![question],
+                options,
+                Box::new(Arc::clone(&heard)),
+                Stop::new(),
+            )
+            .unwrap();
+        assert!(reply.text.contains("Paris"), "{reply:?}");
+        assert_eq!(*heard.0.lock().unwrap(), reply.text);
+        // Stopped before it starts: nothing more is written.
+        let stop = Stop::new();
+        stop.stop();
+        let question = ChatMessage {
+            role: Role::User,
+            text: "Count to a hundred.".into(),
+        };
+        let reply = model
+            .reply(
+                vec![question],
+                options,
+                Box::new(Arc::new(Heard::default())),
+                stop,
+            )
+            .unwrap();
+        assert_eq!(reply.finish, Finish::Stopped);
+    }
+
+    #[test]
+    fn waiting_for_another_thread_works() {
+        let (tell, heard) = tokio::sync::oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            tell.send(7).unwrap();
+        });
+        assert_eq!(block_on(heard), Ok(7));
+        thread.join().unwrap();
+    }
+}

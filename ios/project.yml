@@ -1,0 +1,80 @@
+# The Xcode project, for XcodeGen: `xcodegen generate` in this folder, after
+# build-rust.sh. Both are in ios/README.md.
+name: Anvil
+options:
+  bundleIdPrefix: dev.anvil
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Set yours to run it on a phone (Signing & Capabilities in Xcode).
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Anvil:
+    type: application
+    platform: iOS
+    sources:
+      - path: Anvil
+      - path: Generated/swift
+        group: Generated
+    dependencies:
+      - framework: Generated/AnvilMobile.xcframework
+        embed: false
+      # What llama.cpp needs: Rust names them, but a static library can't.
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: Accelerate.framework
+      - sdk: Foundation.framework
+    info:
+      path: Anvil/Info.plist
+      properties:
+        CFBundleDisplayName: Anvil
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Models are files you may want to see, or put there yourself.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+    entitlements:
+      path: Anvil/Anvil.entitlements
+      properties:
+        # More memory for the model: on an 8 GB iPhone about 6 GB, not 3.
+        com.apple.developer.kernel.increased-memory-limit: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.anvil.Anvil
+        # llama.cpp is C++.
+        OTHER_LDFLAGS: -lc++
+        TARGETED_DEVICE_FAMILY: "1,2"
+  AnvilTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AnvilTests
+    dependencies:
+      - target: Anvil
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Anvil:
+    build:
+      targets:
+        Anvil: all
+        AnvilTests: [test]
+    test:
+      targets:
+        - AnvilTests

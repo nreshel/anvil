@@ -12,7 +12,7 @@ use std::path::Path;
 use anvil_llm::Thinking;
 use serde::Deserialize;
 
-use crate::thinking::in_template;
+use crate::template::in_template;
 
 /// What running a model takes. The model list has the same numbers for models
 /// that aren't here yet, from the same sums (`shape_of` in
@@ -79,8 +79,16 @@ pub struct About {
     /// copies often do. llama.cpp then guesses, and the model writes nonsense.
     pub no_template: bool,
     /// It brings its maker's temperature, which llama-server then uses.
+    #[cfg_attr(
+        not(feature = "desktop"),
+        allow(dead_code, reason = "for llama-server")
+    )]
     pub brings_sampling: bool,
     /// How hard it can think, from its template.
+    #[cfg_attr(
+        not(feature = "desktop"),
+        allow(dead_code, reason = "for llama-server")
+    )]
     pub thinking: Thinking,
 }
 
