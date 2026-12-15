@@ -452,6 +452,14 @@ it opens Anvil. The icon's menu says what Anvil is doing, or does next, with **O
 again. Settings → In the background → **Stay in the menu bar** turns it off, and closing the
 window quits, as before.
 
+**What Anvil did on its own.** The page of that name, in the sidebar and in the menu bar's menu,
+lists what Anvil changed without asking you, newest first: what it added to or ticked off in your
+notes and lists, the reminders it set, the scheduled tasks it started (or missed), and the tools
+you said it may always use, each with the message it was for. A change to a note, and a reminder,
+has **Undo**: the note goes back to how it was (one Anvil made goes to `notes/.deleted/`), and the
+reminder is deleted. A note changed again since waits until its newer change is undone. It's kept
+in `~/.anvil/activity.json`, the newest 500.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on

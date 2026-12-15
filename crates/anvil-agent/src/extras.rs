@@ -91,6 +91,8 @@ pub(crate) struct Extras {
     kept: Option<RunningServers>,
     /// The folder they work in.
     folder: PathBuf,
+    /// The message the run is for, for what Anvil did on its own.
+    asked: Option<String>,
 }
 
 /// What one of the assistant's own tools did, as a tool's output.
@@ -132,6 +134,33 @@ pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
 }
 
 impl Extras {
+    /// Keeps what a note tool just changed without asking, with how to
+    /// undo it. `before`: the notes' files before it.
+    fn on_its_own(
+        &self,
+        notes: &Notes,
+        call: &NoteCall,
+        summary: &str,
+        before: &std::collections::BTreeMap<PathBuf, String>,
+    ) {
+        use crate::activity::{Undo, changed};
+
+        let undo = match call {
+            // Only looked, or asked first.
+            NoteCall::ReadNotes { .. } | NoteCall::ScheduleTask { .. } => return,
+            NoteCall::SetReminder { .. } => {
+                let newest = notes.reminders().all().into_iter().map(|one| one.id).max();
+                newest.map(Undo::Reminder)
+            }
+            NoteCall::AddToList { .. } | NoteCall::CheckOff { .. } | NoteCall::WriteNote { .. } => {
+                Some(Undo::Notes(changed(before, &notes.snapshot())))
+            }
+        };
+        if let Err(error) = notes.activity().add(summary, self.asked.as_deref(), undo) {
+            tracing::warn!(%error, "what Anvil did on its own isn't kept");
+        }
+    }
+
     /// Starts the plugins' servers, all at once, and takes their tools. One
     /// that's waiting in `kept` from an earlier run is taken back instead.
     ///
@@ -378,6 +407,13 @@ impl Extras {
     /// Lets the assistant read, add to and tick off your notes and lists.
     pub(crate) fn offer_notes(&mut self, notes: Option<Notes>) {
         self.notes = notes;
+    }
+
+    /// The message the run is for: what Anvil changes without asking is
+    /// kept with it.
+    pub(crate) fn asked(&mut self, task: &str) {
+        let first = task.lines().find(|line| !line.trim().is_empty());
+        self.asked = first.map(|line| line.trim().chars().take(200).collect());
     }
 
     /// Lets the assistant find your files, and read one if you agree.
@@ -733,6 +769,7 @@ impl Extras {
             }
             ToolCall::Note(call) => {
                 let notes = self.notes.as_ref()?;
+                let before = notes.snapshot();
                 let done = match call {
                     NoteCall::AddToList { list, items } => notes.add_to_list(list, items),
                     NoteCall::CheckOff { list, items } => notes.check_off(list, items),
@@ -754,6 +791,9 @@ impl Extras {
                         notes.schedules().set(task, *repeat, time, date, days, &now)
                     }
                 };
+                if let Ok((summary, _)) = &done {
+                    self.on_its_own(notes, call, summary, &before);
+                }
                 return Some(match done {
                     Ok((summary, text)) => Ok(ToolOutput {
                         summary,

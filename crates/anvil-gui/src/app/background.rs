@@ -70,6 +70,10 @@ impl App {
             match chosen() {
                 Some(Choice::Open) => self.show(ctx),
                 Some(Choice::Quit) => self.leave(ctx),
+                Some(Choice::Activity) => {
+                    self.show(ctx);
+                    self.show_activity();
+                }
                 None => {}
             }
         }

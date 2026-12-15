@@ -1925,3 +1925,84 @@ fn closing_the_window_hides_it_and_scheduled_tasks_still_start() {
     close_window(&mut h);
     assert!(!h.state().hidden());
 }
+
+#[test]
+fn what_anvil_did_on_its_own_is_listed_and_can_be_undone() {
+    use anvil_agent::activity::{Undo, changed};
+    use anvil_agent::{Notes, seconds_now};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notes = Notes::at(home.path());
+    let activity = notes.activity();
+    let items = |list: &[&str]| list.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+    // As the assistant does it.
+    for added in ["Milk", "Eggs"] {
+        let before = notes.snapshot();
+        let (summary, _) = notes.add_to_list("Groceries", &items(&[added])).unwrap();
+        let undo = Undo::Notes(changed(&before, &notes.snapshot()));
+        let asked = format!("Put {} on my list", added.to_lowercase());
+        activity.add(&summary, Some(&asked), Some(undo)).unwrap();
+    }
+    let reminder = notes
+        .reminders()
+        .add("Call mum", seconds_now() + 3600)
+        .unwrap();
+    let undo = Some(Undo::Reminder(reminder.id));
+    activity
+        .add("Reminder set for today at 20:00: Call mum", None, undo)
+        .unwrap();
+
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().notes = Some(notes.clone());
+    h.state_mut().set_developer(false);
+    frames(&mut h, 3);
+    // Started on its own, and a tool you said always to: kept too.
+    h.state_mut().did(
+        "Started “Plan my week”, as scheduled every Monday at 09:00",
+        None,
+    );
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let own = app.own.clone();
+    let play = crate::demo::play;
+    let mut task = Task::start("File the bug", own, None, play, &app.handle, &ctx);
+    task.alone
+        .push("Used Create issue from github, as you said it always may".into());
+    app.tasks.push(task);
+    frames(&mut h, 2);
+    h.state_mut().tasks[0].stop();
+
+    h.get_by_role_and_label(Role::Button, "What Anvil did")
+        .click();
+    frames(&mut h, 3);
+    h.get_by_label("What Anvil did on its own");
+    h.get_by_label("Used Create issue from github, as you said it always may");
+    h.get_by_label("For “File the bug”");
+    h.get_by_label("Started “Plan my week”, as scheduled every Monday at 09:00");
+    h.get_by_label("For “Put eggs on my list”");
+    picture(&mut h, "what-anvil-did");
+
+    // The older change to the list waits for the newer one.
+    let older = h.get_by_role_and_label(Role::Button, "Undo: Started the list Groceries: Milk");
+    assert!(older.accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Undo: Added to Groceries: Eggs")
+        .click();
+    frames(&mut h, 3);
+    assert_eq!(notes.find("Groceries").unwrap().body, "- [ ] Milk");
+    h.get_by_role_and_label(Role::Button, "Undo: Started the list Groceries: Milk")
+        .click();
+    frames(&mut h, 3);
+    assert!(notes.find("Groceries").is_none());
+    h.get_by_role_and_label(
+        Role::Button,
+        "Undo: Reminder set for today at 20:00: Call mum",
+    )
+    .click();
+    frames(&mut h, 3);
+    assert!(notes.reminders().all().is_empty());
+    assert_eq!(h.query_all_by_label("Undone").count(), 3);
+    assert!(h.query_by_label("Undo").is_none(), "nothing else can be");
+}

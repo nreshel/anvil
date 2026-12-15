@@ -957,6 +957,16 @@ async fn the_assistant_keeps_your_lists_without_asking() {
     );
     assert!(run.told(1).contains("Groceries:\n- [ ] Milk\n- [ ] Eggs"));
     assert_eq!(notes.find("Groceries").unwrap().items(), (2, 2));
+    // Done without asking: kept, with the message, to undo.
+    let done = notes.activity().all();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(
+        done[0].asked.as_deref(),
+        Some("Put milk and eggs on my shopping")
+    );
+    // Anvil made the list: undone, it's in the bin.
+    notes.activity().undo(done[0].id).unwrap();
+    assert!(notes.find("Groceries").is_none());
 }
 
 #[tokio::test]
@@ -1008,6 +1018,11 @@ async fn the_assistant_sets_a_reminder_from_a_local_time() {
     let set = notes.reminders().all();
     assert_eq!(set.len(), 1);
     assert_eq!(set[0].text, "Call mum");
+    let done = notes.activity().all();
+    assert_eq!(
+        done[0].undo,
+        Some(crate::activity::Undo::Reminder(set[0].id))
+    );
 }
 
 #[tokio::test]
@@ -1053,6 +1068,8 @@ async fn the_assistant_schedules_a_task_when_you_agree() {
     let all = notes.schedules().all();
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].when(), "every Monday at 09:00");
+    // You were asked: it's not something Anvil did on its own.
+    assert!(notes.activity().all().is_empty());
     assert!(all[0].next.is_some());
 
     // Said no to: nothing is scheduled.

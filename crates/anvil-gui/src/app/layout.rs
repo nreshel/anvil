@@ -291,6 +291,7 @@ impl App {
             .show(ui, |ui| {
                 if !self.prefs.developer {
                     self.notes_link(ui);
+                    self.activity_link(ui);
                 }
                 self.plugin_link(ui);
                 ui.horizontal(|ui| {

@@ -15,6 +15,7 @@
 //! ```
 
 mod action;
+pub mod activity;
 mod agent;
 mod check;
 mod event;
@@ -36,6 +37,7 @@ mod sort;
 mod tests;
 
 pub use action::{Action, Finish, Plan, arguments, describe, describe_call};
+pub use activity::{Activity, Done};
 pub use agent::{Agent, AgentError, Approval, Events, Router, Settings};
 /// Re-exported: callers fill it in `Settings` without naming anvil-context.
 pub use anvil_context::MapSettings;

@@ -32,6 +32,14 @@ pub(super) struct Reminding {
     asked: bool,
 }
 
+impl Reminding {
+    /// Reminder `id` is gone: macOS doesn't have it anymore.
+    #[cfg(target_os = "macos")]
+    pub(super) fn forget(&mut self, id: u64) {
+        self.handed.remove(&id);
+    }
+}
+
 /// What you did to a reminder.
 enum Act {
     Done(u64),
@@ -40,6 +48,11 @@ enum Act {
 }
 
 impl App {
+    /// Reads the reminders again in the next frame: they changed.
+    pub(super) fn reminding_again(&mut self) {
+        self.reminding.read = None;
+    }
+
     /// Reads the reminders, at most once a second, and wakes the window when
     /// the next one is due.
     pub(super) fn check_reminders(&mut self, ctx: &egui::Context) {

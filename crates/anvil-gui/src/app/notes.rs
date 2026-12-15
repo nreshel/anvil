@@ -42,19 +42,21 @@ impl App {
     /// Opens the Notes page, with the notes as they are now.
     pub(super) fn show_notes(&mut self) {
         self.plugins.open = false;
+        self.activity_page.open = false;
         self.notes_page.open = true;
         self.notes_page.editing = None;
         self.notes_page.deleting = None;
         self.reload_notes();
     }
 
-    fn reload_notes(&mut self) {
+    pub(super) fn reload_notes(&mut self) {
         self.notes_page.shown = self.notes.as_ref().map(Notes::all).unwrap_or_default();
     }
 
     /// The link to it, in the sidebar's foot.
     pub(super) fn notes_link(&mut self, ui: &mut Ui) {
-        let (link, ()) = widgets::row(ui, self.notes_page.open, 30.0, "Notes", |ui| {
+        let open = self.notes_page.open && !self.activity_page.open;
+        let (link, ()) = widgets::row(ui, open, 30.0, "Notes", |ui| {
             let t = theme::of(ui);
             widgets::icon(ui, Icon::File, 15.0, t.text_2);
             ui.label("Notes");
@@ -65,6 +67,10 @@ impl App {
     }
 
     pub(super) fn notes_page(&mut self, ui: &mut Ui) {
+        if self.activity_page.open {
+            self.activity_page(ui);
+            return;
+        }
         let t = theme::of(ui);
         let Some(notes) = self.notes.clone() else {
             ui.label("Anvil can't find your home folder, so it has nowhere to keep notes.");

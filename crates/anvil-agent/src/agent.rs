@@ -420,6 +420,7 @@ impl<B: Backend> Agent<B> {
             cancel,
         )
         .await;
+        self.extras.asked(&asked);
         let texts = (asked.as_str(), self.conversation.as_str());
         self.extras
             .offer_plugins(self.store.take(), texts, !writable);

@@ -96,6 +96,9 @@ pub struct Task {
     pub view: crate::view::ThreadView,
     /// Started by the scheduled task with this id, not by you.
     pub scheduled: Option<u64>,
+    /// What it did without asking, because you said always, not yet kept
+    /// in what Anvil did on its own.
+    pub alone: Vec<String>,
     /// What its notifications said already.
     pub told: crate::app::Told,
 }
@@ -154,6 +157,7 @@ impl Task {
             view: Default::default(),
             draft: Draft::default(),
             scheduled: None,
+            alone: Vec::new(),
             told: Default::default(),
         }
     }
@@ -265,6 +269,7 @@ impl Task {
             view: Default::default(),
             draft: saved.draft,
             scheduled: None,
+            alone: Vec::new(),
             told: Default::default(),
         }
     }
@@ -439,20 +444,28 @@ impl Task {
             Some(Item::Approval {
                 command: Some(command),
                 ..
-            }) if always.commands.contains(command) => Some("command"),
+            }) if always.commands.contains(command) => {
+                Some(("command", format!("Ran `{command}`")))
+            }
             Some(Item::Approval {
-                about: About::Tool { key, .. },
+                about: About::Tool {
+                    key, title, plugin, ..
+                },
                 ..
-            }) if always.tools.contains(key) => Some("tool"),
+            }) if always.tools.contains(key) => {
+                Some(("tool", format!("Used {title} from {plugin}")))
+            }
             _ => None,
         };
         match (pending, allowed) {
-            (Pending::Approval(answer), Some(what)) => {
+            (Pending::Approval(answer), Some((what, done))) => {
                 let _ = answer.send(true);
                 self.thread.answered(true, "");
                 self.thread.items.push(Item::Note(format!(
                     "Allowed: you said always for this {what}."
                 )));
+                self.alone
+                    .push(format!("{done}, as you said it always may"));
             }
             (pending, _) => self.pending = Some(pending),
         }

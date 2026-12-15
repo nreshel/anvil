@@ -52,6 +52,11 @@ impl App {
                 if let Err(error) = schedules.missed(due.id) {
                     tracing::warn!(%error, "a missed scheduled task");
                 }
+                let what = format!(
+                    "Didn't start “{}”: it was due while Anvil wasn't open",
+                    due.task
+                );
+                self.did(&what, None);
                 continue;
             }
             if self.busy() {
@@ -64,11 +69,17 @@ impl App {
                 ));
                 break;
             }
-            if let Err(error) = self.start_scheduled(&due, ctx) {
-                self.error = Some(format!(
-                    "Anvil couldn't start the scheduled task \"{}\": {error:#}",
-                    due.task
-                ));
+            match self.start_scheduled(&due, ctx) {
+                Ok(()) => {
+                    let what = format!("Started “{}”, as scheduled {}", due.task, due.when());
+                    self.did(&what, None);
+                }
+                Err(error) => {
+                    self.error = Some(format!(
+                        "Anvil couldn't start the scheduled task \"{}\": {error:#}",
+                        due.task
+                    ));
+                }
             }
             break;
         }

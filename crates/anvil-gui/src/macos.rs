@@ -73,6 +73,7 @@ pub mod menu_bar {
     pub enum Choice {
         Open = 1,
         Quit = 2,
+        Activity = 3,
     }
 
     /// What you chose in a menu since the last time this was asked.
@@ -80,6 +81,7 @@ pub mod menu_bar {
         match CHOSEN.swap(0, Ordering::SeqCst) {
             1 => Some(Choice::Open),
             2 => Some(Choice::Quit),
+            3 => Some(Choice::Activity),
             _ => None,
         }
     }
@@ -108,6 +110,11 @@ pub mod menu_bar {
             #[unsafe(method(quitAnvil:))]
             fn quit_anvil(&self, _sender: Option<&AnyObject>) {
                 choose(Choice::Quit);
+            }
+
+            #[unsafe(method(showActivity:))]
+            fn show_activity(&self, _sender: Option<&AnyObject>) {
+                choose(Choice::Activity);
             }
         }
 
@@ -194,6 +201,8 @@ pub mod menu_bar {
             menu.addItem(&NSMenuItem::separatorItem(main_thread));
             let open = Some(sel!(openAnvil:));
             menu.addItem(&entry(main_thread, "Open Anvil", open, &target));
+            let activity = Some(sel!(showActivity:));
+            menu.addItem(&entry(main_thread, "What Anvil Did…", activity, &target));
             let quit = Some(sel!(quitAnvil:));
             menu.addItem(&entry(main_thread, "Quit Anvil", quit, &target));
             item.setMenu(Some(&menu));

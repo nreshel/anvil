@@ -5,6 +5,7 @@
 //! rewrite or delete them, on the Notes page; a deleted one goes to
 //! `notes/.deleted/`.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -230,10 +231,35 @@ impl Notes {
     /// Moves `note` to `.deleted/` in the notes' folder, where it can be
     /// found again.
     pub fn delete(&self, note: &Note) -> io::Result<()> {
+        self.throw_away(&note.path)
+    }
+
+    /// Moves the note's file at `path` to `.deleted/`. One of the same name
+    /// there is replaced.
+    pub fn throw_away(&self, path: &Path) -> io::Result<()> {
         let bin = self.folder.join(".deleted");
         std::fs::create_dir_all(&bin)?;
-        let name = note.path.file_name().unwrap_or_default();
-        std::fs::rename(&note.path, bin.join(name))
+        let name = path.file_name().unwrap_or_default();
+        std::fs::rename(path, bin.join(name))
+    }
+
+    /// Each note's file, and what's in it: what a change changed is told
+    /// by two of these.
+    pub fn snapshot(&self) -> BTreeMap<PathBuf, String> {
+        let Ok(entries) = std::fs::read_dir(&self.folder) else {
+            return BTreeMap::new();
+        };
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+            .filter_map(|path| Some((path.clone(), std::fs::read_to_string(&path).ok()?)))
+            .collect()
+    }
+
+    /// What Anvil did on its own, kept next to the notes.
+    pub fn activity(&self) -> crate::Activity {
+        crate::Activity::at(&self.home)
     }
 
     /// The names of all of them, for the assistant's system prompt.

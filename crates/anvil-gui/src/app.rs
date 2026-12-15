@@ -11,6 +11,7 @@
 
 pub use background::Told;
 pub use drafts::Draft;
+mod activity;
 mod background;
 mod dialogs;
 mod drafts;
@@ -283,6 +284,8 @@ pub struct App {
     /// Your email account, as Settings sets it up.
     email_setup: email::Setup,
     notes_page: notes::NotesPage,
+    /// What Anvil did on its own, as its page shows it.
+    activity_page: activity::ActivityPage,
     /// The reminders that are due, and those to come.
     reminding: reminders::Reminding,
     scheduling: schedules::Scheduling,
@@ -446,6 +449,7 @@ impl App {
             calendar: if cfg!(test) { None } else { Calendar::mac() },
             email_setup: Default::default(),
             notes_page: Default::default(),
+            activity_page: Default::default(),
             reminding: Default::default(),
             scheduling: Default::default(),
             config,
@@ -1431,6 +1435,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.background(ctx);
         self.poll();
+        self.keep_what_chats_did();
         self.closing(ctx);
         self.check_reminders(ctx);
         self.check_schedules(ctx);
