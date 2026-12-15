@@ -1,0 +1,24 @@
+[package]
+name = "anvil-engine"
+description = "Runs a model inside Anvil's own process with llama.cpp: for phones, where no server program may run"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anvil-llm.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+# llama.cpp, built from source by cmake. "common" brings JSON schema → grammar.
+llama-cpp-2 = { workspace = true, default-features = false, features = ["common"] }
+
+# On a Mac, iPhone and iPad the GPU runs it, through Metal.
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+llama-cpp-2 = { workspace = true, default-features = false, features = ["common", "metal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
+
+[lints]
+workspace = true

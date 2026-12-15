@@ -61,6 +61,9 @@ regex = "1.13.2"
 # A plugin may only run the script you allowed. Its SHA-256 says whether it's still the
 # same one; std's hash isn't made to resist someone trying to fool it.
 sha2 = "0.11.3"
+# llama.cpp in Anvil's own process (anvil-engine), where no server program may
+# run: iPhone and iPad. Built from source by cmake.
+llama-cpp-2 = { version = "0.1.161", default-features = false }
 # The Model Context Protocol, from its makers: talks to tool servers (plugins' and web
 # search), both the 2026 protocol and the older one most servers still speak. `reqwest`
 # brings TLS (rustls), for servers on the web.
@@ -128,6 +131,7 @@ egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }
 # Our own crates, so members can depend on each other by name.
 anvil-agent = { path = "crates/anvil-agent" }
 anvil-config = { path = "crates/anvil-config" }
+anvil-engine = { path = "crates/anvil-engine" }
 anvil-context = { path = "crates/anvil-context" }
 anvil-eval = { path = "crates/anvil-eval" }
 anvil-sandbox = { path = "crates/anvil-sandbox" }

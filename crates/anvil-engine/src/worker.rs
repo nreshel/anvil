@@ -1,0 +1,456 @@
+//! The model's own thread: loads the context, then answers one request at a
+//! time.
+
+use std::num::NonZeroU32;
+use std::os::raw::c_int;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use anvil_llm::{
+    ChatRequest, ChatResponse, FinishReason, LlmError, Output, Role, Sampling, Stats, StreamEvent,
+};
+use llama_cpp_2::context::LlamaContext;
+use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use llama_cpp_2::token::LlamaToken;
+
+use crate::think::ThinkSplitter;
+use crate::{Cache, EngineError, Job, Settings, Update, tools};
+
+/// llama.cpp's `llama_flash_attn_type`. A cache in fewer than 16 bits needs
+/// flash attention for its values; otherwise llama.cpp decides.
+const FLASH_ATTENTION_AUTO: c_int = -1;
+const FLASH_ATTENTION_ON: c_int = 1;
+
+/// What llama-server samples with when it isn't told: the same here, so a model
+/// answers alike on a computer and on a phone.
+const TEMPERATURE: f32 = 0.8;
+const TOP_P: f32 = 0.95;
+const TOP_K: i32 = 40;
+const MIN_P: f32 = 0.05;
+
+pub(crate) fn load_model(
+    backend: &LlamaBackend,
+    path: &Path,
+    settings: &Settings,
+) -> Result<LlamaModel, EngineError> {
+    let params = LlamaModelParams::default()
+        .with_n_gpu_layers(settings.gpu_layers.unwrap_or(u32::MAX))
+        .with_use_mmap(true);
+    let mut params = std::pin::pin!(params);
+    if settings.experts_in_file {
+        params.as_mut().add_cpu_moe_override();
+    }
+    LlamaModel::load_from_file(backend, path, &params).map_err(|error| EngineError::Load {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    })
+}
+
+fn context_params(settings: &Settings) -> LlamaContextParams {
+    let kind = match settings.cache {
+        Cache::Full => KvCacheType::F16,
+        Cache::Q8 => KvCacheType::Q8_0,
+        Cache::Q4 => KvCacheType::Q4_0,
+    };
+    let flash = if settings.cache == Cache::Full {
+        FLASH_ATTENTION_AUTO
+    } else {
+        FLASH_ATTENTION_ON
+    };
+    let mut params = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(settings.ctx))
+        .with_n_batch(settings.batch)
+        .with_n_ubatch(settings.batch)
+        .with_type_k(kind)
+        .with_type_v(kind)
+        .with_flash_attention_policy(flash);
+    if let Some(threads) = settings.threads {
+        let threads = c_int::try_from(threads).unwrap_or(c_int::MAX);
+        params = params.with_n_threads(threads).with_n_threads_batch(threads);
+    }
+    params
+}
+
+/// The thread's whole life: the context, then requests until the engine is
+/// dropped. `ready` gets the context's size, or why there is none.
+pub(crate) fn run(
+    backend: &LlamaBackend,
+    model: &LlamaModel,
+    settings: &Settings,
+    inbox: &Receiver<Job>,
+    ready: &Sender<Result<u32, EngineError>>,
+) {
+    let template = match model.chat_template(None) {
+        Ok(template) => template,
+        Err(_) => {
+            let _ = ready.send(Err(EngineError::NoTemplate));
+            return;
+        }
+    };
+    let mut ctx = match model.new_context(backend, context_params(settings)) {
+        Ok(ctx) => ctx,
+        Err(error) => {
+            let _ = ready.send(Err(EngineError::Backend(error.to_string())));
+            return;
+        }
+    };
+    let _ = ready.send(Ok(ctx.n_ctx()));
+    let mut turn = Turn {
+        model,
+        template: &template,
+        cached: Vec::new(),
+    };
+    while let Ok(job) = inbox.recv() {
+        let result = turn.answer(&mut ctx, &job);
+        if result.is_err() {
+            // Whatever the model remembers may be half of something now.
+            ctx.clear_kv_cache();
+            turn.cached.clear();
+        }
+        let _ = job.updates.send(Update::Done(result));
+    }
+}
+
+fn failed(what: &str, error: impl std::fmt::Display) -> LlmError {
+    LlmError::Server(format!("{what}: {error}"))
+}
+
+/// What carries over from one request to the next.
+struct Turn<'a> {
+    model: &'a LlamaModel,
+    template: &'a LlamaChatTemplate,
+    /// The tokens in the model's memory, from the start.
+    cached: Vec<LlamaToken>,
+}
+
+/// The reply as it's written.
+#[derive(Default)]
+struct Reply {
+    content: String,
+    reasoning: String,
+}
+
+impl Reply {
+    fn take(&mut self, events: Vec<StreamEvent>, job: &Job) {
+        for event in events {
+            match &event {
+                StreamEvent::Content(text) => self.content.push_str(text),
+                StreamEvent::Reasoning(text) => self.reasoning.push_str(text),
+            }
+            let _ = job.updates.send(Update::Event(event));
+        }
+    }
+}
+
+impl Turn<'_> {
+    fn answer(&mut self, ctx: &mut LlamaContext<'_>, job: &Job) -> Result<ChatResponse, LlmError> {
+        let started = Instant::now();
+        let request = &job.request;
+        let (messages, schema) = prepare(request)?;
+        let messages = messages
+            .into_iter()
+            .map(|(role, content)| LlamaChatMessage::new(role.into(), content))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| failed("a message can't be read", error))?;
+        let prompt = self
+            .model
+            .apply_chat_template(self.template, &messages, true)
+            .map_err(|error| failed("the chat template failed", error))?;
+        let vocab = self.model.vocab();
+        let tokens = vocab.tokenize(prompt.as_bytes(), true, true);
+        let room = ctx.n_ctx() as usize;
+        if tokens.is_empty() || tokens.len() >= room {
+            return Err(LlmError::Server(format!(
+                "the conversation is {} tokens, and the model was set up for {room}",
+                tokens.len()
+            )));
+        }
+
+        // What the model still remembers from the last request needn't be read
+        // again. At least the last token is, for what comes after it.
+        let mut kept = common_prefix(&self.cached, &tokens).min(tokens.len() - 1);
+        let removed = u32::try_from(kept)
+            .ok()
+            .and_then(|from| ctx.clear_kv_cache_seq(Some(0), Some(from), None).ok());
+        if removed != Some(true) {
+            // Some models (recurrent ones) can't forget only the end.
+            ctx.clear_kv_cache();
+            kept = 0;
+        }
+        self.cached.truncate(kept);
+
+        let size = (ctx.n_batch() as usize).max(1);
+        let mut batch = LlamaBatch::new(size, 1);
+        for (number, chunk) in tokens[kept..].chunks(size).enumerate() {
+            if job.cancel.is_cancelled() {
+                return Ok(stopped(
+                    FinishReason::Cancelled,
+                    Reply::default(),
+                    tokens.len(),
+                    kept,
+                    0,
+                    None,
+                    started,
+                ));
+            }
+            batch.clear();
+            for (index, token) in chunk.iter().enumerate() {
+                let position = kept + number * size + index;
+                let last = position == tokens.len() - 1;
+                batch
+                    .add(*token, position_of(position)?, &[0], last)
+                    .map_err(|error| failed("the prompt doesn't fit a batch", error))?;
+            }
+            ctx.decode(&mut batch)
+                .map_err(|error| failed("reading the prompt failed", error))?;
+            self.cached.extend_from_slice(chunk);
+        }
+
+        let grammar = match &schema {
+            Some(schema) => Some(
+                llama_cpp_2::json_schema_to_grammar(&schema.to_string())
+                    .map_err(|error| failed("the reply's schema can't be a grammar", error))?,
+            ),
+            None => None,
+        };
+        let mut sampler = sampler(self.model, &request.sampling, grammar.as_deref())?;
+        let most = request.max_tokens.map_or(usize::MAX, |most| most as usize);
+        let mut splitter = ThinkSplitter::new(ThinkSplitter::opened_by(&prompt));
+        let mut reply = Reply::default();
+        let mut pending = Vec::new();
+        let mut written = 0;
+        let mut first = None;
+        let writing = Instant::now();
+        let mut position = tokens.len();
+        let finish = loop {
+            if job.cancel.is_cancelled() {
+                break FinishReason::Cancelled;
+            }
+            if written >= most || position >= room {
+                break FinishReason::Length;
+            }
+            let token = sampler.sample(ctx, batch.n_tokens() - 1);
+            if vocab.is_eog(token) {
+                break FinishReason::Stop;
+            }
+            written += 1;
+            pending.extend(vocab.token_to_piece(token, false, None));
+            let text = whole_characters(&mut pending);
+            if !text.is_empty() {
+                first.get_or_insert_with(|| started.elapsed());
+                reply.take(splitter.push(&text), job);
+            }
+            batch.clear();
+            batch
+                .add(token, position_of(position)?, &[0], true)
+                .map_err(|error| failed("a token doesn't fit a batch", error))?;
+            ctx.decode(&mut batch)
+                .map_err(|error| failed("writing the reply failed", error))?;
+            self.cached.push(token);
+            position += 1;
+        };
+        let rest = String::from_utf8_lossy(&pending).into_owned();
+        reply.take(splitter.push(&rest), job);
+        reply.take(splitter.finish(), job);
+        let seconds = writing.elapsed().as_secs_f64();
+        let speed = (written > 0 && seconds > 0.0).then(|| written as f64 / seconds);
+        let mut response = stopped(finish, reply, tokens.len(), kept, written, first, started);
+        response.stats.tokens_per_second = speed;
+        if let Output::ToolCall(_) = request.output
+            && response.finish == FinishReason::Stop
+        {
+            let call = tools::parse(&response.content).map_err(LlmError::BadResponse)?;
+            response.tool_calls = vec![call];
+            response.content.clear();
+            response.finish = FinishReason::ToolCalls;
+        }
+        Ok(response)
+    }
+}
+
+fn position_of(position: usize) -> Result<i32, LlmError> {
+    i32::try_from(position).map_err(|error| failed("the context is too long", error))
+}
+
+fn stopped(
+    finish: FinishReason,
+    reply: Reply,
+    prompt: usize,
+    kept: usize,
+    written: usize,
+    first: Option<Duration>,
+    started: Instant,
+) -> ChatResponse {
+    let count = |n: usize| u32::try_from(n).ok();
+    ChatResponse {
+        content: reply.content,
+        reasoning: reply.reasoning,
+        tool_calls: Vec::new(),
+        finish,
+        stats: Stats {
+            prompt_tokens: count(prompt),
+            cached_tokens: count(kept),
+            generated_tokens: count(written),
+            tokens_per_second: None,
+            time_to_first_token: first,
+            elapsed: started.elapsed(),
+        },
+    }
+}
+
+/// One message for the chat template: who said it, and what.
+type Said = (&'static str, String);
+
+/// The conversation as the chat template takes it, and the schema the reply
+/// must fit, if any.
+fn prepare(request: &ChatRequest) -> Result<(Vec<Said>, Option<serde_json::Value>), LlmError> {
+    let mut messages: Vec<Said> = request
+        .messages
+        .iter()
+        .map(|message| {
+            let role = match message.role {
+                Role::System => "system",
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            (role, message.content.clone())
+        })
+        .collect();
+    let schema = match &request.output {
+        Output::Text => None,
+        Output::Json { schema, .. } => Some(schema.clone()),
+        Output::ToolCall(specs) => {
+            if specs.is_empty() {
+                return Err(LlmError::Server(
+                    "a tool call needs at least one tool".into(),
+                ));
+            }
+            let told = tools::instructions(specs);
+            match messages.first_mut() {
+                Some(("system", text)) => {
+                    text.push_str("\n\n");
+                    text.push_str(&told);
+                }
+                _ => messages.insert(0, ("system", told)),
+            }
+            Some(tools::schema(specs))
+        }
+    };
+    Ok((messages, schema))
+}
+
+fn sampler(
+    model: &LlamaModel,
+    sampling: &Sampling,
+    grammar: Option<&str>,
+) -> Result<LlamaSampler, LlmError> {
+    let mut chain = Vec::new();
+    if let Some(grammar) = grammar {
+        chain.push(
+            LlamaSampler::grammar(model, grammar, "root")
+                .map_err(|error| failed("the grammar can't be used", error))?,
+        );
+    }
+    let temperature = sampling.temperature.unwrap_or(TEMPERATURE);
+    if temperature <= 0.0 {
+        chain.push(LlamaSampler::greedy());
+    } else {
+        chain.extend([
+            LlamaSampler::top_k(TOP_K),
+            LlamaSampler::top_p(sampling.top_p.unwrap_or(TOP_P), 1),
+            LlamaSampler::min_p(MIN_P, 1),
+            LlamaSampler::temp(temperature),
+            LlamaSampler::dist(seed()),
+        ]);
+    }
+    Ok(LlamaSampler::chain_simple(chain))
+}
+
+fn seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos())
+}
+
+/// How many tokens two lists start with in common.
+pub(crate) fn common_prefix(a: &[LlamaToken], b: &[LlamaToken]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// The complete characters at the start of `bytes`, taken out of it. A token
+/// can end in the middle of a character (an emoji, say); the rest comes with
+/// the next one.
+pub(crate) fn whole_characters(bytes: &mut Vec<u8>) -> String {
+    let valid = match std::str::from_utf8(bytes) {
+        Ok(text) => text.len(),
+        // Not the start of a character that's coming: bytes that aren't text.
+        Err(error) if error.error_len().is_some() => {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            bytes.clear();
+            return text;
+        }
+        Err(error) => error.valid_up_to(),
+    };
+    let rest = bytes.split_off(valid);
+    String::from_utf8(std::mem::replace(bytes, rest)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anvil_llm::{Message, ToolSpec};
+
+    #[test]
+    fn a_character_split_between_tokens_waits_for_its_end() {
+        let smile = "🙂".as_bytes();
+        let mut bytes = b"ok ".to_vec();
+        bytes.extend_from_slice(&smile[..2]);
+        assert_eq!(whole_characters(&mut bytes), "ok ");
+        assert_eq!(bytes, &smile[..2]);
+        bytes.extend_from_slice(&smile[2..]);
+        assert_eq!(whole_characters(&mut bytes), "🙂");
+        assert!(bytes.is_empty());
+        let mut broken = vec![b'a', 0xff, b'b'];
+        assert_eq!(whole_characters(&mut broken), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn the_same_start_is_remembered() {
+        let tokens = |ids: &[i32]| ids.iter().copied().map(LlamaToken).collect::<Vec<_>>();
+        assert_eq!(
+            common_prefix(&tokens(&[1, 2, 3]), &tokens(&[1, 2, 4, 5])),
+            2
+        );
+        assert_eq!(common_prefix(&[], &tokens(&[1])), 0);
+    }
+
+    #[test]
+    fn tools_are_described_in_the_system_message() {
+        let tool = ToolSpec {
+            name: "read".into(),
+            description: "Reads a file".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        };
+        let request = ChatRequest {
+            messages: vec![Message::system("Be brief."), Message::user("Open a.rs")],
+            output: Output::ToolCall(vec![tool]),
+            ..Default::default()
+        };
+        let (messages, schema) = prepare(&request).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].1.starts_with("Be brief.") && messages[0].1.contains("- read:"));
+        assert_eq!(schema.unwrap()["properties"]["name"]["const"], "read");
+        let request = ChatRequest {
+            messages: vec![Message::user("hi")],
+            output: Output::ToolCall(Vec::new()),
+            ..Default::default()
+        };
+        assert!(prepare(&request).is_err());
+    }
+}
