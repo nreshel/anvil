@@ -29,7 +29,8 @@ say "Finding your Apple team"
 # The teams of the Apple IDs in Xcode > Settings > Accounts.
 teams() {
     for key in IDEProvisioningTeamByIdentifier IDEProvisioningTeams; do
-        defaults read com.apple.dt.Xcode "$key" 2>/dev/null |
+        # Missing until you add an account.
+        { defaults read com.apple.dt.Xcode "$key" 2>/dev/null || true; } |
             sed -n 's/.*teamID = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p'
     done | awk '!seen[$0]++'
 }
