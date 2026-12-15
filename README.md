@@ -65,8 +65,15 @@ Anvil remembers your recent projects.
 
 ## Set up a model
 
-On a computer without a model, Anvil opens **Set up a local model** when it starts. It's
-always under **Settings → Models**. Choose **General chat** or **Coding**, and setup:
+On a computer without a model, Anvil opens **Set up Anvil** when it starts. It's always
+under **Settings → Models**. Without Developer mode it speaks plainly: it asks what you want
+help with (**Everyday things** or **Code**), recommends a model with its download size and
+how quickly it replies, and has **Download and set up**. **Show details** shows what follows:
+the computer, the scores, the files and the settings. Once a model passes, **Anvil is ready**
+offers a few ideas to start with; one puts its words in the message box.
+
+In Developer mode it's **Set up a local model**, with the details. Choose **General chat** or
+**Coding**, and setup:
 
 1. **Looks at the computer**: RAM, the GPU's free memory and free disk space. A model
    that fits on the GPU needs little RAM, so both count.

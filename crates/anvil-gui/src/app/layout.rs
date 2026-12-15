@@ -36,7 +36,7 @@ const IDEAS: [&str; 4] = [
     "Add a test for ",
 ];
 /// The same, for the everyday assistant.
-const EVERYDAY_IDEAS: [&str; 4] = [
+pub(super) const EVERYDAY_IDEAS: [&str; 4] = [
     "Help me plan my week",
     "Make a packing list for ",
     "Write an email that says ",
