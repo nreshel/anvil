@@ -43,17 +43,30 @@ if ! command -v xcodegen >/dev/null; then
 fi
 
 say "Finding your Apple team"
-# The teams of the Apple IDs in Xcode > Settings > Accounts.
+# The teams of the Apple IDs in Xcode > Settings > Apple Accounts.
 teams() {
-    for key in IDEProvisioningTeamByIdentifier IDEProvisioningTeams; do
-        # Missing until you add an account.
-        { defaults read com.apple.dt.Xcode "$key" 2>/dev/null || true; } |
-            sed -n 's/.*teamID = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p'
-    done | awk '!seen[$0]++'
+    {
+        # What Xcode keeps about them, under whichever name this Xcode uses.
+        { defaults read com.apple.dt.Xcode 2>/dev/null || true; } |
+            sed -n 's/.*[Tt]eam[Ii][Dd]"* = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p'
+        # The team of each signing certificate Xcode made: its OU.
+        { security find-certificate -a -c "Apple Development" -p 2>/dev/null || true; } |
+            /usr/bin/python3 -c '
+import re, subprocess, sys
+for pem in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", sys.stdin.read(), re.S):
+    subject = subprocess.run(["openssl", "x509", "-noout", "-subject"], input=pem,
+                             capture_output=True, text=True).stdout
+    found = re.search(r"OU\s*=\s*([A-Z0-9]{10})\b", subject)
+    if found:
+        print(found.group(1))
+'
+    } | awk '!seen[$0]++'
 }
 team=${ANVIL_TEAM:-$(teams | sed -n 1p)}
-[ -n "$team" ] || stop "Add your Apple ID in Xcode > Settings > Accounts (a free one will do), then run
-  this again. Or set ANVIL_TEAM to your team ID."
+[ -n "$team" ] || stop "No Apple team found. In Xcode > Settings > Apple Accounts (Accounts in older
+  Xcode), add your Apple ID if it isn't there (a free one will do). Then select it, click
+  Manage Certificates, click + and choose Apple Development, and run this again.
+  Or set ANVIL_TEAM to your team ID."
 others=$(teams | grep -vx "$team" | tr '\n' ' ' || true)
 echo "Team $team${others:+ (also: $others- set ANVIL_TEAM to use another)}"
 # Unique to your team: another team may have registered dev.anvil.Anvil.

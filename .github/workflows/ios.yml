@@ -97,5 +97,5 @@ jobs:
             [ "$code" -ne 0 ] && grep -q "$stop" "$RUNNER_TEMP/install.log" ||
               { echo "::error::It didn't stop at: $stop"; exit 1; }
           }
-          stop="Add your Apple ID" stops env
+          stop="No Apple team found" stops env
           stop="No iPhone or iPad found" stops env ANVIL_TEAM=ABCDE12345
