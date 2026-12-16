@@ -151,7 +151,15 @@ app=ios/build/Build/Products/Release-iphoneos/Anvil.app
 [ -d "$app" ] || stop "The build made no app: see ios/build/xcodebuild.log"
 
 say "Installing it on $name"
-xcrun devicectl device install app --device "$udid" "$app"
+if ! xcrun devicectl device install app --device "$udid" "$app" 2>&1 | tee ios/build/install.log; then
+    if grep -q "maximum number of installed apps" ios/build/install.log; then
+        stop "A free Apple ID can have only 3 apps of yours on a phone at once, and $name
+  has 3 already: they're listed above. Delete one you no longer need from the phone,
+  then run this again (the build is kept, so it's quick). A paid Apple Developer
+  account has no such limit."
+    fi
+    stop "Installing failed: what Xcode said is above, and in ios/build/install.log."
+fi
 
 say "Opening it"
 if ! xcrun devicectl device process launch --device "$udid" "$bundle"; then
