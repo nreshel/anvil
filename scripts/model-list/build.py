@@ -8,16 +8,24 @@ nothing but Python, and no account: everything it reads is public.
 1. Hugging Face says which models the known labs published, which of them have
    GGUF files from a publisher we trust, and each file's size and SHA-256.
 2. Arena, where people vote for the better of two answers, says how good the
-   models are. It ranks few small models, so the standard test results on
-   Hugging Face's model pages fill that gap.
+   models are: with its style control, so that a longer answer with more
+   headings doesn't win votes by that alone. It ranks few small models, so the
+   standard test results on Hugging Face's model pages fill that gap, the
+   newest tests among them: maths contests held after the models were made
+   (AIME and HMMT 2026) can't have been learned by heart.
 3. Every source has its own scale. Each is fitted to the one of Arena's main
    board with the models both of them rank, and a source that agrees less with
-   it counts for less. The results on the model pages mostly come from the
-   model's own maker, so they're also held against what models of that size and
-   age usually manage.
+   it counts for less. So does a rating with few votes yet: Arena says how sure
+   it is, and an unsure rating is weighed against what the model's page claims.
+   The results on the model pages mostly come from the model's own maker, so
+   they're also held against what models of that size and age usually manage.
 
 LiveBench was tried too. Its results may be reused, but on 2026-12-10 it agreed
 too little with Arena (0.15 of 1) and had four models that fit a home computer.
+On 2026-12-16 these were looked at and left out: Aider's and SWE-bench's own
+leaderboards (last results in October 2025 and February 2026, no model that fits
+a home computer), SWE-Arena (23 models, too few votes to tell them apart) and
+Artificial Analysis (its terms don't allow reusing its results).
 
 How a model fits a computer isn't decided here: Anvil does that, on the
 computer. Nothing about anyone's computer is sent anywhere.
@@ -101,6 +109,13 @@ CARD_TESTS = {
     ("SWE-bench/SWE-bench_Verified", "swe_bench_%_resolved"): "swe_bench",
     ("ScaleAI/SWE-bench_Pro", "SWE_Bench_Pro"): "swe_bench_pro",
     ("harborframework/terminal-bench-2.1", "terminalbench_2_1"): "terminal_bench",
+    ("harborframework/terminal-bench-2.0", "terminalbench_2"): "terminal_bench_2_0",
+    ("SWE-bench/SWE-bench_Multilingual", "swe_bench_multilingual_%_resolved"): "swe_bench_multilingual",
+    ("datacurve/deep-swe", "deep_swe"): "deep_swe",
+    ("hkust-nlp/Toolathlon", "toolathlon_verified"): "toolathlon",
+    ("allenai/IFBench_test", "prompt_level_loose"): "ifbench",
+    ("MathArena/aime_2026", "MathArena/aime_2026"): "aime_2026",
+    ("MathArena/hmmt_feb_2026", "MathArena/hmmt_feb_2026"): "hmmt_2026",
 }
 # What a model page may say a model for talking to does. Not saying is allowed.
 TALKS = {None, "text-generation", "image-text-to-text", "any-to-any"}
@@ -111,12 +126,15 @@ NOT_REUSABLE = "artificialanalysis"
 # What each purpose is judged by: those who test every model themselves, the
 # first one being the scale of all others, and the results on model pages.
 JUDGES = {
-    "chat": (["arena_text"], ["gpqa", "mmlu_pro", "hle"]),
+    "chat": (["arena_text"], ["gpqa", "mmlu_pro", "hle", "ifbench", "aime_2026", "hmmt_2026"]),
     "coding": (
         ["arena_coding", "arena_webdev", "arena_agent"],
-        ["swe_bench", "swe_bench_pro", "terminal_bench"],
+        [
+            "swe_bench", "swe_bench_pro", "swe_bench_multilingual", "terminal_bench", "terminal_bench_2_0",
+            "deep_swe", "toolathlon",
+        ],
     ),
-}
+}  # fmt: skip
 SHOWN_AS = {
     "arena_text": "Arena",
     "arena_coding": "Arena",
@@ -128,7 +146,18 @@ SHOWN_AS = {
     "swe_bench": "SWE-bench",
     "swe_bench_pro": "SWE-bench Pro",
     "terminal_bench": "Terminal-Bench",
+    "terminal_bench_2_0": "Terminal-Bench",
+    "swe_bench_multilingual": "SWE-bench Multilingual",
+    "deep_swe": "Deep-SWE",
+    "toolathlon": "Toolathlon",
+    "ifbench": "IFBench",
+    "aime_2026": "AIME 2026",
+    "hmmt_2026": "HMMT 2026",
 }
+# How sure a rating with many votes is, in points: about one standard error.
+# An Arena rating with fewer votes counts for less beside other sources
+# (1 / (1 + (its error / SURE)^2)), and never for more.
+SURE = 4.0
 # Below this many models in common, a fit is luck.
 ENOUGH = 8
 
@@ -172,8 +201,9 @@ def hub_models(query, pages, sort="downloads"):
 
 
 def arena(board):
-    """One Arena leaderboard: {category: {name: rating}}."""
-    ratings, offset, total = {}, 0, 1
+    """One Arena leaderboard: ({category: {name: rating}}, {category: {name:
+    its standard error}})."""
+    ratings, errors, offset, total = {}, {}, 0, 1
     while offset < total:
         page = fetch_json(
             "https://datasets-server.huggingface.co/rows"
@@ -189,8 +219,15 @@ def arena(board):
             # once. What it can do is its best.
             names = ratings.setdefault(row["category"], {})
             key = same_name(row["model_name"])
-            names[key] = max(value, names.get(key, value))
-    return ratings
+            if key in names and names[key] >= value:
+                continue
+            names[key] = value
+            # The interval is a 95% one: two standard errors either way.
+            lower = row.get("rating_lower", row.get("score_ci_lower"))
+            upper = row.get("rating_upper", row.get("score_ci_upper"))
+            if lower is not None and upper is not None:
+                errors.setdefault(row["category"], {})[key] = max(upper - lower, 0) / 3.92
+    return ratings, errors
 
 
 # --- Names ------------------------------------------------------------------
@@ -255,12 +292,18 @@ def line(pairs):
     return slope, mean_y - slope * mean_x, both**2 / (spread_x * spread_y)
 
 
-def on_one_scale(tables, judges, scale):
-    """{name: score}, the judges' average on the scale of the table `scale`."""
+def on_one_scale(tables, judges, scale, errors=None):
+    """{name: (score, judges, error)}: the judges' average on the scale of the
+    table `scale`. A judge counts by how well it agrees with the scale, and a
+    result by how sure its judge is of it (`errors`: {judge: {name: standard
+    error}}, on the judge's own scale). `error` is the result's standard error,
+    or None where no judge said."""
+    errors = errors or {}
     lowest, highest = min(scale.values()), max(scale.values())
     found = {}
     for judge in judges:
         table = tables[judge]
+        own = errors.get(judge, {})
         slope, start, weight = 1.0, 0.0, 1.0
         if table is not scale:
             pairs = [(table[name], scale[name]) for name in table if name in scale]
@@ -274,14 +317,19 @@ def on_one_scale(tables, judges, scale):
                 continue
         for name, value in table.items():
             score = min(max(slope * value + start, lowest), highest)
-            found.setdefault(name, []).append((score, weight, judge))
-    return {
-        name: (
-            sum(score * weight for score, weight, _ in scores) / sum(weight for _, weight, _ in scores),
-            [judge for _, _, judge in scores],
+            error = slope * own[name] if name in own else None
+            sure = 1.0 if error is None else 1 / (1 + (error / SURE) ** 2)
+            found.setdefault(name, []).append((score, weight * sure, judge, error))
+    combined = {}
+    for name, scores in found.items():
+        total = sum(weight for _, weight, _, _ in scores)
+        said = [error for _, _, _, error in scores if error is not None]
+        combined[name] = (
+            sum(score * weight for score, weight, _, _ in scores) / total,
+            [judge for _, _, judge, _ in scores],
+            min(said) if said else None,
         )
-        for name, scores in found.items()
-    }
+    return combined
 
 
 def least_squares(rows, targets):
@@ -327,15 +375,18 @@ def weigh_claims(ranked, claimed, facts):
     those and a rank: {name: points}.
 
     A maker picks the tests and the settings. A small model that claims the
-    results of a large one is usually not as good as a large one."""
+    results of a large one is usually not as good as a large one.
+
+    Also gives back how far off such a guess usually is: None with nothing
+    to learn from."""
     both = [name for name in claimed if name in ranked and name in facts]
     if len(both) < 2 * ENOUGH:
-        return {}
+        return {}, None
     # Numbers near 1, so that the sums lose no precision.
     mean = statistics.mean(claimed[name][0] for name in both)
     rows = {
         name: [1.0, (points - mean) / 100, facts[name].size, facts[name].age]
-        for name, (points, _) in claimed.items()
+        for name, (points, *_) in claimed.items()
         if name in facts
     }
     weights = least_squares([rows[name] for name in both], [ranked[name][0] for name in both])
@@ -348,7 +399,26 @@ def weigh_claims(ranked, claimed, facts):
     # A guess gets the low end of what it could be. Twice as low for a lab
     # nobody ranks: nothing says how its claims hold up.
     known = {facts[name].lab for name in ranked if name in facts}
-    return {name: points - error * (1 if facts[name].lab in known else 2) for name, points in guess.items()}
+    guesses = {name: points - error * (1 if facts[name].lab in known else 2) for name, points in guess.items()}
+    return guesses, error
+
+
+def unsure_with_claims(ranked, guess, error):
+    """`ranked`, where a rating has few votes yet, moved towards what the
+    model's page claims: each counts by how sure it is (the inverse of its
+    variance). A rating with many votes hardly moves."""
+    if not error:
+        return ranked
+    # From the mean distance to a standard deviation, for a normal spread.
+    claim_variance = (1.25 * error) ** 2
+    moved = dict(ranked)
+    for name, (points, judges, rated) in ranked.items():
+        if name not in guess or rated is None:
+            continue
+        rating_variance = max(rated, SURE / 2) ** 2
+        share = rating_variance / (rating_variance + claim_variance)
+        moved[name] = (points + share * (guess[name] - points), judges, rated)
+    return moved
 
 
 def weigh_facts(ranked, facts):
@@ -373,19 +443,22 @@ def weigh_facts(ranked, facts):
     return {name: points - error * (2 if facts[name].lab in known else 3) for name, points in guess.items()}
 
 
-def quality(tables, facts):
-    """{purpose: {name: (points, judges, True if those rank every model themselves)}}"""
+def quality(tables, facts, errors=None):
+    """{purpose: {name: (points, judges, True if those rank every model themselves)}}.
+    `errors`: how sure the judges that rank every model are of each rating,
+    as `on_one_scale` takes them."""
     scores = {}
     for purpose, (independent, pages) in JUDGES.items():
         print(purpose)
         scale = tables[independent[0]]
-        ranked = on_one_scale(tables, independent, scale)
+        ranked = on_one_scale(tables, independent, scale, errors)
         claimed = on_one_scale(tables, pages, scale)
-        guess = weigh_claims(ranked, claimed, facts)
+        guess, error = weigh_claims(ranked, claimed, facts)
+        ranked = unsure_with_claims(ranked, guess, error)
         # Neither a rank nor a result: an estimate, with nobody to name.
         scores[purpose] = {name: (points, [], False) for name, points in weigh_facts(ranked, facts).items()}
         scores[purpose] |= {name: (points, claimed[name][1], False) for name, points in guess.items()}
-        scores[purpose] |= {name: (points, judges, True) for name, (points, judges) in ranked.items()}
+        scores[purpose] |= {name: (points, judges, True) for name, (points, judges, _) in ranked.items()}
     # No coding test? Then how well it chats says what to expect.
     chat, coding = scores["chat"], scores["coding"]
     slope, start, agreement = line([(chat[name][0], coding[name][0]) for name in chat if name in coding])
@@ -795,23 +868,33 @@ def build():
         for sort, pages in (("downloads", 5), ("createdAt", 2))
         for repo in hub_models(f"author={publisher}&filter=gguf&{expand}", pages=pages, sort=sort)
     }.values()
-    text = arena("text")
+    # With style control: what an answer says, not how long it is.
+    text, text_errors = arena("text_style_control")
+    webdev, webdev_errors = arena("webdev")
+    agent, agent_errors = arena("agent")
     tables = {
         "arena_text": text["overall"],
         "arena_coding": text["coding"],
-        "arena_webdev": arena("webdev")["overall"],
-        "arena_agent": arena("agent")["overall"],
+        "arena_webdev": webdev["overall"],
+        "arena_agent": agent["overall"],
+    }
+    errors = {
+        "arena_text": text_errors.get("overall", {}),
+        "arena_coding": text_errors.get("coding", {}),
+        "arena_webdev": webdev_errors.get("overall", {}),
+        "arena_agent": agent_errors.get("overall", {}),
     }
     ids = [model["id"] for model in labs.values()]
-    for table in tables.values():
+    for judge, table in tables.items():
         matched(table, ids)
+        matched(errors[judge], ids)
     for test in CARD_TESTS.values():
         tables[test] = {}
     for model in labs.values():
         for test, value in card_results(model).items():
             tables[test][same_name(model["id"])] = value
     facts = facts_of(labs.values())
-    scores = quality(tables, facts)
+    scores = quality(tables, facts, errors)
     runnable = set(json.loads(RUNTIMES.read_text(encoding="utf-8"))["architectures"])
 
     models = []
@@ -833,7 +916,7 @@ def build():
         "schema": 1,
         "built": today,
         "sources": [
-            {"name": "Arena", "url": f"{HUB}/datasets/{ARENA}", "license": "CC BY 4.0"},
+            {"name": "Arena, with style control", "url": f"{HUB}/datasets/{ARENA}", "license": "CC BY 4.0"},
             {"name": "Hugging Face model pages", "url": HUB},
         ],
         "models": models,

@@ -103,11 +103,75 @@ class Scores(unittest.TestCase):
         for name, lab, size in [("small", "known", 1), ("large", "known", 6), ("stranger", "new", 6)]:
             facts[name] = build.Facts(lab, size, 1)
             claimed[name] = (1250, ["test"])
-        guess = build.weigh_claims(ranked, claimed, facts)
+        guess, error = build.weigh_claims(ranked, claimed, facts)
         self.assertAlmostEqual(guess["large"] - guess["small"], 100, places=3)
         self.assertLessEqual(guess["stranger"], guess["large"])
+        self.assertAlmostEqual(error, 0, places=6)
         # With too little to learn from, a claim is worth nothing.
-        self.assertEqual(build.weigh_claims({}, claimed, facts), {})
+        self.assertEqual(build.weigh_claims({}, claimed, facts), ({}, None))
+
+    def test_a_rating_with_few_votes_counts_for_less(self):
+        coding = {f"m{i}": 1000 + 10 * i for i in range(20)}
+        agent = dict(coding)
+        coding["new"], agent["new"] = 1300, 1100
+        errors = {"coding": {name: build.SURE for name in coding} | {"new": 10 * build.SURE}}
+        found = build.on_one_scale({"coding": coding, "agent": agent}, ["coding", "agent"], coding, errors)
+        # The agent board, sure of itself, counts far more than a rating
+        # with a tenth of the usual votes.
+        self.assertLess(found["new"][0], 1150)
+        self.assertEqual(found["new"][2], 10 * build.SURE)
+        self.assertAlmostEqual(found["m3"][0], 1030, delta=10)
+        self.assertEqual(found["m3"][2], build.SURE)
+        # Without its errors, the rating counts as much as the agent board.
+        alike = build.on_one_scale({"coding": coding, "agent": agent}, ["coding", "agent"], coding)
+        self.assertGreater(alike["new"][0], 1150)
+        self.assertIsNone(alike["new"][2])
+
+    def test_every_source_comes_together(self):
+        facts, tables = {}, {"arena_text": {}, "arena_coding": {}, "arena_webdev": {}, "arena_agent": {}}
+        for test in build.CARD_TESTS.values():
+            tables[test] = {}
+        for i in range(60):
+            name, size, age = f"m{i}", i % 7, (i % 5) / 4
+            facts[name] = build.Facts("known", size, age)
+            points = 1100 + 20 * size + 30 * age + (i % 3)
+            if i < 40:
+                tables["arena_text"][name] = tables["arena_coding"][name] = points
+            tables["gpqa"][name] = points / 20
+            tables["swe_bench"][name] = points / 25
+        errors = {"arena_text": {name: 30.0 for name in tables["arena_text"]}}
+        scores = build.quality(tables, facts, errors)
+        for purpose in ("chat", "coding"):
+            self.assertEqual(len(scores[purpose]), 60)
+            self.assertTrue(scores[purpose]["m1"][2])
+            self.assertFalse(scores[purpose]["m50"][2])
+
+    def test_an_unsure_rating_moves_towards_the_claims(self):
+        ranked = {"sure": (1300, ["arena"], build.SURE), "unsure": (1300, ["arena"], 40.0), "no": (1300, [], None)}
+        guess = {"sure": 1200, "unsure": 1200, "no": 1200}
+        moved = build.unsure_with_claims(ranked, guess, 32.0)
+        self.assertGreater(moved["sure"][0], 1298)
+        # Equally unsure of both: halfway.
+        self.assertAlmostEqual(moved["unsure"][0], 1250)
+        self.assertEqual(moved["no"][0], 1300)
+        self.assertEqual(build.unsure_with_claims(ranked, guess, None), ranked)
+
+    def test_arena_keeps_the_best_rating_and_how_sure_it_is(self):
+        rows = [
+            {"model_name": "Model (low)", "category": "overall", "rating": 1200, "rating_lower": 1190, "rating_upper": 1210},
+            {"model_name": "Model (high)", "category": "overall", "rating": 1250, "rating_lower": 1210.8, "rating_upper": 1289.2},
+            {"model_name": "Agent", "category": "overall", "score": 1100, "score_ci_lower": 1096, "score_ci_upper": 1104},
+            {"model_name": "Unrated", "category": "overall"},
+        ]
+        page = {"num_rows_total": len(rows), "rows": [{"row": row} for row in rows]}
+        fetch, build.fetch_json = build.fetch_json, lambda url: page
+        try:
+            ratings, errors = build.arena("text")
+        finally:
+            build.fetch_json = fetch
+        self.assertEqual(ratings["overall"], {"model": 1250, "agent": 1100})
+        self.assertAlmostEqual(errors["overall"]["model"], 20)
+        self.assertAlmostEqual(errors["overall"]["agent"], 8 / 3.92)
 
 
 class Files(unittest.TestCase):
