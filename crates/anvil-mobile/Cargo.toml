@@ -16,6 +16,9 @@ anvil-agent.workspace = true
 anvil-engine.workspace = true
 anvil-llm.workspace = true
 anvil-tools.workspace = true
+# Plugins' tool servers on the web, which the phone can reach.
+anvil-mcp.workspace = true
+serde_json.workspace = true
 # Only the model list and the tuner: no llama-server, no agent.
 anvil-setup = { path = "../anvil-setup", default-features = false }
 sha2.workspace = true

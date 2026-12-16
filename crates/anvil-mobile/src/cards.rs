@@ -6,7 +6,7 @@
 //! view.rs: `finished`, `headline`, `wanted`, `split_meta`), so a step reads
 //! the same on both.
 
-use anvil_agent::{AgentEvent, describe_call};
+use anvil_agent::{AgentEvent, ServerNews, describe_call};
 use anvil_tools::{ExtraCall, MemoryCall, ToolCall, WebCall};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -114,6 +114,7 @@ impl Cards {
                 state: CardState::Done,
             })],
             AgentEvent::Problem(problem) => vec![self.note(problem, CardState::Failed)],
+            AgentEvent::Server(news) => vec![self.server(news)],
             AgentEvent::Done(outcome) => {
                 let mut changed = self.settle();
                 // The plan is done when the task is.
@@ -160,16 +161,67 @@ impl Cards {
         })
     }
 
+    /// A plugin's tool server: connecting, then ready or not, on one card,
+    /// as the desktop's line for it.
+    fn server(&mut self, news: &ServerNews) -> usize {
+        let (server, verb, meta, detail, state) = match news {
+            ServerNews::Starting { server } => (
+                server,
+                "Connecting to",
+                String::new(),
+                String::new(),
+                CardState::Running,
+            ),
+            ServerNews::Ready { server, tools } => (
+                server,
+                "Connected to",
+                match tools.len() {
+                    1 => "1 tool".into(),
+                    n => format!("{n} tools"),
+                },
+                tools.join("\n"),
+                CardState::Done,
+            ),
+            ServerNews::Failed { server, why } => (
+                server,
+                "Couldn't connect to",
+                String::new(),
+                why.clone(),
+                CardState::Failed,
+            ),
+        };
+        let card = Card {
+            tool: "server".into(),
+            verb: verb.into(),
+            rest: server.clone(),
+            meta,
+            detail,
+            state,
+        };
+        let connecting = self.all.iter().rposition(|card| {
+            card.tool == "server" && card.rest == *server && card.state == CardState::Running
+        });
+        match connecting {
+            Some(index) => {
+                self.running[index].clone_from(&card.verb);
+                self.all[index] = card;
+                index
+            }
+            None => self.push(card),
+        }
+    }
+
     fn push(&mut self, card: Card) -> usize {
         self.running.push(card.verb.clone());
         self.all.push(card);
         self.all.len() - 1
     }
 
+    /// The call that runs: not the plan, nor a server while it connects.
     fn running(&self) -> Option<usize> {
-        self.all
-            .iter()
-            .rposition(|card| card.state == CardState::Running && card.tool != "plan")
+        self.all.iter().rposition(|card| {
+            card.state == CardState::Running && !matches!(card.tool.as_str(), "plan" | "server")
+        })
     }
 
     fn position(&self, state: CardState) -> Option<usize> {
@@ -192,7 +244,8 @@ impl Cards {
     fn settle(&mut self) -> Vec<usize> {
         let mut changed = Vec::new();
         for (index, card) in self.all.iter_mut().enumerate() {
-            if card.state == CardState::Running && card.tool != "plan" {
+            if card.state == CardState::Running && !matches!(card.tool.as_str(), "plan" | "server")
+            {
                 card.state = CardState::Failed;
                 card.meta = "not run".into();
                 changed.push(index);
@@ -399,6 +452,55 @@ mod tests {
         );
         assert_eq!(cards.all[0].state, CardState::Done);
         assert_eq!(cards.all[0].detail, "1 fn main() {}");
+    }
+
+    #[test]
+    fn a_server_connects_on_one_card_while_calls_go_on() {
+        let mut cards = Cards::default();
+        let news = |news| AgentEvent::Server(news);
+        cards.hear(&news(ServerNews::Starting {
+            server: "deepwiki".into(),
+        }));
+        cards.hear(&news(ServerNews::Starting {
+            server: "docs".into(),
+        }));
+        assert_eq!(shown(&cards.all[0]), ["Connecting to", "deepwiki", ""]);
+        // A call's result is the call's, not a connecting server's, and
+        // the next step doesn't call the servers "not run".
+        cards.hear(&step(read()));
+        let output = ToolOutput {
+            summary: "Read src/lib.rs, lines 1-9 of 9".into(),
+            text: String::new(),
+            exit_code: None,
+        };
+        let result = AgentEvent::ToolResult {
+            call: read(),
+            result: Ok(output),
+        };
+        assert_eq!(cards.hear(&result), [2]);
+        cards.hear(&step(read()));
+        assert_eq!(cards.all[0].state, CardState::Running);
+        assert_eq!(cards.all[1].state, CardState::Running);
+        let tools = vec!["Ask question".into(), "Read wiki".into()];
+        assert_eq!(
+            cards.hear(&news(ServerNews::Ready {
+                server: "deepwiki".into(),
+                tools,
+            })),
+            [0]
+        );
+        assert_eq!(
+            shown(&cards.all[0]),
+            ["Connected to", "deepwiki", "2 tools"]
+        );
+        assert_eq!(cards.all[0].state, CardState::Done);
+        cards.hear(&news(ServerNews::Failed {
+            server: "docs".into(),
+            why: "it didn't answer".into(),
+        }));
+        assert_eq!(cards.all[1].verb, "Couldn't connect to");
+        assert_eq!(cards.all[1].detail, "it didn't answer");
+        assert_eq!(cards.all.len(), 4);
     }
 
     #[test]

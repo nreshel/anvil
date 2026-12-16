@@ -69,8 +69,17 @@ struct PluginsView: View {
     @State private var making = false
     @State private var problem: String?
     @State private var added: String?
+    /// A suggested server that takes keys: they're asked for first.
+    @State private var adding: ServerSuggestion?
 
     private var shelf: PluginShelf { library.chat.plugins }
+
+    /// The desktop's suggested tool servers that are sites, less those on
+    /// the phone already: read again when the plugins change.
+    private var suggested: [ServerSuggestion] {
+        let have = Set(shelf.all.map(\.name))
+        return suggestedServers(folder: Folders.anvil.path).filter { !have.contains($0.id) }
+    }
 
     /// Whether `problem` is on screen.
     private var failed: Binding<Bool> {
@@ -118,6 +127,17 @@ struct PluginsView: View {
                             PluginCard(plugin: plugin)
                         }
                     }
+                    if !suggested.isEmpty {
+                        SectionLabel(text: "Suggested tool servers")
+                            .padding(.top, 6)
+                        Text("Sites that give the model tools. What it sends them goes there, and "
+                            + "it asks you before each use.")
+                            .font(.inter(14))
+                            .foregroundStyle(Anvil.text2)
+                        ForEach(suggested) { server in
+                            ServerCard(server: server) { add(server) }
+                        }
+                    }
                 }
                 .padding(16)
             }
@@ -135,6 +155,12 @@ struct PluginsView: View {
             .sheet(isPresented: $making) {
                 MakePlugin { name in
                     added = "Made \(name). It's on."
+                }
+            }
+            .sheet(item: $adding) { server in
+                AddServer(server: server) {
+                    shelf.refresh()
+                    added = "Added \(server.name). Try: \(server.example)"
                 }
             }
             .alert("That didn't work", isPresented: failed) {
@@ -160,6 +186,21 @@ struct PluginsView: View {
         }
         .frame(maxWidth: .infinity)
         .card(padding: 20, radius: 10)
+    }
+
+    /// One with no keys is added at once; one with keys asks for them.
+    private func add(_ server: ServerSuggestion) {
+        guard server.keys.isEmpty else {
+            adding = server
+            return
+        }
+        do {
+            _ = try addServer(folder: Folders.anvil.path, id: server.id, keys: [:])
+            shelf.refresh()
+            added = "Added \(server.name). Try: \(server.example)"
+        } catch {
+            problem = message(error)
+        }
     }
 
     private func install(_ picked: Result<URL, Error>) {
@@ -200,6 +241,10 @@ struct PluginCard: View {
         }
         if plugin.always {
             parts.append("adds to every message")
+        }
+        if !plugin.sites.isEmpty {
+            let hosts = plugin.sites.map { URLComponents(string: $0)?.host ?? $0 }
+            parts.append("tools from " + hosts.joined(separator: ", "))
         }
         return parts.isEmpty ? "Nothing the phone uses" : parts.joined(separator: " · ")
     }
@@ -255,6 +300,118 @@ struct PluginCard: View {
             }
         } message: {
             Text("Its files go from this device. Anything you made with it stays.")
+        }
+    }
+}
+
+extension ServerSuggestion: Identifiable {}
+
+/// A tool server Anvil suggests: what it's for, and Add.
+struct ServerCard: View {
+    let server: ServerSuggestion
+    let add: () -> Void
+
+    /// The key it can't do without, if any.
+    private var needs: String? {
+        server.keys.first { !$0.optional }.map { "Needs your \($0.label.lowercased())." }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Label(server.name, systemImage: "globe")
+                    .font(.inter(17, semibold: true))
+                    .labelStyle(AccentIcon())
+                Spacer()
+                Button("Add", action: add)
+                    .buttonStyle(SecondaryButton())
+                    .accessibilityLabel("Add \(server.name)")
+            }
+            Text(server.about).font(.inter(15)).foregroundStyle(Anvil.text2)
+            if let note = server.note {
+                Text(note).font(.inter(13)).foregroundStyle(Anvil.text3)
+            }
+            if let needs {
+                Text(needs).font(.inter(13)).foregroundStyle(Anvil.text3)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(padding: 14, radius: 10)
+    }
+}
+
+/// Adding a suggested server that takes keys: each one, where to get it,
+/// and what's for.
+struct AddServer: View {
+    @Environment(\.dismiss) private var dismiss
+    let server: ServerSuggestion
+    let added: () -> Void
+    @State private var keys: [String: String] = [:]
+    @State private var problem: String?
+
+    /// Every key it can't do without has something in it.
+    private var ready: Bool {
+        server.keys.allSatisfy { key in
+            key.optional || !(keys[key.name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(server.about)
+                    if let page = URL(string: server.page) {
+                        Link("Its page", destination: page)
+                    }
+                }
+                .listRowBackground(Anvil.surface)
+                ForEach(server.keys, id: \.name) { key in
+                    let text = Binding(get: { keys[key.name] ?? "" }, set: { keys[key.name] = $0 })
+                    Section {
+                        if key.secret {
+                            SecureField(key.label, text: text)
+                        } else {
+                            TextField(key.label, text: text)
+                        }
+                        if let link = URL(string: key.link) {
+                            Link("Get one", destination: link)
+                        }
+                    } header: {
+                        SectionLabel(text: key.optional ? "\(key.label), if you like" : key.label)
+                    } footer: {
+                        Text(key.how + " It stays in this iPhone's keychain.")
+                    }
+                    .listRowBackground(Anvil.surface)
+                }
+                if let problem {
+                    Text(problem).foregroundStyle(Anvil.bad)
+                        .listRowBackground(Anvil.surface)
+                }
+            }
+            .anvilForm()
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle("Add \(server.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") { add() }.disabled(!ready)
+                }
+            }
+        }
+    }
+
+    private func add() {
+        do {
+            _ = try addServer(folder: Folders.anvil.path, id: server.id, keys: keys)
+            added()
+            dismiss()
+        } catch {
+            problem = message(error)
         }
     }
 }

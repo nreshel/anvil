@@ -1,13 +1,18 @@
 //! Plugins on the phone, as on a computer (anvil-agent's plugins): their
-//! skills, the commands you type as `/name`, and what they add to every
-//! message. They're kept in the app's folder, in `plugins`. Hooks and tool
-//! servers start programs, which iOS lets no app do: those parts are left
-//! out, and the Plugins screen says so.
+//! skills, the commands you type as `/name`, what they add to every message,
+//! and the tools of their servers on the web. They're kept in the app's
+//! folder, in `plugins`. Hooks and the tool servers that are programs start
+//! programs, which iOS lets no app do: those parts are left out, and the
+//! Plugins screen says so.
+//!
+//! Your answers about their sites are kept in `plugin-choices.json`, as the
+//! desktop keeps them in its settings, and their keys in the keychain.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
-use anvil_agent::{Origin, Plugin, Store, look_in_folder};
+use anvil_agent::{Choice, HookRequest, Origin, Plugin, Store, Wants, catalog, look_in_folder};
+use anvil_mcp::Connection;
 
 use crate::{MobileError, failed};
 
@@ -20,6 +25,9 @@ pub struct PluginInfo {
     pub version: Option<String>,
     /// Its skills: how-tos the model picks for itself.
     pub skills: Vec<String>,
+    /// The sites its tools come from: "https://mcp.deepwiki.com/mcp".
+    #[uniffi(default = [])]
+    pub sites: Vec<String>,
     /// What you can type, as `/name`.
     pub commands: Vec<PluginCommand>,
     /// It adds its own text to every message.
@@ -99,9 +107,170 @@ pub fn make_plugin(
     Ok(info(&made))
 }
 
+/// Removes a plugin, its keys, and your answers about it.
 #[uniffi::export]
 pub fn remove_plugin(folder: String, name: String) -> Result<(), MobileError> {
-    store(&folder).remove(&name).map_err(failed)
+    store(&folder).remove(&name).map_err(failed)?;
+    let mut kept = choices(&folder);
+    kept.retain(|key, _| key.split_once(' ').is_none_or(|(plugin, _)| plugin != name));
+    keep(&folder, &kept);
+    Ok(())
+}
+
+/// A tool server on the web that Anvil suggests, as on a computer.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerSuggestion {
+    /// What `add_server` takes; also its plugin's name.
+    pub id: String,
+    pub name: String,
+    /// What it's for, in a sentence.
+    pub about: String,
+    /// Something worth knowing before you add it.
+    pub note: Option<String>,
+    /// Something to ask once it's on.
+    pub example: String,
+    /// Its own page, with the details.
+    pub page: String,
+    pub keys: Vec<ServerKey>,
+    /// It's on the phone already.
+    pub added: bool,
+}
+
+/// A key a tool server takes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerKey {
+    /// What `add_server`'s keys go by: "GITHUB_TOKEN".
+    pub name: String,
+    pub label: String,
+    /// Where you get one, and what to do there.
+    pub link: String,
+    pub how: String,
+    /// It works without, with less.
+    pub optional: bool,
+    /// Hidden as you type it.
+    pub secret: bool,
+}
+
+/// The tool servers Anvil suggests that are on the web: those the phone can
+/// use. Those that are programs need a computer.
+#[uniffi::export]
+pub fn suggested_servers(folder: String) -> Vec<ServerSuggestion> {
+    let store = store(&folder);
+    catalog::entries()
+        .into_iter()
+        .filter(|entry| entry.command().is_none())
+        .map(|entry| ServerSuggestion {
+            added: store.has(&entry.id),
+            keys: entry
+                .keys
+                .iter()
+                .map(|key| ServerKey {
+                    name: key.name.clone(),
+                    label: key.label.clone(),
+                    link: key.link.clone(),
+                    how: key.how.clone(),
+                    optional: key.optional,
+                    secret: key.secret,
+                })
+                .collect(),
+            id: entry.id,
+            name: entry.name,
+            about: entry.about,
+            note: entry.note,
+            example: entry.example,
+            page: entry.page,
+        })
+        .collect()
+}
+
+/// Adds the suggested server `id` as a plugin, with your `keys` (by name)
+/// kept in the keychain. You saw where it goes and said add: it doesn't ask
+/// again before it connects.
+#[uniffi::export]
+pub fn add_server(
+    folder: String,
+    id: String,
+    keys: HashMap<String, String>,
+) -> Result<PluginInfo, MobileError> {
+    let entry = catalog::entries()
+        .into_iter()
+        .find(|entry| entry.id == id && entry.command().is_none())
+        .ok_or_else(|| MobileError::Failed(format!("There's no tool server called {id}.")))?;
+    let keys: BTreeMap<String, String> = keys
+        .into_iter()
+        .map(|(name, key)| (name, key.trim().to_owned()))
+        .filter(|(_, key)| !key.is_empty())
+        .collect();
+    if let Some(key) = entry.missing(&keys).first() {
+        return Err(MobileError::Failed(format!(
+            "{} needs your {}.",
+            entry.name,
+            key.label.to_lowercase()
+        )));
+    }
+    let spec = entry
+        .spec(&entry.id, &[], &keys)
+        .map_err(MobileError::Failed)?;
+    let plugin = store(&folder)
+        .set_up(&entry.id, &entry.about, &[spec], &keys)
+        .map_err(failed)?;
+    let mut kept = choices(&folder);
+    for server in &plugin.servers {
+        let choice = Choice::Allowed(server.fingerprint.clone());
+        kept.insert(plugin.server_key(server), choice);
+    }
+    keep(&folder, &kept);
+    Ok(info(&plugin))
+}
+
+/// A plugin's site asks to give the model its tools, the first time (or
+/// since it changed): `ask` says yes or no, and the answer is kept. Hooks
+/// and programs aren't for a phone: no.
+pub(crate) fn allow(
+    folder: Option<&str>,
+    request: &HookRequest,
+    ask: impl FnOnce(String, String) -> bool,
+) -> bool {
+    if request.wants != Wants::Site {
+        return false;
+    }
+    let yes = ask(
+        "Connect to this site?".into(),
+        format!(
+            "{} gives the model tools from {}. What the model sends them goes there.",
+            request.plugin, request.command
+        ),
+    );
+    if let Some(folder) = folder {
+        let mut kept = choices(folder);
+        let choice = if yes {
+            Choice::Allowed(request.fingerprint.clone())
+        } else {
+            Choice::Denied
+        };
+        kept.insert(request.key.clone(), choice);
+        keep(folder, &kept);
+    }
+    yes
+}
+
+fn choices_file(folder: &str) -> PathBuf {
+    Path::new(folder).join("plugin-choices.json")
+}
+
+/// Your answers about plugins' sites, by `HookRequest::key`.
+fn choices(folder: &str) -> BTreeMap<String, Choice> {
+    std::fs::read_to_string(choices_file(folder))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps your answers. If they can't be written, the next run asks again.
+fn keep(folder: &str, choices: &BTreeMap<String, Choice>) {
+    if let Ok(text) = serde_json::to_string_pretty(choices) {
+        let _ = std::fs::write(choices_file(folder), text);
+    }
 }
 
 /// The plugins that are on, without what the phone can't run, and the store
@@ -123,11 +292,16 @@ pub(crate) fn chosen(
         .filter(|plugin| on.names.contains(&plugin.name))
         .map(|mut plugin| {
             plugin.hooks.clear();
-            plugin.servers.clear();
+            plugin.servers.retain(on_the_web);
             plugin
         })
         .collect();
-    (plugins, BTreeMap::new(), on.adding.then_some(store))
+    (plugins, choices(&on.folder), on.adding.then_some(store))
+}
+
+/// A tool server the phone can reach: a site, not a program.
+fn on_the_web(server: &anvil_agent::ToolServer) -> bool {
+    matches!(server.spec.connection, Connection::Http { .. })
 }
 
 fn info(plugin: &Plugin) -> PluginInfo {
@@ -155,9 +329,9 @@ fn info(plugin: &Plugin) -> PluginInfo {
             "Its {hooks} hooks: they run commands, which iOS lets no app do."
         )),
     }
-    for server in &plugin.servers {
+    for server in plugin.servers.iter().filter(|server| !on_the_web(server)) {
         unused.push(format!(
-            "Its tool server {}: on a computer for now.",
+            "Its tool server {}: it's a program, which iOS lets no app start.",
             server.spec.name
         ));
     }
@@ -170,6 +344,12 @@ fn info(plugin: &Plugin) -> PluginInfo {
             .iter()
             .filter(|skill| skill.offered)
             .map(|skill| skill.name.clone())
+            .collect(),
+        sites: plugin
+            .servers
+            .iter()
+            .filter(|server| on_the_web(server))
+            .map(|server| server.spec.connection.shown())
             .collect(),
         commands,
         always: plugin.always.is_some(),
@@ -240,6 +420,132 @@ mod tests {
         assert!(install_plugins(folder.clone(), from.path().to_string_lossy().into()).is_err());
         remove_plugin(folder.clone(), "spanish-practice".into()).unwrap();
         assert!(plugins(folder).is_empty());
+    }
+
+    #[test]
+    fn a_suggested_server_on_the_web_is_added_and_kept_allowed() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().to_string_lossy().into_owned();
+        let suggested = suggested_servers(folder.clone());
+        let ids: Vec<&str> = suggested.iter().map(|s| s.id.as_str()).collect();
+        // Only sites: the programs need a computer.
+        assert!(
+            ids.contains(&"deepwiki") && ids.contains(&"github"),
+            "{ids:?}"
+        );
+        assert!(
+            !ids.contains(&"time") && !ids.contains(&"filesystem"),
+            "{ids:?}"
+        );
+        let github = suggested.iter().find(|s| s.id == "github").unwrap();
+        assert!(!github.keys[0].optional);
+        let refused = add_server(folder.clone(), "github".into(), HashMap::new());
+        assert!(
+            matches!(&refused, Err(MobileError::Failed(why)) if why.contains("token")),
+            "{refused:?}"
+        );
+
+        let added = add_server(folder.clone(), "deepwiki".into(), HashMap::new()).unwrap();
+        assert_eq!(added.sites, ["https://mcp.deepwiki.com/mcp"]);
+        assert!(added.unused.is_empty(), "{:?}", added.unused);
+        assert!(
+            suggested_servers(folder.clone())
+                .iter()
+                .any(|s| s.id == "deepwiki" && s.added)
+        );
+        let on = PluginsOn {
+            folder: folder.clone(),
+            names: vec!["deepwiki".into()],
+            adding: false,
+        };
+        let (plugins, choices, _) = chosen(Some(&on));
+        let server = &plugins[0].servers[0];
+        // It won't ask before it connects: you said add.
+        assert_eq!(
+            choices.get(&plugins[0].server_key(server)),
+            Some(&Choice::Allowed(server.fingerprint.clone()))
+        );
+        remove_plugin(folder.clone(), "deepwiki".into()).unwrap();
+        assert!(choices_of(&folder).is_empty());
+    }
+
+    fn choices_of(folder: &str) -> BTreeMap<String, Choice> {
+        choices(folder)
+    }
+
+    #[test]
+    fn a_plugin_s_site_is_used_and_its_program_is_not() {
+        let (home, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            from.path().join("plugin.json"),
+            r#"{"name": "two-servers", "description": "Tools."}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            from.path().join(".mcp.json"),
+            r#"{"mcpServers": {
+                "docs": {"type": "http", "url": "https://docs.example.com/mcp"},
+                "clock": {"command": "uvx", "args": ["mcp-server-time"]}
+            }}"#,
+        )
+        .unwrap();
+        let folder = home.path().to_string_lossy().into_owned();
+        install_plugins(folder.clone(), from.path().to_string_lossy().into()).unwrap();
+        let info = &plugins(folder.clone())[0];
+        assert_eq!(info.sites, ["https://docs.example.com/mcp"]);
+        assert!(
+            info.unused.iter().any(|why| why.contains("clock")),
+            "{:?}",
+            info.unused
+        );
+        let on = PluginsOn {
+            folder: folder.clone(),
+            names: vec!["two-servers".into()],
+            adding: false,
+        };
+        let (plugins, choices, _) = chosen(Some(&on));
+        let names: Vec<&str> = plugins[0]
+            .servers
+            .iter()
+            .map(|s| s.spec.name.as_str())
+            .collect();
+        assert_eq!(names, ["docs"]);
+        assert!(choices.is_empty());
+
+        // It asks before it connects, and keeps the answer.
+        let server = &plugins[0].servers[0];
+        let request = HookRequest {
+            plugin: "two-servers".into(),
+            key: plugins[0].server_key(server),
+            fingerprint: server.fingerprint.clone(),
+            when: "when a task starts".into(),
+            command: "https://docs.example.com/mcp".into(),
+            script: None,
+            changed: false,
+            wants: Wants::Site,
+            given: Vec::new(),
+        };
+        let mut asked = Vec::new();
+        assert!(allow(Some(&folder), &request, |question, detail| {
+            asked.push(format!("{question} {detail}"));
+            true
+        }));
+        assert!(asked[0].starts_with("Connect to this site?"), "{asked:?}");
+        assert!(
+            asked[0].contains("https://docs.example.com/mcp"),
+            "{asked:?}"
+        );
+        let (_, choices, _) = chosen(Some(&on));
+        assert_eq!(
+            choices.get(&request.key),
+            Some(&Choice::Allowed(server.fingerprint.clone()))
+        );
+        // A program or a hook: no, without asking.
+        let program = HookRequest {
+            wants: Wants::Server,
+            ..request
+        };
+        assert!(!allow(Some(&folder), &program, |_, _| panic!("asked")));
     }
 
     #[test]

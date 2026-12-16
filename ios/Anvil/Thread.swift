@@ -336,7 +336,7 @@ struct ToolRow: View {
         case "edit": "pencil"
         case "run_command": "terminal"
         case "web_search", "web_read": "globe"
-        case "add_plugin": "powerplug"
+        case "add_plugin", "server": "powerplug"
         case "remember": "brain"
         case "skill": "sparkles"
         case "note": "info.circle"
@@ -428,6 +428,12 @@ struct ApprovalCard: View {
         }
         if title.hasPrefix("Keep going") {
             return "arrow.forward.circle"
+        }
+        if title.hasPrefix("Use") {
+            return "wrench.and.screwdriver"
+        }
+        if title.hasPrefix("Connect") {
+            return "globe"
         }
         if title.hasPrefix("Search") || title.hasPrefix("Open") || title.hasPrefix("Read") {
             return "globe"

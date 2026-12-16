@@ -1,7 +1,7 @@
 //! Keys a tool server needs, like an API key or a token.
 //!
-//! They're kept in the system's own key store: the Keychain on a Mac,
-//! Credential Manager on Windows, the Secret Service on Linux. Never in the
+//! They're kept in the system's own key store: the Keychain on a Mac or an
+//! iPhone, Credential Manager on Windows, the Secret Service on Linux. Never in the
 //! plugin's files: its `.mcp.json` says `${BRAVE_API_KEY}`, and the key is put
 //! in only when the server starts ([`super::Plugin::connection`]).
 //!
@@ -37,8 +37,23 @@ fn account(plugin: &str, name: &str) -> String {
     format!("{plugin}/{name}")
 }
 
+#[cfg(not(target_os = "ios"))]
 fn entry(plugin: &str, name: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, &account(plugin, name))
+}
+
+/// On an iPhone the keychain is the one that uses data protection, which
+/// `keyring` doesn't pick by itself: it's set up here, once.
+#[cfg(target_os = "ios")]
+fn entry(plugin: &str, name: &str) -> keyring::Result<keyring_core::Entry> {
+    static STORE: std::sync::Once = std::sync::Once::new();
+    STORE.call_once(
+        || match apple_native_keyring_store::protected::Store::new() {
+            Ok(store) => keyring_core::set_default_store(store),
+            Err(error) => tracing::warn!(%error, "the keychain can't keep keys"),
+        },
+    );
+    keyring_core::Entry::new(SERVICE, &account(plugin, name))
 }
 
 /// Keeps `value` as the key `name` of `plugin`, in place of an older one.

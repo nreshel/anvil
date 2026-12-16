@@ -38,7 +38,8 @@ mod review;
 use cards::Cards;
 pub use cards::{Card, CardState};
 pub use plugins::{
-    PluginCommand, PluginInfo, PluginsOn, install_plugins, make_plugin, plugins, remove_plugin,
+    PluginCommand, PluginInfo, PluginsOn, ServerKey, ServerSuggestion, add_server, install_plugins,
+    make_plugin, plugins, remove_plugin, suggested_servers,
 };
 pub use review::{DiffLine, Hunk, LineKind, diff, merge};
 
@@ -853,6 +854,13 @@ async fn assist<B: Backend + Sync>(
                     let changed = cards.answered(yes);
                     show(&cards, changed);
                 }
+                AgentEvent::HookApproval { request, answer } => {
+                    let folder = options.plugins.as_ref().map(|on| on.folder.as_str());
+                    let yes = plugins::allow(folder, &request, |question, detail| {
+                        listener.ask(question, detail)
+                    });
+                    let _ = answer.send(yes);
+                }
                 // Any other question is answered no, by dropping its answer.
                 _ => {}
             }
@@ -1054,7 +1062,10 @@ async fn work<B: Backend + Sync>(
     let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
     let working = agent.run(task, events, cancel.clone());
     let telling = async {
-        let mut told = Told::default();
+        let mut told = Told {
+            plugins: options.plugins.as_ref().map(|on| on.folder.clone()),
+            ..Told::default()
+        };
         while let Some(event) = heard.recv().await {
             told.hear(event, folder, listener);
         }
@@ -1104,6 +1115,8 @@ struct Told {
     changes: Vec<Change>,
     stats: Option<anvil_llm::Stats>,
     cards: Cards,
+    /// Where the plugins are, and your answers about their sites.
+    plugins: Option<String>,
 }
 
 impl Told {
@@ -1143,6 +1156,12 @@ impl Told {
             }
             AgentEvent::Question { question, answer } => {
                 let _ = answer.send(listener.answer(question));
+            }
+            AgentEvent::HookApproval { request, answer } => {
+                let yes = plugins::allow(self.plugins.as_deref(), &request, |question, detail| {
+                    listener.ask(question, detail)
+                });
+                let _ = answer.send(yes);
             }
             // As on a computer: it asks before it takes as many again.
             AgentEvent::StepLimit { steps, answer } => {
@@ -1211,6 +1230,14 @@ fn asked(call: &ToolCall) -> Option<(&'static str, String)> {
             "Add this plugin?",
             format!("{name}: {description}\n\n{}", instructions.trim()),
         )),
+        // What a plugin's tool does is up to its server: it asks each time.
+        ToolCall::Extra(call) => {
+            let given = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
+            Some((
+                "Use this tool?",
+                format!("{} from {}\n\n{given}", call.title, call.plugin),
+            ))
+        }
         _ => None,
     }
 }
