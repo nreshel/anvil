@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Which model to use: those that suit this device, best first, as the
 /// desktop's setup offers them.
@@ -6,6 +7,8 @@ struct ModelsView: View {
     @Environment(Library.self) private var library
     /// Only the best few, unless you ask for more.
     @State private var all = false
+    /// Choosing a model file of yours in Files.
+    @State private var picking = false
 
     var body: some View {
         @Bindable var library = library
@@ -56,9 +59,24 @@ struct ModelsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 30)
                 }
-                if !all && library.recommendations.count > 5 {
-                    Button("Show all \(library.recommendations.count)") { all = true }
+                HStack(spacing: 10) {
+                    if !all && library.recommendations.count > 5 {
+                        Button("Show all \(library.recommendations.count)") { all = true }
+                            .buttonStyle(SecondaryButton())
+                    }
+                    Button("Use a GGUF file…", systemImage: "doc.badge.plus") { picking = true }
                         .buttonStyle(SecondaryButton())
+                        .disabled(library.copying != nil)
+                }
+                if let copying = library.copying {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Copying \(copying)…")
+                            .font(.inter(14))
+                            .foregroundStyle(Anvil.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
                 if !library.listDate.isEmpty {
                     Text("Model list of \(library.listDate), from public rankings and Hugging Face. "
@@ -75,6 +93,16 @@ struct ModelsView: View {
         .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             await library.retune()
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { picked in
+            guard case .success(let files) = picked, !files.isEmpty else {
+                return
+            }
+            Task {
+                await library.add(files: files)
+                // Yours is in the list, wherever it ranks.
+                all = true
+            }
         }
     }
 }

@@ -22,6 +22,8 @@ final class Library {
     var inFlight: [String: UInt64] = [:]
     /// The model being loaded.
     var loading: String?
+    /// Model files of yours on their way in, by name.
+    var copying: String?
     let chat = ChatSession()
 
     let folder = Folders.anvil
@@ -208,6 +210,46 @@ final class Library {
             try? FileManager.default.removeItem(at: models.appendingPathComponent(name + ".checking"))
         }
         await retune()
+    }
+
+    /// Brings in model files you have (GGUF, all the parts of one in parts),
+    /// as the desktop's "Choose a GGUF file…": the tuner then lists them, and
+    /// tunes them like the rest.
+    func add(files: [URL]) async {
+        error = nil
+        copying = files.map(\.lastPathComponent).joined(separator: ", ")
+        defer { copying = nil }
+        let models = models
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try Self.copy(files, into: models)
+            }.value
+            await retune()
+        } catch {
+            self.error = message(error)
+        }
+    }
+
+    /// Copies `files` into `folder`, unless one with its name is there. Only
+    /// GGUF files: what Anvil runs.
+    nonisolated static func copy(_ files: [URL], into folder: URL) throws {
+        if let other = files.first(where: { $0.pathExtension.lowercased() != "gguf" }) {
+            throw MobileError.Failed(
+                message: "\(other.lastPathComponent) isn't a model file Anvil can run: it runs .gguf files."
+            )
+        }
+        for file in files {
+            let opened = file.startAccessingSecurityScopedResource()
+            defer {
+                if opened {
+                    file.stopAccessingSecurityScopedResource()
+                }
+            }
+            let copy = folder.appendingPathComponent(file.lastPathComponent)
+            if !FileManager.default.fileExists(atPath: copy.path) {
+                try FileManager.default.copyItem(at: file, to: copy)
+            }
+        }
     }
 
     /// Back to choosing a model.

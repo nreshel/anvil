@@ -111,6 +111,20 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(ChatSession.walk(project), ["src/a.rs"])
     }
 
+    /// A model file of yours comes into Anvil's models; anything else doesn't.
+    func testAModelFileOfYoursIsCopiedIn() throws {
+        let (from, models) = (try folder(), try folder())
+        let file = from.appendingPathComponent("mine-Q4_K_M.gguf")
+        try Data("GGUF".utf8).write(to: file)
+        try Library.copy([file], into: models)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: models.appendingPathComponent(file.lastPathComponent).path))
+        // Again: it's there already.
+        try Library.copy([file], into: models)
+        let notes = from.appendingPathComponent("notes.txt")
+        try Data("hi".utf8).write(to: notes)
+        XCTAssertThrowsError(try Library.copy([notes], into: models))
+    }
+
     /// Review undoes one part of a change and keeps the rest.
     func testAChangeIsUndonePartByPart() {
         let before = (1...20).map { "line \($0)\n" }.joined()
