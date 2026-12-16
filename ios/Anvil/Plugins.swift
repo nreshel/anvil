@@ -333,6 +333,39 @@ struct MakePlugin: View {
     }
 }
 
+/// The project's files to pin, as you type `@`.
+struct FileSuggestions: View {
+    let paths: [String]
+    let pick: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(paths, id: \.self) { path in
+                Button {
+                    pick(path)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.text").font(.system(size: 13)).foregroundStyle(Anvil.text3)
+                        let slash = path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex
+                        (Text(path[..<slash]).foregroundStyle(Anvil.text3) + Text(path[slash...]).foregroundStyle(Anvil.text))
+                            .font(.inter(14))
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Anvil.borderStrong))
+    }
+}
+
 /// What you can type, as you type `/`: the desktop's suggestions over the
 /// message box.
 struct CommandSuggestions: View {

@@ -209,13 +209,26 @@ struct ChatView: View {
                 }
             }
             .padding(.top, 8)
-            Text("Runs on this \(UIDevice.current.model). Nothing you write leaves it.")
+            Text(hints)
                 .font(.inter(13))
                 .foregroundStyle(Anvil.text3)
                 .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 64)
+    }
+
+    /// As the desktop's line under the ideas.
+    private var hints: String {
+        var hints: [String] = []
+        if chat.developer && chat.mode != .chat {
+            hints.append("@ pins a file")
+        }
+        if !chat.plugins.commands.isEmpty {
+            hints.append("/ for commands")
+        }
+        hints.append("Runs on this \(UIDevice.current.model): nothing you write leaves it")
+        return hints.joined(separator: " · ")
     }
 
     private var ideas: [String] {
@@ -245,6 +258,12 @@ struct ChatView: View {
             if !suggested.isEmpty {
                 CommandSuggestions(commands: suggested) { command in
                     draft = "/\(command.name) "
+                    typing = true
+                }
+            }
+            if !pinning.isEmpty {
+                FileSuggestions(paths: pinning) { path in
+                    draft = ChatSession.complete(draft, with: path)
                     typing = true
                 }
             }
@@ -349,6 +368,14 @@ struct ChatView: View {
             .disabled(!ready)
             .accessibilityLabel("Send")
         }
+    }
+
+    /// The project's files that fit what you're typing after `@`.
+    private var pinning: [String] {
+        guard chat.mode != .chat, chat.project != nil, let partial = ChatSession.mention(in: draft) else {
+            return []
+        }
+        return ChatSession.suggest(chat.files, partial)
     }
 
     /// The commands that start with what you're typing after `/`.

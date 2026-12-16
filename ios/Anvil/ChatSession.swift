@@ -275,6 +275,8 @@ final class ChatSession {
     /// The project Ask and Agent work in, and where it is.
     private(set) var project: Project?
     private(set) var folder: URL?
+    /// Its files, with / between folders: to pin one with `@`.
+    private(set) var files: [String] = []
 
     init() {
         // The project you had open.
@@ -293,6 +295,7 @@ final class ChatSession {
         closeProject()
         self.project = project
         folder = url
+        listFiles()
         Project.recent = [project] + Project.recent.filter { $0.id != project.id }.prefix(11)
         UserDefaults.standard.set(project.id.uuidString, forKey: "project")
         return true
@@ -304,7 +307,83 @@ final class ChatSession {
         }
         project = nil
         folder = nil
+        files = []
         UserDefaults.standard.removeObject(forKey: "project")
+    }
+
+    /// Reads the project's files again, off the main thread.
+    func listFiles() {
+        guard let folder else {
+            files = []
+            return
+        }
+        Task.detached(priority: .utility) {
+            let found = Self.walk(folder)
+            await MainActor.run {
+                if self.folder == folder {
+                    self.files = found
+                }
+            }
+        }
+    }
+
+    /// Up to `most` files in `root`, without hidden ones or what builds make.
+    nonisolated static func walk(_ root: URL, most: Int = 4000) -> [String] {
+        let skipped: Set<String> = ["node_modules", "target", "build", "dist", "DerivedData", "Pods", "__pycache__"]
+        // /var is /private/var: the walk may name either.
+        let base = root.resolvingSymlinksInPath().path
+        guard let walker = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        var found: [String] = []
+        for case let url as URL in walker {
+            let folder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            if folder {
+                if skipped.contains(url.lastPathComponent) {
+                    walker.skipDescendants()
+                }
+                continue
+            }
+            let path = url.resolvingSymlinksInPath().path
+            guard path.hasPrefix(base + "/") else {
+                continue
+            }
+            found.append(String(path.dropFirst(base.count + 1)))
+            if found.count >= most {
+                break
+            }
+        }
+        return found
+    }
+
+    /// The word after `@` you're typing, if you are.
+    static func mention(in text: String) -> String? {
+        guard let last = text.last, !last.isWhitespace,
+              let word = text.split(whereSeparator: \.isWhitespace).last, word.hasPrefix("@"), word.count > 1 else {
+            return nil
+        }
+        return String(word.dropFirst())
+    }
+
+    /// Up to `most` files with `partial` in their path, names that start
+    /// with it first: as the desktop suggests them.
+    static func suggest(_ files: [String], _ partial: String, most: Int = 6) -> [String] {
+        let partial = partial.lowercased()
+        let found = files.filter { $0.lowercased().contains(partial) }
+        let starts = { (path: String) in
+            (path.split(separator: "/").last.map(String.init) ?? path).lowercased().hasPrefix(partial)
+        }
+        return Array((found.filter(starts) + found.filter { !starts($0) }).prefix(most))
+    }
+
+    /// The text with the `@` word you're typing made `@path `.
+    static func complete(_ text: String, with path: String) -> String {
+        guard let at = text.lastIndex(of: "@") else {
+            return text
+        }
+        return String(text[..<at]) + "@" + path + " "
     }
 
     func use(_ model: Model, named name: String) {
@@ -548,8 +627,11 @@ final class ChatSession {
         stopper = nil
         question = nil
         inquiry = nil
-        // The model may have made one, with your yes.
+        // The model may have made one, with your yes, or a new file.
         plugins.refresh()
+        if folder != nil {
+            listFiles()
+        }
         if case .success(let reply) = result {
             usage = Usage(
                 read: reply.promptTokens, cached: reply.cachedTokens, written: reply.generatedTokens,

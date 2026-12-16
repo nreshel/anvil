@@ -87,6 +87,30 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(ChatSession.title(of: String(repeating: "a", count: 60)).count, 48)
     }
 
+    /// `@` pins a file, as on a computer: names that start with what you
+    /// typed come first.
+    @MainActor
+    func testAFileIsPinnedWithAt() throws {
+        XCTAssertEqual(ChatSession.mention(in: "fix @src/li"), "src/li")
+        XCTAssertNil(ChatSession.mention(in: "fix @src/lib.rs "))
+        XCTAssertNil(ChatSession.mention(in: "mail me@"))
+        XCTAssertNil(ChatSession.mention(in: "fix @"))
+        let files = ["tests/domain.rs", "src/main.rs", "src/lib.rs"]
+        XCTAssertEqual(ChatSession.suggest(files, "MA"), ["src/main.rs", "tests/domain.rs"])
+        XCTAssertEqual(ChatSession.suggest(files, "rs", most: 1).count, 1)
+        XCTAssertEqual(ChatSession.complete("fix @li", with: "src/lib.rs"), "fix @src/lib.rs ")
+
+        let project = try folder()
+        try FileManager.default.createDirectory(
+            at: project.appendingPathComponent("src/node_modules", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try "x".write(to: project.appendingPathComponent("src/a.rs"), atomically: true, encoding: .utf8)
+        try "x".write(to: project.appendingPathComponent("src/node_modules/b.js"), atomically: true, encoding: .utf8)
+        try "x".write(to: project.appendingPathComponent(".hidden"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(ChatSession.walk(project), ["src/a.rs"])
+    }
+
     /// Review undoes one part of a change and keeps the rest.
     func testAChangeIsUndonePartByPart() {
         let before = (1...20).map { "line \($0)\n" }.joined()
