@@ -27,6 +27,7 @@ final class ChatSession {
             case let title where title.hasPrefix("Remember"): "Remember"
             case let title where title.hasPrefix("Open"): "Open"
             case let title where title.hasPrefix("Search"): "Search"
+            case let title where title.hasPrefix("Add"): "Add"
             default: "Yes"
             }
         }
@@ -117,9 +118,10 @@ final class ChatSession {
     }
 
     /// As on a computer: Chat talks; Ask reads the project and answers;
-    /// Agent also changes its files, for you to review.
+    /// Agent also changes its files, for you to review; Auto answers in words
+    /// when they'll do, and works when they won't.
     enum Mode: String, CaseIterable, Identifiable {
-        case chat, ask, agent
+        case chat, ask, agent, auto
 
         var id: Self { self }
 
@@ -128,6 +130,7 @@ final class ChatSession {
             case .chat: "Chat"
             case .ask: "Ask"
             case .agent: "Agent"
+            case .auto: "Auto"
             }
         }
 
@@ -136,6 +139,7 @@ final class ChatSession {
             case .chat: "bubble.left"
             case .ask: "magnifyingglass"
             case .agent: "hammer"
+            case .auto: "sparkles"
             }
         }
 
@@ -144,6 +148,7 @@ final class ChatSession {
             case .chat: "Talk: it doesn't see your project."
             case .ask: "It reads your project to answer, and changes nothing."
             case .agent: "It changes your project's files. You review them after."
+            case .auto: "It answers in words when that's enough, and changes files when it's needed."
             }
         }
     }
@@ -214,6 +219,8 @@ final class ChatSession {
     var replying = false
     /// The last reply's tokens and speed.
     private(set) var usage: Usage?
+    /// The plugins, and which are on.
+    let plugins = PluginShelf()
     /// The chat on screen, as it's kept.
     private(set) var chatID = UUID()
     private(set) var title: String?
@@ -407,7 +414,8 @@ final class ChatSession {
             thinking: thinking,
             web: web ? search : nil,
             memory: memory ? Folders.anvil.path : nil,
-            attachments: files.map { Attachment(name: $0.name, text: $0.text) }
+            attachments: files.map { Attachment(name: $0.name, text: $0.text) },
+            plugins: plugins.options
         )
         let stop = Stop()
         stopper = stop
@@ -460,8 +468,10 @@ final class ChatSession {
         let options = WorkOptions(
             thinking: thinking,
             web: web ? search : nil,
-            edits: mode == .agent,
-            attachments: files.map { Attachment(name: $0.name, text: $0.text) }
+            edits: mode == .agent || mode == .auto,
+            attachments: files.map { Attachment(name: $0.name, text: $0.text) },
+            plugins: plugins.options,
+            auto: mode == .auto
         )
         let stop = Stop()
         stopper = stop
@@ -538,6 +548,8 @@ final class ChatSession {
         stopper = nil
         question = nil
         inquiry = nil
+        // The model may have made one, with your yes.
+        plugins.refresh()
         if case .success(let reply) = result {
             usage = Usage(
                 read: reply.promptTokens, cached: reply.cachedTokens, written: reply.generatedTokens,

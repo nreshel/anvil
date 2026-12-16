@@ -423,6 +423,9 @@ struct ApprovalCard: View {
         if title.hasPrefix("Remember") {
             return "brain"
         }
+        if title.hasPrefix("Add") {
+            return "powerplug"
+        }
         if title.hasPrefix("Search") || title.hasPrefix("Open") || title.hasPrefix("Read") {
             return "globe"
         }

@@ -14,6 +14,7 @@ struct ChatView: View {
     @State private var attaching = false
     @State private var unreadable: String?
     @State private var showingProjects = false
+    @State private var showingPlugins = false
     @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
@@ -134,6 +135,7 @@ struct ChatView: View {
             .toolbar { buttons }
             .sheet(isPresented: $showingSettings) { SettingsView() }
             .sheet(isPresented: $showingProjects) { ProjectsView() }
+            .sheet(isPresented: $showingPlugins) { PluginsView() }
     }
 
     /// Attaching files.
@@ -240,6 +242,12 @@ struct ChatView: View {
                 .font(.inter(14))
                 .foregroundStyle(Anvil.accent)
             }
+            if !suggested.isEmpty {
+                CommandSuggestions(commands: suggested) { command in
+                    draft = "/\(command.name) "
+                    typing = true
+                }
+            }
             composer
             statusLine
         }
@@ -290,6 +298,7 @@ struct ChatView: View {
                     thinking(details)
                 }
                 globe
+                plug
                 Spacer(minLength: 4)
                 Button("Settings", systemImage: "slider.horizontal.3") { showingSettings = true }
                     .buttonStyle(IconButton())
@@ -340,6 +349,36 @@ struct ChatView: View {
             .disabled(!ready)
             .accessibilityLabel("Send")
         }
+    }
+
+    /// The commands that start with what you're typing after `/`.
+    private var suggested: [PluginCommand] {
+        guard draft.hasPrefix("/"), !draft.contains(" "), !draft.contains("\n") else {
+            return []
+        }
+        let typed = draft.dropFirst().lowercased()
+        return chat.plugins.commands.filter { typed.isEmpty || $0.name.lowercased().hasPrefix(typed) }
+    }
+
+    /// The plugins: how many are on, and the way to them.
+    private var plug: some View {
+        Button {
+            showingPlugins = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "powerplug").font(.system(size: 13))
+                Text("\(chat.plugins.on.count)").font(.inter(14))
+            }
+            .foregroundStyle(chat.plugins.on.isEmpty ? Anvil.text2 : Anvil.text)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
+            .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.borderStrong))
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 4)
+        .accessibilityLabel("Plugins")
+        .accessibilityValue("\(chat.plugins.on.count) on")
     }
 
     private var globe: some View {

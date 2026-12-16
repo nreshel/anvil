@@ -11,6 +11,7 @@ struct Sidebar: View {
     @State private var showingSettings = false
     @State private var showingProjects = false
     @State private var showingFiles = false
+    @State private var showingPlugins = false
     @State private var renaming: SavedChat?
     @State private var name = ""
 
@@ -49,6 +50,7 @@ struct Sidebar: View {
         .onChange(of: chat.replying) { chats = SavedChat.all() }
         .sheet(isPresented: $showingSettings) { SettingsView() }
         .sheet(isPresented: $showingProjects) { ProjectsView() }
+        .sheet(isPresented: $showingPlugins) { PluginsView() }
         .sheet(isPresented: $showingFiles) {
             if let project = chat.project, let folder = chat.folder {
                 NavigationStack {
@@ -204,8 +206,30 @@ struct Sidebar: View {
         }
     }
 
-    /// Settings, and the theme: as the desktop's sidebar ends.
+    /// Plugins, Settings and the theme: as the desktop's sidebar ends.
     private var footer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                showingPlugins = true
+            } label: {
+                Label("Plugins", systemImage: "powerplug")
+                    .font(.inter(15))
+                    .foregroundStyle(Anvil.text)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 6)
+            settingsRow
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+        .overlay(alignment: .top) { Rectangle().fill(Anvil.border).frame(height: 1) }
+    }
+
+    private var settingsRow: some View {
         HStack {
             Button {
                 showingSettings = true
@@ -223,9 +247,6 @@ struct Sidebar: View {
             }
             .buttonStyle(IconButton())
         }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
-        .overlay(alignment: .top) { Rectangle().fill(Anvil.border).frame(height: 1) }
     }
 
     private func rename() {

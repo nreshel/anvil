@@ -1,0 +1,375 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The plugins on this device and which are on, as on a computer. They're
+/// kept in Anvil's folder; which are on is kept here.
+@Observable
+@MainActor
+final class PluginShelf {
+    private(set) var all: [PluginInfo] = []
+    /// The ones that are on, by name.
+    private(set) var on: Set<String>
+    /// Every one seen so far: one that's new (the model made it, say) comes on.
+    private var known: Set<String>
+
+    init() {
+        on = Set(UserDefaults.standard.stringArray(forKey: "plugins.on") ?? [])
+        known = Set(UserDefaults.standard.stringArray(forKey: "plugins.known") ?? [])
+        refresh()
+    }
+
+    /// Reads them again, after one was added or removed.
+    func refresh() {
+        all = plugins(folder: Folders.anvil.path)
+        let names = Set(all.map(\.name))
+        for name in names.subtracting(known) {
+            on.insert(name)
+        }
+        known = names
+        on.formIntersection(names)
+        save()
+    }
+
+    func isOn(_ name: String) -> Bool {
+        on.contains(name)
+    }
+
+    func set(_ name: String, on wanted: Bool) {
+        if wanted {
+            on.insert(name)
+        } else {
+            on.remove(name)
+        }
+        save()
+    }
+
+    /// What you can type, from the plugins that are on.
+    var commands: [PluginCommand] {
+        all.filter { on.contains($0.name) }.flatMap(\.commands)
+    }
+
+    /// For a reply or a piece of work: the ones on, and the model may make one
+    /// when you say yes.
+    var options: PluginsOn {
+        PluginsOn(folder: Folders.anvil.path, names: on.sorted(), adding: true)
+    }
+
+    private func save() {
+        UserDefaults.standard.set(on.sorted(), forKey: "plugins.on")
+        UserDefaults.standard.set(known.sorted(), forKey: "plugins.known")
+    }
+}
+
+/// The desktop's Plugins page: those you have, each with its switch, and a
+/// way to add one.
+struct PluginsView: View {
+    @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking = false
+    @State private var making = false
+    @State private var problem: String?
+    @State private var added: String?
+
+    private var shelf: PluginShelf { library.chat.plugins }
+
+    /// Whether `problem` is on screen.
+    private var failed: Binding<Bool> {
+        Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Plugins").font(.inter(28, semibold: true))
+                        Spacer()
+                        Menu {
+                            Button("From a folder in Files…", systemImage: "folder") { picking = true }
+                            Button("Make one…", systemImage: "square.and.pencil") { making = true }
+                        } label: {
+                            Label("Add plugin", systemImage: "plus")
+                                .font(.inter(15, semibold: true))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(Anvil.accentFill, in: RoundedRectangle(cornerRadius: Anvil.radius))
+                        }
+                    }
+                    if let added {
+                        Label(added, systemImage: "info.circle")
+                            .font(.inter(14))
+                            .foregroundStyle(Anvil.text)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Anvil.info.opacity(0.12), in: RoundedRectangle(cornerRadius: Anvil.radius))
+                            .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.info.opacity(0.5)))
+                    }
+                    Text("A plugin brings skills, how-tos the model follows when your message fits "
+                        + "them, and commands you type, like /quiz. Turned on, it works in every chat.")
+                        .font(.inter(14))
+                        .foregroundStyle(Anvil.text2)
+                    if shelf.all.isEmpty {
+                        empty
+                    } else {
+                        SectionLabel(text: "On this \(UIDevice.current.model)")
+                            .padding(.top, 6)
+                        ForEach(shelf.all, id: \.name) { plugin in
+                            PluginCard(plugin: plugin)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .background(Anvil.bg)
+            .foregroundStyle(Anvil.text)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { picked in
+                install(picked)
+            }
+            .sheet(isPresented: $making) {
+                MakePlugin { name in
+                    added = "Made \(name). It's on."
+                }
+            }
+            .alert("That didn't work", isPresented: failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(problem ?? "")
+            }
+        }
+        .task { shelf.refresh() }
+    }
+
+    private var empty: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "powerplug")
+                .font(.system(size: 28))
+                .foregroundStyle(Anvil.accent)
+            Text("No plugins yet").font(.inter(17, semibold: true))
+            Text("Add one from a folder in Files: one with a plugin.json, skills, commands or an "
+                + "AGENTS.md. Or make your own: what it's for, and what the model should do.")
+                .font(.inter(14))
+                .foregroundStyle(Anvil.text2)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .card(padding: 20, radius: 10)
+    }
+
+    private func install(_ picked: Result<URL, Error>) {
+        do {
+            let url = try picked.get()
+            let opened = url.startAccessingSecurityScopedResource()
+            defer {
+                if opened {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let names = try installPlugins(folder: Folders.anvil.path, from: url.path)
+            shelf.refresh()
+            added = "Installed \(names.joined(separator: ", ")). "
+                + (names.count == 1 ? "It's on." : "They're on.")
+        } catch {
+            problem = message(error)
+        }
+    }
+}
+
+/// A plugin: what it is, what's in it, and its switch.
+struct PluginCard: View {
+    @Environment(Library.self) private var library
+    let plugin: PluginInfo
+    @State private var removing = false
+
+    private var shelf: PluginShelf { library.chat.plugins }
+
+    private var contents: String {
+        var parts: [String] = []
+        let count = { (n: Int, one: String, many: String) in "\(n) \(n == 1 ? one : many)" }
+        if !plugin.skills.isEmpty {
+            parts.append(count(plugin.skills.count, "skill", "skills"))
+        }
+        if !plugin.commands.isEmpty {
+            parts.append(plugin.commands.map { "/\($0.name)" }.joined(separator: " "))
+        }
+        if plugin.always {
+            parts.append("adds to every message")
+        }
+        return parts.isEmpty ? "Nothing the phone uses" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let on = Binding(get: { shelf.isOn(plugin.name) }, set: { shelf.set(plugin.name, on: $0) })
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                Image(systemName: "powerplug")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Anvil.accent)
+                Spacer()
+                Menu {
+                    Text(plugin.origin)
+                    Button("Remove", systemImage: "trash", role: .destructive) { removing = true }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Anvil.text3)
+                        .frame(width: 30, height: 24)
+                }
+                .accessibilityLabel("More about \(plugin.name)")
+            }
+            Text(plugin.name).font(.inter(17, semibold: true))
+            if !plugin.description.isEmpty {
+                Text(plugin.description).font(.inter(15)).foregroundStyle(Anvil.text2)
+            }
+            if let problem = plugin.problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.warn)
+            }
+            ForEach(plugin.unused, id: \.self) { part in
+                Text(part).font(.inter(13)).foregroundStyle(Anvil.text3)
+            }
+            HStack(spacing: 10) {
+                Toggle("On", isOn: on)
+                    .labelsHidden()
+                    .tint(Anvil.accentFill)
+                Text(contents)
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.text3)
+                    .lineLimit(2)
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(padding: 14, radius: 10)
+        .confirmationDialog("Remove \(plugin.name)?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                try? removePlugin(folder: Folders.anvil.path, name: plugin.name)
+                shelf.refresh()
+            }
+        } message: {
+            Text("Its files go from this device. Anything you made with it stays.")
+        }
+    }
+}
+
+/// Making a plugin of your own: one skill, in your words.
+struct MakePlugin: View {
+    @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    let made: (String) -> Void
+    @State private var name = ""
+    @State private var about = ""
+    @State private var instructions = ""
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Packing lists", text: $name)
+                } header: {
+                    SectionLabel(text: "Name")
+                }
+                .listRowBackground(Anvil.surface)
+                Section {
+                    TextField("Makes a packing list for a trip.", text: $about, axis: .vertical)
+                } header: {
+                    SectionLabel(text: "What it's for")
+                } footer: {
+                    Text("The model picks it by this, when your message fits.")
+                }
+                .listRowBackground(Anvil.surface)
+                Section {
+                    TextEditor(text: $instructions)
+                        .font(.inter(15))
+                        .frame(minHeight: 160)
+                } header: {
+                    SectionLabel(text: "What the model should do")
+                } footer: {
+                    Text("Step by step, the way you'd tell a person: \"Ask where and for how long, "
+                        + "then list what to bring by category.\"")
+                }
+                .listRowBackground(Anvil.surface)
+                if let problem {
+                    Text(problem).foregroundStyle(Anvil.bad)
+                        .listRowBackground(Anvil.surface)
+                }
+            }
+            .anvilForm()
+            .navigationTitle("Make a plugin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Make") { make() }
+                        .disabled([name, about, instructions].contains {
+                            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        })
+                }
+            }
+        }
+    }
+
+    private func make() {
+        do {
+            let plugin = try makePlugin(
+                folder: Folders.anvil.path, name: name, description: about, instructions: instructions
+            )
+            library.chat.plugins.refresh()
+            made(plugin.name)
+            dismiss()
+        } catch {
+            problem = message(error)
+        }
+    }
+}
+
+/// What you can type, as you type `/`: the desktop's suggestions over the
+/// message box.
+struct CommandSuggestions: View {
+    let commands: [PluginCommand]
+    let pick: (PluginCommand) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(commands.prefix(6), id: \.name) { command in
+                Button {
+                    pick(command)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("/\(command.name)").font(.mono(14)).foregroundStyle(Anvil.text)
+                            if !command.hint.isEmpty {
+                                Text(command.hint).font(.mono(13)).foregroundStyle(Anvil.text3)
+                            }
+                            Spacer()
+                            Text(command.plugin).font(.inter(12)).foregroundStyle(Anvil.text3)
+                        }
+                        if !command.description.isEmpty {
+                            Text(command.description)
+                                .font(.inter(13))
+                                .foregroundStyle(Anvil.text2)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Anvil.borderStrong))
+    }
+}
