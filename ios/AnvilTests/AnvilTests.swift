@@ -40,6 +40,43 @@ final class AnvilTests: XCTestCase {
         }
     }
 
+    func testMarkdownIsReadInBlocks() {
+        let text = "# Title\n\nSome **bold** text\nmore.\n\n- one\n  - two\n3. three\n\n"
+            + "```swift\nlet x = 1\n```\n> quoted\n| a | b |\n|---|---|\n---\n```py\nopen"
+        XCTAssertEqual(Markdown.blocks(in: text), [
+            .heading(1, "Title"),
+            .paragraph("Some **bold** text\nmore."),
+            .item("•", "one", 0),
+            .item("•", "two", 1),
+            .item("3.", "three", 0),
+            .code("swift", "let x = 1"),
+            .quote("quoted"),
+            .table("| a | b |\n|---|---|"),
+            .rule,
+            // Still being written.
+            .code("py", "open"),
+        ])
+    }
+
+    @MainActor
+    func testAChatIsKeptAndReadBack() throws {
+        var answer = ChatSession.Line(role: .assistant, text: "Hi")
+        answer.thinking = "Be friendly."
+        answer.note = "3 tokens"
+        let chat = SavedChat(
+            id: UUID(), title: "Greeting", updated: Date(),
+            lines: [ChatSession.Line(role: .user, text: "Hello"), answer]
+        )
+        let back = try JSONDecoder().decode(SavedChat.self, from: JSONEncoder().encode(chat))
+        XCTAssertEqual(back.title, "Greeting")
+        XCTAssertEqual(back.lines.map(\.text), ["Hello", "Hi"])
+        XCTAssertEqual(back.lines.map(\.role), [.user, .assistant])
+        XCTAssertEqual(back.lines[1].thinking, "Be friendly.")
+        XCTAssertEqual(back.lines[1].note, "3 tokens")
+        XCTAssertEqual(ChatSession.title(of: "First line\nsecond"), "First line")
+        XCTAssertEqual(ChatSession.title(of: String(repeating: "a", count: 60)).count, 48)
+    }
+
     /// A file is kept only when its size and checksum are right. With an
     /// ordinary session: the simulator gives tests no background downloads
     /// ("remote session is unavailable").

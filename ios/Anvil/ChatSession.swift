@@ -1,21 +1,50 @@
 import Foundation
 import Observation
 
-/// A conversation with the loaded model. Replies stream in as they're written.
+/// A conversation with the loaded model. Replies stream in as they're written,
+/// and every chat is kept, to go back to.
 @Observable
 @MainActor
 final class ChatSession {
-    struct Line: Identifiable {
-        let id = UUID()
+    struct Line: Identifiable, Codable {
+        var id = UUID()
         let role: Role
         var text: String
         var thinking = ""
         /// "212 tokens, 24 tokens/s".
         var note: String?
+
+        init(role: Role, text: String) {
+            self.role = role
+            self.text = text
+        }
+
+        private enum Keys: String, CodingKey { case id, role, text, thinking, note }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: Keys.self)
+            id = try values.decode(UUID.self, forKey: .id)
+            role = try values.decode(String.self, forKey: .role) == "user" ? .user : .assistant
+            text = try values.decode(String.self, forKey: .text)
+            thinking = try values.decodeIfPresent(String.self, forKey: .thinking) ?? ""
+            note = try values.decodeIfPresent(String.self, forKey: .note)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: Keys.self)
+            try values.encode(id, forKey: .id)
+            try values.encode(role == .user ? "user" : "assistant", forKey: .role)
+            try values.encode(text, forKey: .text)
+            try values.encode(thinking, forKey: .thinking)
+            try values.encodeIfPresent(note, forKey: .note)
+        }
     }
 
     var lines: [Line] = []
     var replying = false
+    /// The chat on screen, as it's kept.
+    private(set) var chatID = UUID()
+    private(set) var title: String?
     private(set) var model: Model?
     private(set) var name: String?
     private(set) var details: ModelDetails?
@@ -28,8 +57,12 @@ final class ChatSession {
             }
         }
     }
-    var instructions = "You are Anvil, a helpful assistant. You run entirely on this device, "
-        + "so nothing said here leaves it. Answer clearly and briefly."
+    static let usualInstructions = "You are Anvil, a helpful assistant. You run entirely on this "
+        + "device, so nothing said here leaves it. Answer clearly and briefly."
+    /// What the model is told before every chat. Yours to change in Settings.
+    var instructions = UserDefaults.standard.string(forKey: "instructions") ?? usualInstructions {
+        didSet { UserDefaults.standard.set(instructions, forKey: "instructions") }
+    }
     private var stopper: Stop?
 
     func use(_ model: Model, named name: String) {
@@ -49,13 +82,45 @@ final class ChatSession {
         thinking = nil
     }
 
+    /// A new, empty chat. The one before is kept.
     func clear() {
         stop()
         lines = []
+        chatID = UUID()
+        title = nil
+    }
+
+    /// Back to a kept chat.
+    func open(_ chat: SavedChat) {
+        stop()
+        chatID = chat.id
+        title = chat.title
+        lines = chat.lines
     }
 
     func stop() {
         stopper?.stop()
+    }
+
+    /// Takes the chat back to before `line`, yours, and gives back what you
+    /// wrote there, to change and send again.
+    func rewind(to line: Line) -> String? {
+        guard !replying, line.role == .user, let index = lines.firstIndex(where: { $0.id == line.id }) else {
+            return nil
+        }
+        lines.removeSubrange(index...)
+        save()
+        return line.text
+    }
+
+    /// The last answer again, written anew.
+    func retry() {
+        guard !replying, let index = lines.lastIndex(where: { $0.role == .user }) else {
+            return
+        }
+        let text = lines[index].text
+        lines.removeSubrange(index...)
+        send(text)
     }
 
     func send(_ text: String) {
@@ -64,10 +129,15 @@ final class ChatSession {
             return
         }
         lines.append(Line(role: .user, text: text))
+        if title == nil {
+            title = Self.title(of: text)
+        }
         let conversation = [ChatMessage(role: .system, text: instructions)]
             + lines.map { ChatMessage(role: $0.role, text: $0.text) }
-        lines.append(Line(role: .assistant, text: ""))
-        let index = lines.count - 1
+        let answer = Line(role: .assistant, text: "")
+        lines.append(answer)
+        save()
+        let (id, chat) = (answer.id, chatID)
         let options = ReplyOptions(maxTokens: nil, temperature: nil, thinking: thinking)
         let stop = Stop()
         stopper = stop
@@ -76,12 +146,12 @@ final class ChatSession {
         let listener = Listener(
             text: { piece in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self.add(piece, at: index, thinking: false) }
+                    MainActor.assumeIsolated { self.add(piece, to: id, thinking: false) }
                 }
             },
             thinking: { piece in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self.add(piece, at: index, thinking: true) }
+                    MainActor.assumeIsolated { self.add(piece, to: id, thinking: true) }
                 }
             }
         )
@@ -95,13 +165,13 @@ final class ChatSession {
                 )
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.finish(result, at: index) }
+                MainActor.assumeIsolated { self.finish(result, for: id, in: chat) }
             }
         }
     }
 
-    private func add(_ piece: String, at index: Int, thinking: Bool) {
-        guard lines.indices.contains(index) else {
+    private func add(_ piece: String, to id: UUID, thinking: Bool) {
+        guard let index = lines.firstIndex(where: { $0.id == id }) else {
             return
         }
         if thinking {
@@ -111,16 +181,24 @@ final class ChatSession {
         }
     }
 
-    private func finish(_ result: Result<Reply, Error>, at index: Int) {
+    private func finish(_ result: Result<Reply, Error>, for id: UUID, in chat: UUID) {
         replying = false
         stopper = nil
-        guard lines.indices.contains(index) else {
-            return
+        if chat == chatID, let index = lines.firstIndex(where: { $0.id == id }) {
+            Self.write(result, into: &lines[index])
+            save()
+        } else if var kept = SavedChat.load(chat), let index = kept.lines.firstIndex(where: { $0.id == id }) {
+            // You went to another chat meanwhile: the answer goes with its own.
+            Self.write(result, into: &kept.lines[index])
+            kept.save()
         }
+    }
+
+    private static func write(_ result: Result<Reply, Error>, into line: inout Line) {
         switch result {
         case .success(let reply):
-            lines[index].text = reply.text
-            lines[index].thinking = reply.thinking
+            line.text = reply.text
+            line.thinking = reply.thinking
             var note: [String] = []
             if let tokens = reply.generatedTokens {
                 note.append("\(tokens) tokens")
@@ -133,10 +211,73 @@ final class ChatSession {
             case .length: note.append("cut short: the conversation is full")
             case .done, .other: break
             }
-            lines[index].note = note.joined(separator: ", ")
+            line.note = note.joined(separator: ", ")
         case .failure(let error):
-            lines[index].note = message(error)
+            line.note = message(error)
         }
+    }
+
+    /// Keeps the chat on screen, unless it's empty.
+    func save() {
+        guard !lines.isEmpty else {
+            SavedChat.delete(chatID)
+            return
+        }
+        SavedChat(id: chatID, title: title ?? "Chat", updated: Date(), lines: lines).save()
+    }
+
+    func rename(to title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            return
+        }
+        self.title = title
+        save()
+    }
+
+    /// The start of your first message, as a chat's name.
+    static func title(of text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
+        return line.count > 48 ? String(line.prefix(47)) + "…" : line
+    }
+}
+
+/// A chat as it's kept: Application Support/Anvil/chats, one file each. None
+/// of it leaves the device.
+struct SavedChat: Codable, Identifiable {
+    var id: UUID
+    var title: String
+    var updated: Date
+    var lines: [ChatSession.Line]
+
+    static var folder: URL { Folders.anvil.appendingPathComponent("chats", isDirectory: true) }
+
+    private static func file(_ id: UUID) -> URL {
+        folder.appendingPathComponent("\(id.uuidString).json")
+    }
+
+    func save() {
+        try? FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(self) {
+            try? data.write(to: Self.file(id), options: .atomic)
+        }
+    }
+
+    static func load(_ id: UUID) -> SavedChat? {
+        (try? Data(contentsOf: file(id))).flatMap { try? JSONDecoder().decode(SavedChat.self, from: $0) }
+    }
+
+    static func delete(_ id: UUID) {
+        try? FileManager.default.removeItem(at: file(id))
+    }
+
+    /// Every kept chat, the latest first.
+    static func all() -> [SavedChat] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files
+            .filter { $0.pathExtension == "json" }
+            .compactMap { try? JSONDecoder().decode(SavedChat.self, from: Data(contentsOf: $0)) }
+            .sorted { $0.updated > $1.updated }
     }
 }
 
