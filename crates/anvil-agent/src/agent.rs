@@ -161,6 +161,8 @@ pub struct Agent<B> {
     skills: String,
     /// For the assistant: what it knows about you.
     memory: Option<Memory>,
+    /// For the assistant: how you want it to answer, in your words.
+    instructions: String,
 }
 
 /// What the verify command said.
@@ -229,6 +231,7 @@ impl<B: Backend> Agent<B> {
             assistant: false,
             skills: String::new(),
             memory: None,
+            instructions: String::new(),
         }
     }
 
@@ -288,6 +291,13 @@ impl<B: Backend> Agent<B> {
 
     pub fn with_rule_grants(mut self, enabled: bool) -> Self {
         self.allow_rules = enabled;
+        self
+    }
+
+    /// How you want the assistant to answer, in your own words: who to be,
+    /// how long, in which language. Only the assistant reads them.
+    pub fn with_instructions(mut self, instructions: String) -> Self {
+        self.instructions = instructions;
         self
     }
 

@@ -15,6 +15,21 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Stop` |
 | `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
 
+What the app does, as Anvil without Developer mode does on a computer:
+
+- **The everyday assistant** (`crates/anvil-agent`, as on the desktop): before it answers it may
+  search the web (the globe by the message box) or remember something about you, after asking
+  "Remember this about you?". Settings → About you shows all it knows, to change or clear;
+  switch Memory off there and it's a plain chat.
+- **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
+  message to send it again, or ask for another answer. What you typed and didn't send stays
+  with its chat.
+- **Files**: the paperclip attaches text files, code and PDFs (their text). Photos need a model
+  that sees, which the phone doesn't run yet.
+- **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
+- **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
+  shows it for models that ran, and corrects its estimates for the others with it.
+
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
 `increased-memory-limit` entitlement raises that limit (on an 8 GB iPhone, to about 6 GB).
@@ -70,6 +85,8 @@ that touches the app or the crates it uses.
 - llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
   simulator, and the system keeps the result for later launches. Building them into the app
   (a `.metallib`) would remove the wait.
-- Tools and Agent mode, which the desktop has.
+- Developer mode: projects, the files tree and editor, Ask and Agent with a review of their
+  changes. Commands, the terminal, git and plugins that start a program can't run on iOS at
+  all; remote mode is for those.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
 - Remote mode: using the models on your computer from the phone.

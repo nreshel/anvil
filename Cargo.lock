@@ -267,6 +267,7 @@ dependencies = [
  "anvil-mcp",
  "anvil-sandbox",
  "anvil-tools",
+ "apple-native-keyring-store",
  "keyring",
  "regex",
  "schemars",

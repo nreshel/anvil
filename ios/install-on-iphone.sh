@@ -28,7 +28,10 @@ if ! xcodebuild -version >/dev/null 2>&1; then
     sudo xcode-select --switch /Applications/Xcode.app
   and run this again."
 fi
-xcodebuild -version | head -1
+# All of it, then its first line: xcodebuild crashes when a pipe like
+# `| head -1` closes before it's done writing.
+version=$(xcodebuild -version 2>/dev/null || true)
+echo "${version%%$'\n'*}"
 xcodebuild -license check >/dev/null 2>&1 || stop "Accept Xcode's license first:
   sudo xcodebuild -license accept
   (your Mac password; nothing shows as you type it), then run this again."

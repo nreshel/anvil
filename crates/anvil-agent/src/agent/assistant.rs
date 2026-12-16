@@ -29,6 +29,10 @@ impl<B: Backend> Agent<B> {
         cancel: &CancellationToken,
     ) -> Result<Outcome, AgentError> {
         let mut system = prompt::assistant(&prompt::today());
+        if !self.instructions.trim().is_empty() {
+            system.push_str("\n\nThe user's instructions for you:\n");
+            system.push_str(self.instructions.trim());
+        }
         system.push_str(&self.extras.assistant_guidance());
         system.push_str(&self.extras.about_you());
         system.push_str(&self.skills);

@@ -32,6 +32,11 @@ tracing.workspace = true
 # rt: spawn_blocking, for the repo map's file reading and parsing.
 tokio = { workspace = true, features = ["sync", "rt"] }
 
+# iOS allows only the keychain store that uses data protection. Anvil keeps
+# no plugin keys on a phone, but the crate has to build there.
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
+
 [dev-dependencies]
 # A small tool server to test with.
 anvil-mcp = { workspace = true, features = ["testing"] }

@@ -6,10 +6,37 @@ import Observation
 @Observable
 @MainActor
 final class ChatSession {
+    /// A file you attached, as the model reads it.
+    struct Attached: Codable, Hashable {
+        var name: String
+        var text: String
+    }
+
+    /// Something the assistant asks before it does it: "Remember this about
+    /// you?". The reply waits for `answer`.
+    struct Question: Identifiable {
+        let id = UUID()
+        let title: String
+        let detail: String
+        let answer: @Sendable (Bool) -> Void
+
+        /// The button that says yes.
+        var yes: String {
+            switch title {
+            case let title where title.hasPrefix("Remember"): "Remember"
+            case let title where title.hasPrefix("Open"): "Open"
+            case let title where title.hasPrefix("Search"): "Search"
+            default: "Yes"
+            }
+        }
+    }
+
     struct Line: Identifiable, Codable {
         var id = UUID()
         let role: Role
         var text: String
+        /// Yours: the files you attached to it.
+        var files: [Attached] = []
         var thinking = ""
         /// What it looked up first: "Searching the web for “…”".
         var steps: [String] = []
@@ -21,13 +48,14 @@ final class ChatSession {
             self.text = text
         }
 
-        private enum Keys: String, CodingKey { case id, role, text, thinking, steps, note }
+        private enum Keys: String, CodingKey { case id, role, text, files, thinking, steps, note }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: Keys.self)
             id = try values.decode(UUID.self, forKey: .id)
             role = try values.decode(String.self, forKey: .role) == "user" ? .user : .assistant
             text = try values.decode(String.self, forKey: .text)
+            files = try values.decodeIfPresent([Attached].self, forKey: .files) ?? []
             thinking = try values.decodeIfPresent(String.self, forKey: .thinking) ?? ""
             steps = try values.decodeIfPresent([String].self, forKey: .steps) ?? []
             note = try values.decodeIfPresent(String.self, forKey: .note)
@@ -38,6 +66,7 @@ final class ChatSession {
             try values.encode(id, forKey: .id)
             try values.encode(role == .user ? "user" : "assistant", forKey: .role)
             try values.encode(text, forKey: .text)
+            try values.encode(files, forKey: .files)
             try values.encode(thinking, forKey: .thinking)
             try values.encode(steps, forKey: .steps)
             try values.encodeIfPresent(note, forKey: .note)
@@ -75,6 +104,13 @@ final class ChatSession {
     var search: Search = UserDefaults.standard.string(forKey: "search") == "parallel" ? .parallel : .exa {
         didSet { UserDefaults.standard.set(search == .parallel ? "parallel" : "exa", forKey: "search") }
     }
+    /// What it knows about you, kept in `memory.md`: it reads it in every
+    /// chat, and asks before it adds to it. On unless you switch it off.
+    var memory = UserDefaults.standard.object(forKey: "memory") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(memory, forKey: "memory") }
+    }
+    /// What the assistant is waiting for you to answer.
+    private(set) var question: Question?
     private var stopper: Stop?
 
     func use(_ model: Model, named name: String) {
@@ -112,17 +148,25 @@ final class ChatSession {
 
     func stop() {
         stopper?.stop()
+        // A reply that waits for you can't stop until you've answered.
+        answer(false)
     }
 
-    /// Takes the chat back to before `line`, yours, and gives back what you
-    /// wrote there, to change and send again.
-    func rewind(to line: Line) -> String? {
+    func answer(_ yes: Bool) {
+        let asked = question
+        question = nil
+        asked?.answer(yes)
+    }
+
+    /// Takes the chat back to before `line`, yours, and gives it back, to
+    /// change and send again.
+    func rewind(to line: Line) -> Line? {
         guard !replying, line.role == .user, let index = lines.firstIndex(where: { $0.id == line.id }) else {
             return nil
         }
         lines.removeSubrange(index...)
         save()
-        return line.text
+        return line
     }
 
     /// The last answer again, written anew.
@@ -130,17 +174,19 @@ final class ChatSession {
         guard !replying, let index = lines.lastIndex(where: { $0.role == .user }) else {
             return
         }
-        let text = lines[index].text
+        let (text, files) = (lines[index].text, lines[index].files)
         lines.removeSubrange(index...)
-        send(text)
+        send(text, files: files)
     }
 
-    func send(_ text: String) {
+    func send(_ text: String, files: [Attached] = []) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let model, !replying, !text.isEmpty else {
             return
         }
-        lines.append(Line(role: .user, text: text))
+        var mine = Line(role: .user, text: text)
+        mine.files = files
+        lines.append(mine)
         if title == nil {
             title = Self.title(of: text)
         }
@@ -151,7 +197,12 @@ final class ChatSession {
         save()
         let (id, chat) = (answer.id, chatID)
         let options = ReplyOptions(
-            maxTokens: nil, temperature: nil, thinking: thinking, web: web ? search : nil
+            maxTokens: nil,
+            temperature: nil,
+            thinking: thinking,
+            web: web ? search : nil,
+            memory: memory ? Folders.anvil.path : nil,
+            attachments: files.map { Attachment(name: $0.name, text: $0.text) }
         )
         let stop = Stop()
         stopper = stop
@@ -174,6 +225,13 @@ final class ChatSession {
                         if let index = self.lines.firstIndex(where: { $0.id == id }) {
                             self.lines[index].steps.append(what)
                         }
+                    }
+                }
+            },
+            ask: { title, detail, answer in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self.question = Question(title: title, detail: detail, answer: answer)
                     }
                 }
             }
@@ -207,6 +265,7 @@ final class ChatSession {
     private func finish(_ result: Result<Reply, Error>, for id: UUID, in chat: UUID) {
         replying = false
         stopper = nil
+        question = nil
         if chat == chatID, let index = lines.firstIndex(where: { $0.id == id }) {
             Self.write(result, into: &lines[index])
             save()
@@ -294,6 +353,27 @@ struct SavedChat: Codable, Identifiable {
         try? FileManager.default.removeItem(at: file(id))
     }
 
+    /// The chat as Markdown, to share.
+    var markdown: String {
+        var text = "# \(title)\n"
+        for line in lines {
+            let who = line.role == .user ? "You" : "Anvil"
+            text += "\n**\(who):**"
+            if !line.files.isEmpty {
+                text += " (attached: \(line.files.map(\.name).joined(separator: ", ")))"
+            }
+            text += "\n\n\(line.text)\n"
+        }
+        return text
+    }
+
+    /// Whether `words` are in its name or anywhere in it.
+    func contains(_ words: String) -> Bool {
+        let words = words.trimmingCharacters(in: .whitespaces)
+        return words.isEmpty || title.localizedCaseInsensitiveContains(words)
+            || lines.contains { $0.text.localizedCaseInsensitiveContains(words) }
+    }
+
     /// Every kept chat, the latest first.
     static func all() -> [SavedChat] {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
@@ -309,15 +389,35 @@ final class Listener: ReplyListener {
     private let onText: @Sendable (String) -> Void
     private let onThinking: @Sendable (String) -> Void
     private let onLooking: @Sendable (String) -> Void
+    private let onAsk: @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void
 
     init(
         text: @escaping @Sendable (String) -> Void,
         thinking: @escaping @Sendable (String) -> Void,
-        looking: @escaping @Sendable (String) -> Void = { _ in }
+        looking: @escaping @Sendable (String) -> Void = { _ in },
+        ask: @escaping @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void = { _, _, answer in
+            answer(false)
+        }
     ) {
         onText = text
         onThinking = thinking
         onLooking = looking
+        onAsk = ask
+    }
+
+    /// Waits, on the reply's own thread, for your answer on screen.
+    func ask(question: String, detail: String) -> Bool {
+        final class Answer: @unchecked Sendable {
+            let done = DispatchSemaphore(value: 0)
+            var yes = false
+        }
+        let answer = Answer()
+        onAsk(question, detail) { yes in
+            answer.yes = yes
+            answer.done.signal()
+        }
+        answer.done.wait()
+        return answer.yes
     }
 
     func looking(what: String) {

@@ -1,5 +1,7 @@
+import PDFKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Talking with the loaded model.
 struct ChatView: View {
@@ -8,6 +10,9 @@ struct ChatView: View {
     @State private var showingChats = false
     @State private var showingSettings = false
     @State private var askingWeb = false
+    @State private var files: [ChatSession.Attached] = []
+    @State private var attaching = false
+    @State private var unreadable: String?
     @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
@@ -53,6 +58,48 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showingChats) { ChatsView() }
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        .alert(
+            chat.question?.title ?? "",
+            isPresented: Binding(get: { chat.question != nil }, set: { if !$0 { chat.answer(false) } }),
+            presenting: chat.question
+        ) { question in
+            Button("Not now", role: .cancel) { chat.answer(false) }
+            Button(question.yes) { chat.answer(true) }
+        } message: { question in
+            Text(question.detail)
+        }
+        .fileImporter(
+            isPresented: $attaching,
+            allowedContentTypes: [.text, .pdf, .sourceCode, .json, .xml, .html, .commaSeparatedText, .data],
+            allowsMultipleSelection: true
+        ) { picked in
+            switch picked {
+            case .success(let urls):
+                for url in urls {
+                    if let file = Self.read(url) {
+                        files.append(file)
+                    } else {
+                        unreadable = url.lastPathComponent
+                    }
+                }
+            case .failure(let error):
+                unreadable = error.localizedDescription
+            }
+        }
+        .alert("That file can't be read", isPresented: Binding(
+            get: { unreadable != nil }, set: { if !$0 { unreadable = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("\(unreadable ?? "") isn't text or a PDF with text in it. Photos and scans need a "
+                + "model that sees, which the phone doesn't run yet.")
+        }
+        // Each chat keeps what you typed and didn't send.
+        .onChange(of: chat.chatID) { old, new in
+            UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: "draft.\(old)")
+            draft = UserDefaults.standard.string(forKey: "draft.\(new)") ?? ""
+            files = []
+        }
         .alert("Let the model search the web?", isPresented: $askingWeb) {
             Button("Cancel", role: .cancel) {}
             Button("Switch on") {
@@ -94,8 +141,9 @@ struct ChatView: View {
         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
         if line.role == .user {
             Button("Edit and send again", systemImage: "pencil") {
-                if let text = chat.rewind(to: line) {
-                    draft = text
+                if let line = chat.rewind(to: line) {
+                    draft = line.text
+                    files = line.files
                     typing = true
                 }
             }
@@ -136,8 +184,75 @@ struct ChatView: View {
         .padding(.top, 40)
     }
 
+    /// A file as text: plain text as it is, a PDF's text. None for
+    /// anything else, or more than 10 MB.
+    static func read(_ url: URL) -> ChatSession.Attached? {
+        let opened = url.startAccessingSecurityScopedResource()
+        defer {
+            if opened {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size <= 10_000_000 else {
+            return nil
+        }
+        let text: String?
+        if url.pathExtension.lowercased() == "pdf" {
+            text = PDFDocument(url: url)?.string
+        } else {
+            text = (try? Data(contentsOf: url)).flatMap { data in
+                String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+            }
+        }
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !text.contains("\u{0}") else {
+            return nil
+        }
+        return ChatSession.Attached(name: url.lastPathComponent, text: text)
+    }
+
+    private var attachments: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack {
+                ForEach(files, id: \.self) { file in
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.text")
+                        Text(file.name).lineLimit(1)
+                        Button("Remove \(file.name)", systemImage: "xmark.circle.fill") {
+                            files.removeAll { $0 == file }
+                        }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                    }
+                    .font(.footnote)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.quaternary, in: Capsule())
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
     private var composer: some View {
+        VStack(spacing: 6) {
+            if !files.isEmpty {
+                attachments
+            }
+            message
+        }
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private var message: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            Button("Attach a file", systemImage: "paperclip") { attaching = true }
+                .labelStyle(.iconOnly)
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 6)
             globe
             TextField("Message", text: $draft, axis: .vertical)
                 .lineLimit(1...6)
@@ -150,8 +265,10 @@ struct ChatView: View {
                     .font(.title)
             } else {
                 Button("Send", systemImage: "arrow.up.circle.fill") {
-                    chat.send(draft)
+                    chat.send(draft, files: files)
                     draft = ""
+                    files = []
+                    UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
                 }
                 .labelStyle(.iconOnly)
                 .font(.title)
@@ -159,8 +276,6 @@ struct ChatView: View {
             }
         }
         .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
     }
 }
 
@@ -171,15 +286,21 @@ struct Bubble: View {
     var body: some View {
         let mine = line.role == .user
         VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+            if !line.files.isEmpty {
+                Label(line.files.map(\.name).joined(separator: ", "), systemImage: "paperclip")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
             ForEach(Array(line.steps.enumerated()), id: \.offset) { _, step in
-                Label(step, systemImage: step.hasPrefix("Reading") ? "doc.text" : "globe")
+                Label(step, systemImage: Self.icon(of: step))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             }
             if !line.thinking.isEmpty {
                 DisclosureGroup("Thinking", isExpanded: $showThinking) {
-                    Text(line.thinking).font(.footnote).foregroundStyle(.secondary)
+                    MarkdownView(text: line.thinking).font(.footnote).foregroundStyle(.secondary)
                 }
                 .font(.footnote)
             }
@@ -202,6 +323,13 @@ struct Bubble: View {
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
+
+    static func icon(of step: String) -> String {
+        if step.hasPrefix("Remembered") || step.hasPrefix("Not remembered") {
+            return "brain"
+        }
+        return step.hasPrefix("Reading") ? "doc.text" : "globe"
+    }
 }
 
 /// The chats you've had, latest first. They stay on this device.
@@ -211,11 +339,12 @@ struct ChatsView: View {
     @State private var chats: [SavedChat] = []
     @State private var renaming: SavedChat?
     @State private var name = ""
+    @State private var query = ""
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(chats) { kept in
+                ForEach(chats.filter { $0.contains(query) }) { kept in
                     Button {
                         library.chat.open(kept)
                         dismiss()
@@ -235,6 +364,9 @@ struct ChatsView: View {
                             name = kept.title
                             renaming = kept
                         }
+                        ShareLink(item: kept.markdown, subject: Text(kept.title)) {
+                            Label("Share", systemImage: "square.and.arrow.up")
+                        }
                         Button("Delete", systemImage: "trash", role: .destructive) { delete(kept) }
                     }
                 }
@@ -247,6 +379,7 @@ struct ChatsView: View {
                     )
                 }
             }
+            .searchable(text: $query, prompt: "Search your chats")
             .navigationTitle("Chats")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -302,6 +435,7 @@ struct ChatsView: View {
 struct SettingsView: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
+    @State private var aboutYou = memoryText(folder: Folders.anvil.path)
 
     var body: some View {
         @Bindable var chat = library.chat
@@ -316,6 +450,28 @@ struct SettingsView: View {
                     Text("Instructions")
                 } footer: {
                     Text("The model reads these before every chat: who to be, how to answer.")
+                }
+                Section {
+                    Toggle("Memory", isOn: $chat.memory)
+                    if chat.memory {
+                        TextEditor(text: $aboutYou)
+                            .frame(minHeight: 100)
+                            .accessibilityLabel("About you")
+                            .overlay(alignment: .topLeading) {
+                                if aboutYou.isEmpty {
+                                    Text("Nothing yet. Tell Anvil something about you, or write it here.")
+                                        .foregroundStyle(.tertiary)
+                                        .padding(.top, 8)
+                                        .padding(.leading, 5)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                    }
+                } header: {
+                    Text("About you")
+                } footer: {
+                    Text("Anvil reads this in every chat, and asks before it adds to it. "
+                        + "It stays on this device.")
                 }
                 if let details = chat.details {
                     Section("Model") {
@@ -349,6 +505,11 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .onDisappear {
+                if aboutYou != memoryText(folder: Folders.anvil.path) {
+                    try? setMemoryText(folder: Folders.anvil.path, text: aboutYou)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

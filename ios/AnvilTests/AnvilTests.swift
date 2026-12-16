@@ -135,11 +135,14 @@ final class AnvilTests: XCTestCase {
             func text(piece: String) { said += piece }
             func thinking(piece: String) {}
             func looking(what: String) {}
+            func ask(question: String, detail: String) -> Bool { false }
         }
         let heard = Heard()
         let reply = try model.reply(
             conversation: [ChatMessage(role: .user, text: "What is the capital of France?")],
-            options: ReplyOptions(maxTokens: 32, temperature: 0, thinking: nil, web: nil),
+            options: ReplyOptions(
+                maxTokens: 32, temperature: 0, thinking: nil, web: nil, memory: nil, attachments: []
+            ),
             listener: heard,
             stop: Stop()
         )
@@ -148,5 +151,28 @@ final class AnvilTests: XCTestCase {
         print("Reply on the simulator: \(reply.text)")
         print("\(reply.promptTokens ?? 0) tokens read, the first token after "
             + "\(reply.secondsToFirstToken ?? 0) s, \(reply.tokensPerSecond ?? 0) tokens/s")
+
+        // As the app asks: the everyday assistant, with what it knows about
+        // you and a file you attached.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try setMemoryText(folder: home.path, text: "- Lives in Delft.\n")
+        XCTAssertEqual(memoryText(folder: home.path), "- Lives in Delft.\n")
+        let assisted = Heard()
+        let answer = try model.reply(
+            conversation: [
+                ChatMessage(role: .system, text: "Answer briefly."),
+                ChatMessage(role: .user, text: "What does my note say?"),
+            ],
+            options: ReplyOptions(
+                maxTokens: 48, temperature: 0, thinking: nil, web: nil, memory: home.path,
+                attachments: [Attachment(name: "note.txt", text: "The meeting is at 3 pm.")]
+            ),
+            listener: assisted,
+            stop: Stop()
+        )
+        XCTAssertFalse(answer.text.isEmpty)
+        XCTAssertEqual(assisted.said, answer.text)
+        print("The assistant on the simulator: \(answer.text)")
     }
 }
