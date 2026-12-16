@@ -14,6 +14,7 @@ mod list;
 #[cfg(feature = "desktop")]
 mod probe;
 mod rank;
+mod speeds;
 #[cfg(test)]
 #[cfg(feature = "desktop")]
 mod tests;
@@ -30,9 +31,8 @@ pub use list::{LIST_URL, Rating, check_list};
 pub use probe::{Verified, configure, download};
 pub use rank::{Kv, Outlook, Place, Setting};
 use serde::Deserialize;
-#[cfg(any(test, feature = "desktop"))]
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+pub use speeds::{FEWEST_TOKENS, record_speed};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -309,6 +309,10 @@ pub struct Assessment {
     /// computer from RAM.
     gpu_speed: f64,
     ram_speed: f64,
+    /// What models usually did here, by file name (`speeds`).
+    measured: BTreeMap<String, f64>,
+    /// How much faster than estimated other models ran here.
+    correction: f64,
     pub disk: u64,
     pub local: Vec<Local>,
     list: List,
@@ -400,7 +404,7 @@ impl Assessment {
                 SLOW_RAM
             }
         });
-        Ok(Self {
+        let mut scan = Self {
             cpu: device.chip,
             gpu: device.name,
             ram: device.ram,
@@ -410,6 +414,8 @@ impl Assessment {
             vram: 0,
             gpu_speed: ram_speed,
             ram_speed,
+            measured: BTreeMap::new(),
+            correction: 1.0,
             disk: device.disk,
             local,
             list,
@@ -419,7 +425,9 @@ impl Assessment {
             use_installed_runtime: None,
             root,
             phone: true,
-        })
+        };
+        scan.calibrate();
+        Ok(scan)
     }
 
     /// A model file you chose, to be set up like any other.

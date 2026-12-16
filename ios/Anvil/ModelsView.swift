@@ -90,7 +90,9 @@ struct ModelRow: View {
         if let quant = model.quant {
             parts.append(quant)
         }
-        parts.append(String(format: "about %.0f tokens/s", model.tokensPerSecond))
+        parts.append(String(
+            format: model.measured ? "%.0f tokens/s here" : "about %.0f tokens/s", model.tokensPerSecond
+        ))
         parts.append("\(model.settings.context / 1024)K context")
         if let publisher = model.publisher {
             parts.append("by \(publisher)")

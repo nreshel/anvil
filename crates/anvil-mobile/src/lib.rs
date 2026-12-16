@@ -107,8 +107,10 @@ pub struct Recommendation {
     pub files: Vec<ModelFile>,
     /// A mixture of experts: fast for its size.
     pub experts: bool,
-    /// Tokens of a reply per second, about.
+    /// Tokens of a reply per second: about, or as it usually wrote here.
     pub tokens_per_second: f64,
+    /// `tokens_per_second` is what it did on this device.
+    pub measured: bool,
     /// How to load it (`Model::load`).
     pub settings: LoadSettings,
     /// How good it is, on the scale of Arena's main board, if known.
@@ -215,6 +217,7 @@ fn describe(
         files: Vec::new(),
         experts: candidate.experts(),
         tokens_per_second: outlook.speed,
+        measured: outlook.measured,
         settings: LoadSettings {
             context: outlook.setting.ctx,
             cache_bits: match outlook.setting.kv {
@@ -403,6 +406,7 @@ impl Stop {
 #[derive(uniffi::Object)]
 pub struct Model {
     engine: LocalEngine,
+    path: PathBuf,
 }
 
 #[uniffi::export]
@@ -423,8 +427,9 @@ impl Model {
             threads: Some(threads()),
             ..Settings::default()
         };
-        let engine = LocalEngine::load(&PathBuf::from(path), &settings).map_err(failed)?;
-        Ok(Arc::new(Self { engine }))
+        let path = PathBuf::from(path);
+        let engine = LocalEngine::load(&path, &settings).map_err(failed)?;
+        Ok(Arc::new(Self { engine, path }))
     }
 
     pub fn details(&self) -> ModelDetails {
@@ -507,6 +512,7 @@ impl Model {
                 seconds: 0.0,
             });
         };
+        self.remember_speed(&response.stats);
         let seconds = |time: Duration| time.as_secs_f64();
         Ok(Reply {
             text: response.content,
@@ -524,6 +530,25 @@ impl Model {
             seconds_to_first_token: response.stats.time_to_first_token.map(seconds),
             seconds: seconds(response.stats.elapsed),
         })
+    }
+}
+
+impl Model {
+    /// Notes how fast it wrote, so `recommend` says what this model does on
+    /// this device, and corrects its estimates for the others. Only for a
+    /// model in the app's own folder (`models` in it): those are the ones
+    /// `recommend` knows.
+    fn remember_speed(&self, stats: &anvil_llm::Stats) {
+        let Some(models) = self.path.parent() else {
+            return;
+        };
+        let Some(folder) = models.parent().filter(|_| models.ends_with("models")) else {
+            return;
+        };
+        if let (Some(tokens), Some(speed)) = (stats.generated_tokens, stats.tokens_per_second) {
+            // A note it couldn't keep changes nothing.
+            let _ = first_run::record_speed(folder, &self.path, tokens, speed);
+        }
     }
 }
 
@@ -758,6 +783,51 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reply.finish, Finish::Stopped);
+    }
+
+    #[test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    fn a_reply_s_speed_is_what_recommend_then_says() {
+        let source = PathBuf::from(std::env::var("ANVIL_TEST_MODEL").unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let path = models.join(source.file_name().unwrap());
+        std::fs::hard_link(&source, &path)
+            .or_else(|_| std::fs::copy(&source, &path).map(|_| ()))
+            .unwrap();
+        let settings = LoadSettings {
+            context: 2048,
+            cache_bits: 16,
+        };
+        let model = Model::load(path.to_string_lossy().into_owned(), settings).unwrap();
+        let question = ChatMessage {
+            role: Role::User,
+            text: "Write a long story about a lighthouse keeper and a storm.".into(),
+        };
+        let options = ReplyOptions {
+            max_tokens: Some(64),
+            temperature: Some(0.0),
+            thinking: None,
+            web: None,
+        };
+        let listener = Box::new(Arc::new(Heard::default()));
+        let reply = model.reply(vec![question], options, listener, Stop::new());
+        let reply = reply.unwrap();
+        assert!(reply.generated_tokens.unwrap() >= first_run::FEWEST_TOKENS, "{reply:?}");
+        let folder = dir.path().to_string_lossy().into_owned();
+        let found = recommend(iphone(5.5), folder, None, Purpose::Chat).unwrap();
+        let here = found.models.iter().find(|model| model.on_device).unwrap();
+        assert!(here.measured, "{here:?}");
+        assert_eq!(Some(here.tokens_per_second), reply.tokens_per_second);
+        // The others are estimates, corrected by it.
+        assert!(
+            found
+                .models
+                .iter()
+                .filter(|m| !m.on_device)
+                .all(|m| !m.measured)
+        );
     }
 
     #[test]

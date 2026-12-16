@@ -85,3 +85,35 @@ fn a_downloaded_list_is_used_if_newer() {
     assert_eq!(device(newer.as_bytes()).list_date(), "2999-01-01");
     assert_eq!(device(b"not a list").list_date(), built_in);
 }
+
+#[test]
+fn speeds_measured_here_correct_the_estimates() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    fs::create_dir_all(&models).unwrap();
+    let path = models.join("qwen-7b.gguf");
+    let header = gguf::tests::header("qwen2", "", gguf::tests::QWEN_7B);
+    fs::write(&path, header).unwrap();
+    let scan = || phone(dir.path(), 12 * GIB, 8 * GIB);
+    let here = |scan: &Assessment| Candidate::Existing(scan.local[0].clone());
+    let before = scan();
+    let estimate = before.outlook(&here(&before), Purpose::Chat);
+    assert!(!estimate.measured);
+    let download = before
+        .choices(Purpose::Chat)
+        .into_iter()
+        .find(|c| !c.existing());
+    let download = download.unwrap();
+    let estimated = before.outlook(&download, Purpose::Chat).speed;
+
+    // It ran twice as fast as estimated.
+    record_speed(dir.path(), &path, 40, 2.0 * estimate.speed).unwrap();
+    let after = scan();
+    let measured = after.outlook(&here(&after), Purpose::Chat);
+    assert!(measured.measured);
+    assert!((measured.speed / estimate.speed - 2.0).abs() < 0.01);
+    // So the others should too.
+    let corrected = after.outlook(&download, Purpose::Chat);
+    assert!(!corrected.measured);
+    assert!((corrected.speed / estimated - 2.0).abs() < 0.01);
+}

@@ -186,7 +186,7 @@ impl Assessment {
         let installed_runtime = find_runtime(config);
         let ours_is = ours.release.trim_start_matches('b').parse().ok();
         let available = free_ram(&system);
-        Ok(Self {
+        let mut scan = Self {
             installed_is_current: installed_runtime
                 .as_deref()
                 .is_some_and(|server| install::build_of(server) >= ours_is),
@@ -205,6 +205,8 @@ impl Assessment {
             } else {
                 SLOW_RAM
             },
+            measured: BTreeMap::new(),
+            correction: 1.0,
             disk: free_disk(&root)?,
             runtime: Some(
                 ours.runtimes
@@ -216,7 +218,9 @@ impl Assessment {
             local,
             list,
             phone: false,
-        })
+        };
+        scan.calibrate();
+        Ok(scan)
     }
     /// The same computer, measured again: other programs come and go while
     /// you choose, and during a long download.
