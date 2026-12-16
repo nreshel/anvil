@@ -37,10 +37,14 @@ xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || stop "Xcode hasn't finishe
   then run this again."
 command -v rustup >/dev/null || stop "Install Rust from https://rustup.rs, then open a new Terminal window.
   (Homebrew's Rust can't build for iPhone: it has no rustup.)"
-if ! command -v xcodegen >/dev/null; then
-    command -v brew >/dev/null || stop "Install Homebrew (https://brew.sh), or XcodeGen yourself."
-    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install xcodegen
-fi
+# CMake builds llama.cpp; XcodeGen makes the Xcode project. GitHub's Macs have
+# CMake already, yours may not.
+for tool in cmake xcodegen; do
+    if ! command -v "$tool" >/dev/null; then
+        command -v brew >/dev/null || stop "Install Homebrew (https://brew.sh), or $tool yourself."
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install "$tool"
+    fi
+done
 
 say "Finding your Apple team"
 # The teams of the Apple IDs in Xcode > Settings > Apple Accounts.

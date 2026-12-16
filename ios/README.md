@@ -28,7 +28,7 @@ On a Mac with Xcode, [rustup](https://rustup.rs) and [Homebrew](https://brew.sh)
    Security > Developer Mode on it (it restarts).
 3. In Terminal, in this repository: `ios/install-on-iphone.sh`
 
-The script installs XcodeGen if needed, builds the app, signs it with your Apple ID, installs
+The script installs CMake and XcodeGen if needed, builds the app, signs it with your Apple ID, installs
 it and opens it. The first time, iOS asks you to trust the developer (you): Settings >
 General > VPN & Device Management. With a free Apple ID the app opens for 7 days; run the
 script again to renew it.
@@ -36,7 +36,7 @@ script again to renew it.
 ## Build it
 
 On a Mac with Xcode 16 or newer, [rustup](https://rustup.rs) and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`):
+CMake and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install cmake xcodegen`):
 
 ```sh
 ios/build-rust.sh          # Rust for iPhone and the simulator, and the Swift bindings
