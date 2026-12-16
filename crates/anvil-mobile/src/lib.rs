@@ -4,8 +4,9 @@
 //!
 //! Swift and Kotlin see this through UniFFI. Everything that takes a while
 //! (`recommend`, `file_is_whole`, `Model::load`, `Model::reply`) blocks:
-//! call it off the main thread. Nothing here goes online: the app downloads
-//! the list and the models itself, so the system can do it in the background.
+//! call it off the main thread. Only web search, when you switch it on, goes
+//! online from here: the app downloads the list and the models itself, so
+//! the system can do it in the background.
 //!
 //! Empty on Windows, like anvil-engine.
 #![cfg(not(windows))]
@@ -14,13 +15,16 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::task::{Context, Poll, Wake, Waker};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use anvil_agent::{Action, AgentEvent, Approval, MapSettings, Provider, Router, Web};
 use anvil_engine::{Cache, LocalEngine, Settings};
-use anvil_llm::{Backend, CancellationToken, ChatRequest, FinishReason, Message, Sampling};
+use anvil_llm::{
+    Backend, CancellationToken, ChatRequest, FinishReason, Message, Sampling, Strategy,
+};
 use anvil_setup::first_run::{self, Assessment, Candidate, Kv};
+use anvil_tools::{ToolCall, WebCall};
 use sha2::{Digest, Sha256};
 
 uniffi::setup_scaffolding!();
@@ -318,6 +322,25 @@ pub struct ReplyOptions {
     pub temperature: Option<f32>,
     /// One of `ModelDetails::thinking`. None: the model's own default.
     pub thinking: Option<String>,
+    /// Look things up on the web first, with this search. None: don't.
+    pub web: Option<Search>,
+}
+
+/// Where web searches go: the same public search servers as on a computer.
+/// Each is free with a limit. What you search goes to it; nothing else does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Search {
+    Exa,
+    Parallel,
+}
+
+impl From<Search> for Provider {
+    fn from(search: Search) -> Self {
+        match search {
+            Search::Exa => Provider::Exa,
+            Search::Parallel => Provider::Parallel,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -354,6 +377,8 @@ pub trait ReplyListener: Send + Sync {
     fn text(&self, piece: String);
     /// The next piece of its thinking.
     fn thinking(&self, piece: String);
+    /// What it's looking up: "Searching the web for “…”", "Reading …".
+    fn looking(&self, what: String);
 }
 
 /// Stops a reply: make one per reply, and call `stop` from any thread.
@@ -447,12 +472,41 @@ impl Model {
             },
             ..ChatRequest::default()
         };
-        let mut heard = |event| match event {
-            anvil_llm::StreamEvent::Content(piece) => listener.text(piece),
-            anvil_llm::StreamEvent::Reasoning(piece) => listener.thinking(piece),
+        let (engine, cancel, listener) = (&self.engine, &stop.token, &*listener);
+        let answered = runtime()?.block_on(async move {
+            let request = match options.web {
+                Some(search) => {
+                    match look_up(engine, search, request, listener, cancel).await? {
+                        Some(request) => request,
+                        // Stopped while it looked.
+                        None => return Ok(None),
+                    }
+                }
+                None => request,
+            };
+            let mut heard = |event| match event {
+                anvil_llm::StreamEvent::Content(piece) => listener.text(piece),
+                anvil_llm::StreamEvent::Reasoning(piece) => listener.thinking(piece),
+            };
+            engine
+                .chat(&request, cancel, &mut heard)
+                .await
+                .map(Some)
+                .map_err(failed)
+        });
+        let Some(response) = answered? else {
+            return Ok(Reply {
+                text: String::new(),
+                thinking: String::new(),
+                finish: Finish::Stopped,
+                prompt_tokens: None,
+                cached_tokens: None,
+                generated_tokens: None,
+                tokens_per_second: None,
+                seconds_to_first_token: None,
+                seconds: 0.0,
+            });
         };
-        let response =
-            block_on(self.engine.chat(&request, &stop.token, &mut heard)).map_err(failed)?;
         let seconds = |time: Duration| time.as_secs_f64();
         Ok(Reply {
             text: response.content,
@@ -473,32 +527,105 @@ impl Model {
     }
 }
 
+/// The searches and pages for one answer, as the desktop's Chat mode does
+/// them: the model says, as JSON, what it wants to look up, until it has
+/// enough. Gives back the request with what it found; None if you stopped it.
+async fn look_up(
+    engine: &LocalEngine,
+    search: Search,
+    request: ChatRequest,
+    listener: &dyn ReplyListener,
+    cancel: &CancellationToken,
+) -> Result<Option<ChatRequest>, MobileError> {
+    let settings = lookup_settings(request.sampling.clone(), engine.info().context);
+    let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let looking = async move {
+        let web = Web::new(search.into(), None);
+        let found = anvil_agent::look_up(engine, web, &settings, request, &events, cancel).await;
+        // Done: the news ends.
+        drop(events);
+        found
+    };
+    let telling = async {
+        while let Some(event) = heard.recv().await {
+            if let Some(what) = looking_at(&event) {
+                listener.looking(what);
+            }
+        }
+    };
+    let (found, ()) = tokio::join!(looking, telling);
+    found.map_err(failed)
+}
+
+/// What `look_up` needs of the agent's settings: room in the context, and
+/// asking for JSON with a grammar, which the engine has.
+fn lookup_settings(sampling: Sampling, context: u32) -> anvil_agent::Settings {
+    let context = context as usize;
+    // What's left is for the answer.
+    let answer = (context / 4).min(2048);
+    anvil_agent::Settings {
+        max_steps: 6,
+        max_repeats: 2,
+        max_retries: 2,
+        max_fix_attempts: 0,
+        check_max_errors: 0,
+        reply_max_tokens: answer as u32,
+        budget_tokens: context - answer,
+        repo_map_tokens: 0,
+        map: MapSettings {
+            max_file_bytes: 0,
+            max_signature_chars: 0,
+        },
+        approval: Approval::ReadOnly,
+        allowed_commands: Vec::new(),
+        verify_command: None,
+        strategy: Strategy::Schema,
+        sampling,
+        router: Router::default(),
+        write_answer: false,
+    }
+}
+
+/// A step of a search, as the app shows it.
+fn looking_at(event: &AgentEvent) -> Option<String> {
+    match event {
+        AgentEvent::Step {
+            action: Action::Tool(ToolCall::Web(call)),
+            ..
+        } => Some(match call {
+            WebCall::WebSearch { query } => format!("Searching the web for “{query}”"),
+            WebCall::WebRead { url, .. } => format!("Reading {url}"),
+        }),
+        AgentEvent::ToolResult {
+            result: Err(error), ..
+        } => Some(format!("That didn't work: {error}")),
+        AgentEvent::Problem(problem) => Some(problem.clone()),
+        _ => None,
+    }
+}
+
+/// tokio, for the search servers: the engine itself needs none.
+fn runtime() -> Result<&'static tokio::runtime::Runtime, MobileError> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("anvil-web")
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(|reason| MobileError::Failed(reason.clone()))
+}
+
 /// Threads for what the processor does: one core left for the app, and no
 /// more than 4. llama.cpp's threads wait for each other at every step, so one
 /// the system puts aside holds up all of them.
 fn threads() -> u32 {
     let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
     u32::try_from(cores.saturating_sub(1).clamp(1, 4)).unwrap_or(1)
-}
-
-/// Runs a future on this thread. The engine works on its own thread, so this
-/// one only waits for its news.
-fn block_on<F: Future>(future: F) -> F::Output {
-    struct Unpark(std::thread::Thread);
-    impl Wake for Unpark {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut context = Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
-        std::thread::park();
-    }
 }
 
 #[cfg(test)]
@@ -581,6 +708,7 @@ mod tests {
             self.0.lock().unwrap().push_str(&piece);
         }
         fn thinking(&self, _: String) {}
+        fn looking(&self, _: String) {}
     }
 
     #[test]
@@ -602,6 +730,7 @@ mod tests {
             max_tokens: Some(32),
             temperature: Some(0.0),
             thinking: None,
+            web: None,
         };
         let reply = model
             .reply(
@@ -631,6 +760,41 @@ mod tests {
         assert_eq!(reply.finish, Finish::Stopped);
     }
 
+    #[test]
+    fn searches_are_told_as_people_read_them() {
+        let search = AgentEvent::Step {
+            number: 1,
+            action: Action::Tool(ToolCall::Web(WebCall::WebSearch {
+                query: "llama.cpp metal".into(),
+            })),
+        };
+        assert_eq!(
+            looking_at(&search).as_deref(),
+            Some("Searching the web for “llama.cpp metal”")
+        );
+        let read = AgentEvent::Step {
+            number: 2,
+            action: Action::Tool(ToolCall::Web(WebCall::WebRead {
+                url: "https://a.example/x".into(),
+                start: None,
+            })),
+        };
+        assert_eq!(
+            looking_at(&read).as_deref(),
+            Some("Reading https://a.example/x")
+        );
+        assert_eq!(looking_at(&AgentEvent::Answer("hi".into())), None);
+    }
+
+    #[test]
+    fn the_answer_keeps_room_beside_the_pages() {
+        let small = lookup_settings(Sampling::default(), 4096);
+        assert_eq!((small.budget_tokens, small.reply_max_tokens), (3072, 1024));
+        let large = lookup_settings(Sampling::default(), 32768);
+        assert_eq!((large.budget_tokens, large.reply_max_tokens), (30720, 2048));
+        assert_eq!(large.approval, Approval::ReadOnly);
+    }
+
     /// With ANVIL_THINKING_MODEL, a model whose template switches thinking
     /// (Qwen3 0.6B).
     #[test]
@@ -654,6 +818,7 @@ mod tests {
             max_tokens: Some(48),
             temperature: Some(0.0),
             thinking: Some("off".into()),
+            web: None,
         };
         let heard = Box::new(Arc::new(Heard::default()));
         let reply = model
@@ -663,16 +828,5 @@ mod tests {
             reply.thinking.is_empty() && reply.text.contains('4'),
             "{reply:?}"
         );
-    }
-
-    #[test]
-    fn waiting_for_another_thread_works() {
-        let (tell, heard) = tokio::sync::oneshot::channel();
-        let thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            tell.send(7).unwrap();
-        });
-        assert_eq!(block_on(heard), Ok(7));
-        thread.join().unwrap();
     }
 }

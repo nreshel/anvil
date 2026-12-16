@@ -7,6 +7,8 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var showingChats = false
     @State private var showingSettings = false
+    @State private var askingWeb = false
+    @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
     private var chat: ChatSession { library.chat }
@@ -51,6 +53,40 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showingChats) { ChatsView() }
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        .alert("Let the model search the web?", isPresented: $askingWeb) {
+            Button("Cancel", role: .cancel) {}
+            Button("Switch on") {
+                webExplained = true
+                chat.web = true
+            }
+        } message: {
+            Text(Self.webText(chat.search))
+        }
+    }
+
+    /// What you should know before the first search.
+    static func webText(_ search: Search) -> String {
+        "Before it answers, the model can look things up. Its search words and the pages it "
+            + "opens go to \(search.name) (\(search.site)), a company outside this phone. "
+            + "Your chats stay here.\n\nThe globe switches it off again, and Settings has "
+            + "another search service."
+    }
+
+    private var globe: some View {
+        Button("Web search", systemImage: chat.web ? "globe.americas.fill" : "globe") {
+            if chat.web {
+                chat.web = false
+            } else if webExplained {
+                chat.web = true
+            } else {
+                askingWeb = true
+            }
+        }
+        .labelStyle(.iconOnly)
+        .font(.title2)
+        .foregroundStyle(chat.web ? Color.accentColor : Color.secondary)
+        .accessibilityValue(chat.web ? "On" : "Off")
+        .padding(.bottom, 6)
     }
 
     @ViewBuilder
@@ -102,6 +138,7 @@ struct ChatView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            globe
             TextField("Message", text: $draft, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($typing)
@@ -134,6 +171,12 @@ struct Bubble: View {
     var body: some View {
         let mine = line.role == .user
         VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+            ForEach(Array(line.steps.enumerated()), id: \.offset) { _, step in
+                Label(step, systemImage: step.hasPrefix("Reading") ? "doc.text" : "globe")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
             if !line.thinking.isEmpty {
                 DisclosureGroup("Thinking", isExpanded: $showThinking) {
                     Text(line.thinking).font(.footnote).foregroundStyle(.secondary)
@@ -287,6 +330,17 @@ struct SettingsView: View {
                     }
                 }
                 Section {
+                    Picker("Search service", selection: $chat.search) {
+                        Text(Search.exa.name).tag(Search.exa)
+                        Text(Search.parallel.name).tag(Search.parallel)
+                    }
+                } header: {
+                    Text("Web search")
+                } footer: {
+                    Text("Gets the model's searches when the globe by your message is on. "
+                        + "Free, with a limit.")
+                }
+                Section {
                     Button("Choose another model") {
                         dismiss()
                         library.unload()
@@ -300,6 +354,22 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+extension Search {
+    var name: String {
+        switch self {
+        case .exa: "Exa"
+        case .parallel: "Parallel"
+        }
+    }
+
+    var site: String {
+        switch self {
+        case .exa: "exa.ai"
+        case .parallel: "parallel.ai"
         }
     }
 }

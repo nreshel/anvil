@@ -134,11 +134,12 @@ final class AnvilTests: XCTestCase {
             var said = ""
             func text(piece: String) { said += piece }
             func thinking(piece: String) {}
+            func looking(what: String) {}
         }
         let heard = Heard()
         let reply = try model.reply(
             conversation: [ChatMessage(role: .user, text: "What is the capital of France?")],
-            options: ReplyOptions(maxTokens: 32, temperature: 0, thinking: nil),
+            options: ReplyOptions(maxTokens: 32, temperature: 0, thinking: nil, web: nil),
             listener: heard,
             stop: Stop()
         )

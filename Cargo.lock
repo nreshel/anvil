@@ -426,9 +426,11 @@ dependencies = [
 name = "anvil-mobile"
 version = "0.1.0"
 dependencies = [
+ "anvil-agent",
  "anvil-engine",
  "anvil-llm",
  "anvil-setup",
+ "anvil-tools",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",

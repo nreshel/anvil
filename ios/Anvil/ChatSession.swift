@@ -11,6 +11,8 @@ final class ChatSession {
         let role: Role
         var text: String
         var thinking = ""
+        /// What it looked up first: "Searching the web for “…”".
+        var steps: [String] = []
         /// "212 tokens, 24 tokens/s".
         var note: String?
 
@@ -19,7 +21,7 @@ final class ChatSession {
             self.text = text
         }
 
-        private enum Keys: String, CodingKey { case id, role, text, thinking, note }
+        private enum Keys: String, CodingKey { case id, role, text, thinking, steps, note }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: Keys.self)
@@ -27,6 +29,7 @@ final class ChatSession {
             role = try values.decode(String.self, forKey: .role) == "user" ? .user : .assistant
             text = try values.decode(String.self, forKey: .text)
             thinking = try values.decodeIfPresent(String.self, forKey: .thinking) ?? ""
+            steps = try values.decodeIfPresent([String].self, forKey: .steps) ?? []
             note = try values.decodeIfPresent(String.self, forKey: .note)
         }
 
@@ -36,6 +39,7 @@ final class ChatSession {
             try values.encode(role == .user ? "user" : "assistant", forKey: .role)
             try values.encode(text, forKey: .text)
             try values.encode(thinking, forKey: .thinking)
+            try values.encode(steps, forKey: .steps)
             try values.encodeIfPresent(note, forKey: .note)
         }
     }
@@ -62,6 +66,14 @@ final class ChatSession {
     /// What the model is told before every chat. Yours to change in Settings.
     var instructions = UserDefaults.standard.string(forKey: "instructions") ?? usualInstructions {
         didSet { UserDefaults.standard.set(instructions, forKey: "instructions") }
+    }
+    /// Look things up on the web before answering, with this search: from
+    /// your next message on. Off unless you switch it on.
+    var web = UserDefaults.standard.bool(forKey: "web") {
+        didSet { UserDefaults.standard.set(web, forKey: "web") }
+    }
+    var search: Search = UserDefaults.standard.string(forKey: "search") == "parallel" ? .parallel : .exa {
+        didSet { UserDefaults.standard.set(search == .parallel ? "parallel" : "exa", forKey: "search") }
     }
     private var stopper: Stop?
 
@@ -138,7 +150,9 @@ final class ChatSession {
         lines.append(answer)
         save()
         let (id, chat) = (answer.id, chatID)
-        let options = ReplyOptions(maxTokens: nil, temperature: nil, thinking: thinking)
+        let options = ReplyOptions(
+            maxTokens: nil, temperature: nil, thinking: thinking, web: web ? search : nil
+        )
         let stop = Stop()
         stopper = stop
         replying = true
@@ -152,6 +166,15 @@ final class ChatSession {
             thinking: { piece in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { self.add(piece, to: id, thinking: true) }
+                }
+            },
+            looking: { what in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if let index = self.lines.firstIndex(where: { $0.id == id }) {
+                            self.lines[index].steps.append(what)
+                        }
+                    }
                 }
             }
         )
@@ -285,10 +308,20 @@ struct SavedChat: Codable, Identifiable {
 final class Listener: ReplyListener {
     private let onText: @Sendable (String) -> Void
     private let onThinking: @Sendable (String) -> Void
+    private let onLooking: @Sendable (String) -> Void
 
-    init(text: @escaping @Sendable (String) -> Void, thinking: @escaping @Sendable (String) -> Void) {
+    init(
+        text: @escaping @Sendable (String) -> Void,
+        thinking: @escaping @Sendable (String) -> Void,
+        looking: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
         onText = text
         onThinking = thinking
+        onLooking = looking
+    }
+
+    func looking(what: String) {
+        onLooking(what)
     }
 
     func text(piece: String) {
