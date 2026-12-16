@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anvil_agent::{
     Choice, HookRequest, Origin, Plugin, Store, Wants, catalog, lift_keys, look_in_folder,
-    servers_in,
+    registry, servers_in,
 };
 use anvil_mcp::Connection;
 
@@ -120,7 +120,8 @@ pub fn remove_plugin(folder: String, name: String) -> Result<(), MobileError> {
     Ok(())
 }
 
-/// A tool server on the web that Anvil suggests, as on a computer.
+/// A tool server on the web that Anvil suggests, or that the MCP Registry
+/// has, as on a computer.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ServerSuggestion {
     /// What `add_server` takes; also its plugin's name.
@@ -137,6 +138,16 @@ pub struct ServerSuggestion {
     pub keys: Vec<ServerKey>,
     /// It's on the phone already.
     pub added: bool,
+    /// Where its tools come from: "https://mcp.deepwiki.com/mcp".
+    #[uniffi(default = "")]
+    pub address: String,
+    /// Who published it, for one from the registry: "github.com/brave".
+    #[uniffi(default = None)]
+    pub by: Option<String>,
+    /// Its settings, for one from the registry: `add_found_server` takes
+    /// them back.
+    #[uniffi(default = "")]
+    pub settings: String,
 }
 
 /// A key a tool server takes.
@@ -154,6 +165,15 @@ pub struct ServerKey {
     pub secret: bool,
 }
 
+/// What a search of the MCP Registry found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FoundServers {
+    /// Those on the web: the phone can use them. The closest first.
+    pub servers: Vec<ServerSuggestion>,
+    /// How many more it found that need a computer: programs, Docker.
+    pub other: u32,
+}
+
 /// The tool servers Anvil suggests that are on the web: those the phone can
 /// use. Those that are programs need a computer.
 #[uniffi::export]
@@ -162,28 +182,63 @@ pub fn suggested_servers(folder: String) -> Vec<ServerSuggestion> {
     catalog::entries()
         .into_iter()
         .filter(|entry| entry.command().is_none())
-        .map(|entry| ServerSuggestion {
-            added: store.has(&entry.id),
-            keys: entry
-                .keys
-                .iter()
-                .map(|key| ServerKey {
-                    name: key.name.clone(),
-                    label: key.label.clone(),
-                    link: key.link.clone(),
-                    how: key.how.clone(),
-                    optional: key.optional,
-                    secret: key.secret,
-                })
-                .collect(),
-            id: entry.id,
-            name: entry.name,
-            about: entry.about,
-            note: entry.note,
-            example: entry.example,
-            page: entry.page,
-        })
+        .map(|entry| suggestion(&store, entry, None))
         .collect()
+}
+
+/// Searches the MCP Registry for `text`, as the desktop does: its servers
+/// on the web. It reaches the registry (registry.modelcontextprotocol.io).
+#[uniffi::export]
+pub fn search_servers(folder: String, text: String) -> Result<FoundServers, MobileError> {
+    let found = crate::runtime()?
+        .block_on(registry::search(text.trim(), None))
+        .map_err(|why| {
+            MobileError::Failed(format!("The MCP Registry can't be searched: {why}."))
+        })?;
+    let store = store(&folder);
+    let (web, programs): (Vec<_>, Vec<_>) = found
+        .listed
+        .into_iter()
+        .partition(|listed| listed.entry.command().is_none());
+    Ok(FoundServers {
+        servers: web
+            .into_iter()
+            .map(|listed| suggestion(&store, listed.entry, Some(listed.by)))
+            .collect(),
+        other: u32::try_from(found.cannot + programs.len()).unwrap_or(u32::MAX),
+    })
+}
+
+fn suggestion(store: &Store, entry: catalog::Entry, by: Option<String>) -> ServerSuggestion {
+    ServerSuggestion {
+        added: store.has(&entry.id),
+        keys: entry
+            .keys
+            .iter()
+            .map(|key| ServerKey {
+                name: key.name.clone(),
+                label: key.label.clone(),
+                link: key.link.clone(),
+                how: key.how.clone(),
+                optional: key.optional,
+                secret: key.secret,
+            })
+            .collect(),
+        address: entry.server["url"].as_str().unwrap_or_default().to_owned(),
+        // Those Anvil suggests are found by `id` again.
+        settings: if by.is_some() {
+            entry.server.to_string()
+        } else {
+            String::new()
+        },
+        by,
+        id: entry.id,
+        name: entry.name,
+        about: entry.about,
+        note: entry.note,
+        example: entry.example,
+        page: entry.page,
+    }
 }
 
 /// Adds the suggested server `id` as a plugin, with your `keys` (by name)
@@ -199,6 +254,53 @@ pub fn add_server(
         .into_iter()
         .find(|entry| entry.id == id && entry.command().is_none())
         .ok_or_else(|| MobileError::Failed(format!("There's no tool server called {id}.")))?;
+    set_up(&folder, &entry, keys)
+}
+
+/// Adds a server the registry search found, as `add_server` adds one Anvil
+/// suggests.
+#[uniffi::export]
+pub fn add_found_server(
+    folder: String,
+    server: ServerSuggestion,
+    keys: HashMap<String, String>,
+) -> Result<PluginInfo, MobileError> {
+    let settings = serde_json::from_str(&server.settings)
+        .map_err(|_| MobileError::Failed(format!("{}'s settings can't be read.", server.name)))?;
+    let entry = catalog::Entry {
+        id: server.id,
+        name: server.name,
+        about: server.about,
+        needs: None,
+        keys: server
+            .keys
+            .into_iter()
+            .map(|key| catalog::Key {
+                name: key.name,
+                label: key.label,
+                link: key.link,
+                how: key.how,
+                optional: key.optional,
+                secret: key.secret,
+            })
+            .collect(),
+        folders: None,
+        tools: None,
+        tokens: None,
+        note: server.note,
+        example: server.example,
+        page: server.page,
+        server: settings,
+    };
+    set_up(&folder, &entry, keys)
+}
+
+/// Makes `entry`'s plugin, its keys in the keychain, allowed to connect.
+fn set_up(
+    folder: &str,
+    entry: &catalog::Entry,
+    keys: HashMap<String, String>,
+) -> Result<PluginInfo, MobileError> {
     let keys: BTreeMap<String, String> = keys
         .into_iter()
         .map(|(name, key)| (name, key.trim().to_owned()))
@@ -214,15 +316,21 @@ pub fn add_server(
     let spec = entry
         .spec(&entry.id, &[], &keys)
         .map_err(MobileError::Failed)?;
-    let plugin = store(&folder)
+    if !matches!(spec.connection, Connection::Http { .. }) {
+        return Err(MobileError::Failed(format!(
+            "{} is a program, which iOS lets no app start.",
+            entry.name
+        )));
+    }
+    let plugin = store(folder)
         .set_up(&entry.id, &entry.about, &[spec], &keys)
         .map_err(failed)?;
-    let mut kept = choices(&folder);
+    let mut kept = choices(folder);
     for server in &plugin.servers {
         let choice = Choice::Allowed(server.fingerprint.clone());
         kept.insert(plugin.server_key(server), choice);
     }
-    keep(&folder, &kept);
+    keep(folder, &kept);
     Ok(info(&plugin))
 }
 
@@ -591,6 +699,41 @@ mod tests {
             ..request
         };
         assert!(!allow(Some(&folder), &program, |_, _| panic!("asked")));
+    }
+
+    #[test]
+    fn a_server_from_the_registry_is_added_from_what_the_search_gave() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().to_string_lossy().into_owned();
+        let listed = registry::listed(&serde_json::json!({
+            "name": "com.example/docs-mcp",
+            "title": "Example docs",
+            "description": "Reads the example docs.",
+            "remotes": [{"type": "streamable-http", "url": "https://docs.example.com/mcp"}]
+        }))
+        .unwrap();
+        let found = suggestion(&store(&folder), listed.entry, Some(listed.by));
+        assert_eq!(found.address, "https://docs.example.com/mcp");
+        assert_eq!(found.by.as_deref(), Some("example.com"));
+        let added = add_found_server(folder.clone(), found, HashMap::new()).unwrap();
+        assert_eq!(added.sites, ["https://docs.example.com/mcp"]);
+        // Anvil's own suggestions are found by id, without settings.
+        let deepwiki = suggested_servers(folder.clone());
+        assert!(
+            deepwiki
+                .iter()
+                .all(|s| s.settings.is_empty() && s.by.is_none())
+        );
+        // Settings that start a program aren't for a phone.
+        let mut program = deepwiki[0].clone();
+        program.id = "clock".into();
+        program.keys.clear();
+        program.settings = r#"{"command": "uvx", "args": ["mcp-server-time"]}"#.into();
+        let refused = add_found_server(folder, program, HashMap::new());
+        assert!(
+            matches!(&refused, Err(MobileError::Failed(why)) if why.contains("program")),
+            "{refused:?}"
+        );
     }
 
     #[test]

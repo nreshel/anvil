@@ -72,6 +72,10 @@ struct PluginsView: View {
     @State private var added: String?
     /// A suggested server that takes keys: they're asked for first.
     @State private var adding: ServerSuggestion?
+    /// Searching the MCP Registry, as on a computer.
+    @State private var query = ""
+    @State private var searching = false
+    @State private var found: FoundServers?
 
     private var shelf: PluginShelf { library.chat.plugins }
 
@@ -140,6 +144,7 @@ struct PluginsView: View {
                             ServerCard(server: server) { add(server) }
                         }
                     }
+                    registry
                 }
                 .padding(16)
             }
@@ -196,6 +201,69 @@ struct PluginsView: View {
         .card(padding: 20, radius: 10)
     }
 
+    /// The desktop's search of the MCP Registry: its servers on the web.
+    @ViewBuilder
+    private var registry: some View {
+        SectionLabel(text: "MCP Registry")
+            .padding(.top, 6)
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Anvil.text3)
+            TextField("Search the MCP Registry", text: $query)
+                .font(.inter(15))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .onSubmit { search() }
+            if searching {
+                ProgressView()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
+        .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.border))
+        if let found {
+            let have = Set(shelf.all.map(\.name))
+            let shown = found.servers.filter { !have.contains($0.id) }
+            ForEach(Array(shown.enumerated()), id: \.offset) { _, server in
+                ServerCard(server: server) { add(server) }
+            }
+            if shown.isEmpty && found.other == 0 {
+                Text("Nothing there for “\(query)”.").font(.inter(14)).foregroundStyle(Anvil.text3)
+            }
+            if found.other > 0 {
+                Text("\(found.other) more \(found.other == 1 ? "needs" : "need") a computer: "
+                    + "they're programs, which iOS lets no app start.")
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.text3)
+            }
+        } else {
+            Text("Anyone can add to the registry, and Anvil doesn't check what's there: read a "
+                + "server's page before you add it.")
+                .font(.inter(13))
+                .foregroundStyle(Anvil.text3)
+        }
+    }
+
+    private func search() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !searching else {
+            return
+        }
+        searching = true
+        let folder = Folders.anvil.path
+        Task {
+            do {
+                found = try await Task.detached(priority: .userInitiated) {
+                    try searchServers(folder: folder, text: text)
+                }.value
+            } catch {
+                problem = message(error)
+            }
+            searching = false
+        }
+    }
+
     /// One with no keys is added at once; one with keys asks for them.
     private func add(_ server: ServerSuggestion) {
         guard server.keys.isEmpty else {
@@ -203,7 +271,7 @@ struct PluginsView: View {
             return
         }
         do {
-            _ = try addServer(folder: Folders.anvil.path, id: server.id, keys: [:])
+            _ = try ServerCard.add(server, keys: [:])
             shelf.refresh()
             added = "Added \(server.name). Try: \(server.example)"
         } catch {
@@ -314,10 +382,19 @@ struct PluginCard: View {
 
 extension ServerSuggestion: Identifiable {}
 
-/// A tool server Anvil suggests: what it's for, and Add.
+/// A tool server Anvil suggests, or the registry has: what it's for, and Add.
 struct ServerCard: View {
     let server: ServerSuggestion
     let add: () -> Void
+
+    /// Adds it: one Anvil suggests by its name, one from the registry with
+    /// the settings the search gave.
+    static func add(_ server: ServerSuggestion, keys: [String: String]) throws -> PluginInfo {
+        if server.settings.isEmpty {
+            return try addServer(folder: Folders.anvil.path, id: server.id, keys: keys)
+        }
+        return try addFoundServer(folder: Folders.anvil.path, server: server, keys: keys)
+    }
 
     /// The key it can't do without, if any.
     private var needs: String? {
@@ -336,6 +413,14 @@ struct ServerCard: View {
                     .accessibilityLabel("Add \(server.name)")
             }
             Text(server.about).font(.inter(15)).foregroundStyle(Anvil.text2)
+                .lineLimit(4)
+            if !server.address.isEmpty {
+                Text(server.address)
+                    .font(.mono(12))
+                    .foregroundStyle(Anvil.text3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
             if let note = server.note {
                 Text(note).font(.inter(13)).foregroundStyle(Anvil.text3)
             }
@@ -415,7 +500,7 @@ struct AddServer: View {
 
     private func add() {
         do {
-            _ = try addServer(folder: Folders.anvil.path, id: server.id, keys: keys)
+            _ = try ServerCard.add(server, keys: keys)
             added()
             dismiss()
         } catch {
