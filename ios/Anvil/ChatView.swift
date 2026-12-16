@@ -35,11 +35,32 @@ struct ChatView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Models") { library.unload() }
             }
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let details = chat.details, details.thinking.count >= 2 {
+                    thinking(details)
+                }
                 Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
                     .disabled(chat.lines.isEmpty)
             }
         }
+    }
+
+    /// How hard the model thinks before it answers: off and on, or levels.
+    private func thinking(_ details: ModelDetails) -> some View {
+        let chosen = Binding(
+            get: { chat.thinking ?? details.thinkingDefault ?? "" },
+            set: { chat.thinking = $0 }
+        )
+        return Menu {
+            Picker("Thinking", selection: chosen) {
+                ForEach(details.thinking, id: \.self) { level in
+                    Text(level.prefix(1).uppercased() + level.dropFirst()).tag(level)
+                }
+            }
+        } label: {
+            Label("Thinking", systemImage: chosen.wrappedValue == "off" ? "lightbulb.slash" : "lightbulb")
+        }
+        .disabled(chat.replying)
     }
 
     private var intro: some View {

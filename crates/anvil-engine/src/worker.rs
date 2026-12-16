@@ -19,6 +19,7 @@ use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
+use crate::template::{Said, Template};
 use crate::think::ThinkSplitter;
 use crate::{Cache, EngineError, Job, Settings, Update, tools};
 
@@ -93,6 +94,7 @@ pub(crate) fn run(
             return;
         }
     };
+    let jinja = jinja(model, &template);
     let mut ctx = match model.new_context(backend, context_params(settings)) {
         Ok(ctx) => ctx,
         Err(error) => {
@@ -104,6 +106,7 @@ pub(crate) fn run(
     let mut turn = Turn {
         model,
         template: &template,
+        jinja: &jinja,
         cached: Vec::new(),
     };
     while let Ok(job) = inbox.recv() {
@@ -117,6 +120,25 @@ pub(crate) fn run(
     }
 }
 
+/// The model's template as llama-server runs it, with its BOS and EOS.
+fn jinja(model: &LlamaModel, template: &LlamaChatTemplate) -> Template {
+    let vocab = model.vocab();
+    let text = |token: LlamaToken| {
+        (0..vocab.n_tokens())
+            .contains(&token.0)
+            .then(|| vocab.text(token))
+            .flatten()
+            .map(|text| text.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    Template::new(
+        template.to_str().unwrap_or_default(),
+        text(vocab.bos()),
+        text(vocab.eos()),
+        vocab.should_add_bos(),
+    )
+}
+
 fn failed(what: &str, error: impl std::fmt::Display) -> LlmError {
     LlmError::Server(format!("{what}: {error}"))
 }
@@ -124,7 +146,9 @@ fn failed(what: &str, error: impl std::fmt::Display) -> LlmError {
 /// What carries over from one request to the next.
 struct Turn<'a> {
     model: &'a LlamaModel,
+    /// llama.cpp's own, for a template MiniJinja can't run.
     template: &'a LlamaChatTemplate,
+    jinja: &'a Template,
     /// The tokens in the model's memory, from the start.
     cached: Vec<LlamaToken>,
 }
@@ -149,19 +173,27 @@ impl Reply {
 }
 
 impl Turn<'_> {
-    fn answer(&mut self, ctx: &mut LlamaContext<'_>, job: &Job) -> Result<ChatResponse, LlmError> {
-        let started = Instant::now();
-        let request = &job.request;
-        let (messages, schema) = prepare(request)?;
+    /// The prompt from llama.cpp's own templates: no switches for thinking.
+    fn builtin(&self, messages: Vec<Said>) -> Result<String, LlmError> {
         let messages = messages
             .into_iter()
             .map(|(role, content)| LlamaChatMessage::new(role.into(), content))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| failed("a message can't be read", error))?;
-        let prompt = self
-            .model
+        self.model
             .apply_chat_template(self.template, &messages, true)
-            .map_err(|error| failed("the chat template failed", error))?;
+            .map_err(|error| failed("the chat template failed", error))
+    }
+
+    fn answer(&mut self, ctx: &mut LlamaContext<'_>, job: &Job) -> Result<ChatResponse, LlmError> {
+        let started = Instant::now();
+        let request = &job.request;
+        let (messages, schema) = prepare(request)?;
+        let effort = request.sampling.reasoning_effort.as_deref();
+        let prompt = match self.jinja.render(&messages, effort) {
+            Some(prompt) => prompt,
+            None => self.builtin(messages)?,
+        };
         let vocab = self.model.vocab();
         let tokens = vocab.tokenize(prompt.as_bytes(), true, true);
         let room = ctx.n_ctx() as usize;
@@ -304,9 +336,6 @@ fn stopped(
     }
 }
 
-/// One message for the chat template: who said it, and what.
-type Said = (&'static str, String);
-
 /// The conversation as the chat template takes it, and the schema the reply
 /// must fit, if any.
 fn prepare(request: &ChatRequest) -> Result<(Vec<Said>, Option<serde_json::Value>), LlmError> {
@@ -428,6 +457,33 @@ mod tests {
             2
         );
         assert_eq!(common_prefix(&[], &tokens(&[1])), 0);
+    }
+
+    /// The model's own template runs in MiniJinja, as llama-server would run
+    /// it, not llama.cpp's built-in stand-in.
+    #[test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    fn the_model_s_own_template_runs() {
+        for variable in ["ANVIL_TEST_MODEL", "ANVIL_THINKING_MODEL"] {
+            let Ok(path) = std::env::var(variable) else {
+                continue;
+            };
+            let backend = crate::backend().unwrap();
+            let model = load_model(backend, Path::new(&path), &Settings::default()).unwrap();
+            let template = model.chat_template(None).unwrap();
+            let messages = vec![
+                ("system", "Be brief.".to_owned()),
+                ("user", "What is 2+2?".to_owned()),
+                ("assistant", "4".to_owned()),
+                ("user", "And 3+3?".to_owned()),
+            ];
+            let prompt = jinja(&model, &template).render(&messages, None);
+            let prompt = prompt.unwrap_or_else(|| panic!("MiniJinja can't run {path}'s template"));
+            assert!(
+                prompt.contains("What is 2+2?") && prompt.trim_end().len() > 40,
+                "{prompt}"
+            );
+        }
     }
 
     #[test]

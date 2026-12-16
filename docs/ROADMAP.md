@@ -84,7 +84,11 @@ Done, in [ios/](../ios/README.md):
    SwiftUI on iOS. Choose a model, download it with its checksum checked, chat.
 4. **CI**: every push builds the library, the bindings and the app, and gets a reply from a
    small model on the simulator.
-5. **Background downloads**: a background `URLSession`, so a 2 GB model keeps downloading
+5. **Thinking levels**: the engine runs the model's own chat template (Jinja, in MiniJinja,
+   set up as Hugging Face runs it), so off/on and levels such as low/high reach the template
+   as `enable_thinking` and `reasoning_effort`, as with llama-server. The chat offers the
+   levels the template has.
+6. **Background downloads**: a background `URLSession`, so a 2 GB model keeps downloading
    when you leave the app, and is checked when it arrives.
 
 Next:
@@ -92,7 +96,7 @@ Next:
 | Step | What | Size |
 | --- | --- | --- |
 | Run it on real iPhones | Measure what the in-app engine really takes on 6, 8 and 12 GB phones and correct the tuner's phone overhead, then set the speed efficiency from measured tokens/s | S |
-| Thinking levels and tools on the phone | Pass `reasoning_effort` and the template's switches to the engine | S |
+| Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
 | **Remote mode** | The phone uses Anvil on your own computer over the local network or Tailscale: its bigger models and Developer mode. Pair with a QR code, use the same approvals | M |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
 | Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |

@@ -32,7 +32,10 @@ final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendabl
         folder: Folders.models
     )
 
-    let identifier: String
+    /// The background session's name. `nil`: an ordinary session, which stops
+    /// with the app. Tests use one, as the simulator gives them no background
+    /// downloads.
+    let identifier: String?
     /// Where the files go.
     let folder: URL
     private let lock = NSLock()
@@ -43,15 +46,20 @@ final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendabl
     private var woken: (() -> Void)?
     private var delivered = false
     private lazy var session: URLSession = {
-        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
-        configuration.sessionSendsLaunchEvents = true
-        configuration.isDiscretionary = false
+        let configuration: URLSessionConfiguration
+        if let identifier {
+            configuration = .background(withIdentifier: identifier)
+            configuration.sessionSendsLaunchEvents = true
+            configuration.isDiscretionary = false
+        } else {
+            configuration = .default
+        }
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         return URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
     }()
 
-    init(identifier: String, folder: URL) {
+    init(identifier: String?, folder: URL) {
         self.identifier = identifier
         self.folder = folder
         super.init()

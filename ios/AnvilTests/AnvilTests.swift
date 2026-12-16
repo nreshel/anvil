@@ -40,8 +40,9 @@ final class AnvilTests: XCTestCase {
         }
     }
 
-    /// The app's kind of download, in the background: a file is kept only
-    /// when its size and checksum are right.
+    /// A file is kept only when its size and checksum are right. With an
+    /// ordinary session: the simulator gives tests no background downloads
+    /// ("remote session is unavailable").
     func testADownloadIsKeptOnlyWhenWhole() async throws {
         let folder = try folder()
         let url = try XCTUnwrap(URL(string: listUrl()))
@@ -62,7 +63,7 @@ final class AnvilTests: XCTestCase {
         let ends = Ends()
         let ended = expectation(description: "Both downloads end")
         ended.expectedFulfillmentCount = 2
-        let downloader = Downloader(identifier: "dev.anvil.tests.\(UUID().uuidString)", folder: folder)
+        let downloader = Downloader(identifier: nil, folder: folder)
         downloader.listen { event in
             if case .finished(let name, let failure) = event {
                 ends.lock.withLock { ends.ends[name] = failure }
@@ -100,7 +101,7 @@ final class AnvilTests: XCTestCase {
         let heard = Heard()
         let reply = try model.reply(
             conversation: [ChatMessage(role: .user, text: "What is the capital of France?")],
-            options: ReplyOptions(maxTokens: 32, temperature: 0),
+            options: ReplyOptions(maxTokens: 32, temperature: 0, thinking: nil),
             listener: heard,
             stop: Stop()
         )

@@ -70,6 +70,6 @@ that touches the app or the crates it uses.
 - llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
   simulator, and the system keeps the result for later launches. Building them into the app
   (a `.metallib`) would remove the wait.
-- Thinking levels, tools and Agent mode, which the desktop has.
+- Tools and Agent mode, which the desktop has.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
 - Remote mode: using the models on your computer from the phone.

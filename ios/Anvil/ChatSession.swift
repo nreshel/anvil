@@ -19,6 +19,15 @@ final class ChatSession {
     private(set) var model: Model?
     private(set) var name: String?
     private(set) var details: ModelDetails?
+    /// How hard it thinks: one of `details.thinking`, or nil for the model's
+    /// own default. Remembered for each model.
+    var thinking: String? {
+        didSet {
+            if let name {
+                UserDefaults.standard.set(thinking, forKey: "thinking.\(name)")
+            }
+        }
+    }
     var instructions = "You are Anvil, a helpful assistant. You run entirely on this device, "
         + "so nothing said here leaves it. Answer clearly and briefly."
     private var stopper: Stop?
@@ -26,7 +35,10 @@ final class ChatSession {
     func use(_ model: Model, named name: String) {
         self.model = model
         self.name = name
-        details = model.details()
+        let details = model.details()
+        self.details = details
+        let saved = UserDefaults.standard.string(forKey: "thinking.\(name)")
+        thinking = saved.flatMap { details.thinking.contains($0) ? $0 : nil }
     }
 
     func unload() {
@@ -34,6 +46,7 @@ final class ChatSession {
         model = nil
         name = nil
         details = nil
+        thinking = nil
     }
 
     func clear() {
@@ -55,6 +68,7 @@ final class ChatSession {
             + lines.map { ChatMessage(role: $0.role, text: $0.text) }
         lines.append(Line(role: .assistant, text: ""))
         let index = lines.count - 1
+        let options = ReplyOptions(maxTokens: nil, temperature: nil, thinking: thinking)
         let stop = Stop()
         stopper = stop
         replying = true
@@ -75,7 +89,7 @@ final class ChatSession {
             let result = Result {
                 try model.reply(
                     conversation: conversation,
-                    options: ReplyOptions(maxTokens: nil, temperature: nil),
+                    options: options,
                     listener: listener,
                     stop: stop
                 )

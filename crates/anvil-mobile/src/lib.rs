@@ -290,6 +290,11 @@ pub struct ModelDetails {
     pub trained_context: u32,
     pub parameters: u64,
     pub bytes: u64,
+    /// How hard it can think, least first: "off" and "on", or levels such as
+    /// "low" and "high". Empty when there's nothing to choose.
+    pub thinking: Vec<String>,
+    /// The level it uses when none is chosen, if known.
+    pub thinking_default: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -305,12 +310,14 @@ pub struct ChatMessage {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
 pub struct ReplyOptions {
     /// The longest reply, in tokens.
     pub max_tokens: Option<u32>,
     /// 0 always takes the likeliest word. None: the engine's usual.
     pub temperature: Option<f32>,
+    /// One of `ModelDetails::thinking`. None: the model's own default.
+    pub thinking: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -397,12 +404,19 @@ impl Model {
 
     pub fn details(&self) -> ModelDetails {
         let info = self.engine.info();
+        let thinking = info
+            .template
+            .as_deref()
+            .map(anvil_setup::thinking_in)
+            .unwrap_or_default();
         ModelDetails {
             name: info.name.clone(),
             context: info.context,
             trained_context: info.trained_context,
             parameters: info.parameters,
             bytes: info.bytes,
+            thinking: thinking.levels,
+            thinking_default: thinking.default,
         }
     }
 
@@ -428,6 +442,7 @@ impl Model {
             max_tokens: options.max_tokens,
             sampling: Sampling {
                 temperature: options.temperature,
+                reasoning_effort: options.thinking,
                 ..Sampling::default()
             },
             ..ChatRequest::default()
@@ -557,17 +572,20 @@ mod tests {
 
     /// With a real model, as the app uses it: set ANVIL_TEST_MODEL to a small
     /// chat model's GGUF file.
+    /// The reply as the app's listener hears it.
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<String>);
+
+    impl ReplyListener for Arc<Heard> {
+        fn text(&self, piece: String) {
+            self.0.lock().unwrap().push_str(&piece);
+        }
+        fn thinking(&self, _: String) {}
+    }
+
     #[test]
     #[ignore = "needs ANVIL_TEST_MODEL"]
     fn a_model_replies_as_the_app_asks() {
-        #[derive(Default)]
-        struct Heard(std::sync::Mutex<String>);
-        impl ReplyListener for Arc<Heard> {
-            fn text(&self, piece: String) {
-                self.0.lock().unwrap().push_str(&piece);
-            }
-            fn thinking(&self, _: String) {}
-        }
         let path = std::env::var("ANVIL_TEST_MODEL").unwrap();
         let settings = LoadSettings {
             context: 2048,
@@ -583,11 +601,12 @@ mod tests {
         let options = ReplyOptions {
             max_tokens: Some(32),
             temperature: Some(0.0),
+            thinking: None,
         };
         let reply = model
             .reply(
                 vec![question],
-                options,
+                options.clone(),
                 Box::new(Arc::clone(&heard)),
                 Stop::new(),
             )
@@ -610,6 +629,40 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reply.finish, Finish::Stopped);
+    }
+
+    /// With ANVIL_THINKING_MODEL, a model whose template switches thinking
+    /// (Qwen3 0.6B).
+    #[test]
+    #[ignore = "needs ANVIL_THINKING_MODEL"]
+    fn thinking_can_be_chosen() {
+        let Ok(path) = std::env::var("ANVIL_THINKING_MODEL") else {
+            return;
+        };
+        let settings = LoadSettings {
+            context: 2048,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let details = model.details();
+        assert_eq!(details.thinking, ["off", "on"]);
+        let question = ChatMessage {
+            role: Role::User,
+            text: "What is 2+2?".into(),
+        };
+        let options = ReplyOptions {
+            max_tokens: Some(48),
+            temperature: Some(0.0),
+            thinking: Some("off".into()),
+        };
+        let heard = Box::new(Arc::new(Heard::default()));
+        let reply = model
+            .reply(vec![question], options, heard, Stop::new())
+            .unwrap();
+        assert!(
+            reply.thinking.is_empty() && reply.text.contains('4'),
+            "{reply:?}"
+        );
     }
 
     #[test]
