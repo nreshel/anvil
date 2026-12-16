@@ -357,10 +357,9 @@ fn finished(call: &ToolCall, summary: String) -> String {
 /// "Searched the web for `x`: 6 pages" → ("Searched", "the web for …"); the
 /// verbs of more than one word stay whole.
 fn verb_and_rest(title: &str) -> (String, String) {
-    for long in ["Searched the web for"] {
-        if let Some(rest) = title.strip_prefix(long) {
-            return (long.into(), rest.trim_start().into());
-        }
+    const LONG: &str = "Searched the web for";
+    if let Some(rest) = title.strip_prefix(LONG) {
+        return (LONG.into(), rest.trim_start().into());
     }
     let (verb, rest) = title.split_once(' ').unwrap_or((title, ""));
     (verb.into(), rest.into())
