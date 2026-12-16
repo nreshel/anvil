@@ -77,7 +77,7 @@ struct ChatView: View {
     @ViewBuilder
     private var waiting: some View {
         if let question = chat.question {
-            ApprovalCard(question: question) { chat.answer($0) }
+            ApprovalCard(question: question, always: { chat.answer(true, always: true) }) { chat.answer($0) }
                 .id("waiting")
         } else if let inquiry = chat.inquiry {
             InquiryCard(inquiry: inquiry) { chat.respond($0) }

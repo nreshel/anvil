@@ -111,6 +111,21 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(ChatSession.walk(project), ["src/a.rs"])
     }
 
+    /// A plugin's tool you always allow doesn't ask again; others do.
+    @MainActor
+    func testAToolYouAlwaysAllowDoesNotAsk() {
+        let chat = ChatSession()
+        let before = chat.alwaysAllowed
+        defer { chat.alwaysAllowed = before }
+        let detail = "Ask question from deepwiki\n\n{\"repoName\": \"emilk/egui\"}"
+        XCTAssertFalse(ChatSession.allowed(ChatSession.toolQuestion, detail))
+        chat.alwaysAllowed = [ChatSession.tool(of: detail)]
+        XCTAssertEqual(chat.alwaysAllowed, ["Ask question from deepwiki"])
+        XCTAssertTrue(ChatSession.allowed(ChatSession.toolQuestion, detail))
+        XCTAssertFalse(ChatSession.allowed("Remember this about you?", detail))
+        XCTAssertFalse(ChatSession.allowed(ChatSession.toolQuestion, "Read wiki from deepwiki"))
+    }
+
     /// A model file of yours comes into Anvil's models; anything else doesn't.
     func testAModelFileOfYoursIsCopiedIn() throws {
         let (from, models) = (try folder(), try folder())

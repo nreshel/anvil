@@ -416,6 +416,8 @@ struct ToolRow: View {
 /// computer: "Remember this about you?" with what it would remember.
 struct ApprovalCard: View {
     let question: ChatSession.Question
+    /// A plugin's tool: allow it from now on.
+    var always: (() -> Void)?
     let answer: (Bool) -> Void
 
     private var icon: String {
@@ -460,6 +462,10 @@ struct ApprovalCard: View {
             HStack(spacing: 8) {
                 Button(question.yes) { answer(true) }
                     .buttonStyle(PrimaryButton())
+                if let always, question.title == ChatSession.toolQuestion {
+                    Button("Always") { always() }
+                        .buttonStyle(SecondaryButton())
+                }
                 Button("Deny") { answer(false) }
                     .buttonStyle(.plain)
                     .font(.inter(15))

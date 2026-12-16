@@ -95,6 +95,23 @@ struct SettingsView: View {
                     }
                     .listRowBackground(Anvil.surface)
                 }
+                if !chat.alwaysAllowed.isEmpty {
+                    Section {
+                        ForEach(chat.alwaysAllowed, id: \.self) { tool in
+                            Text(tool).font(.mono(14))
+                        }
+                        .onDelete { gone in
+                            var kept = chat.alwaysAllowed
+                            kept.remove(atOffsets: gone)
+                            chat.alwaysAllowed = kept
+                        }
+                    } header: {
+                        SectionLabel(text: "Plugin tools that never ask")
+                    } footer: {
+                        Text("Swipe one away and it asks again.")
+                    }
+                    .listRowBackground(Anvil.surface)
+                }
                 Section {
                     Picker("Search service", selection: $chat.search) {
                         Text(Search.exa.name).tag(Search.exa)

@@ -442,10 +442,34 @@ final class ChatSession {
         asked?.answer(text)
     }
 
-    func answer(_ yes: Bool) {
+    /// `always`: a plugin's tool doesn't ask again, as on a computer.
+    func answer(_ yes: Bool, always: Bool = false) {
         let asked = question
         question = nil
+        if always, let asked {
+            alwaysAllowed = Array(Set(alwaysAllowed + [Self.tool(of: asked.detail)])).sorted()
+        }
         asked?.answer(yes)
+    }
+
+    /// What a plugin's tool asks.
+    nonisolated static let toolQuestion = "Use this tool?"
+
+    /// Plugin tools you said to always allow, as "Ask question from deepwiki".
+    var alwaysAllowed = UserDefaults.standard.stringArray(forKey: "plugins.always") ?? [] {
+        didSet { UserDefaults.standard.set(alwaysAllowed, forKey: "plugins.always") }
+    }
+
+    /// The tool a question is about: the first line of its detail.
+    nonisolated static func tool(of detail: String) -> String {
+        String(detail.split(separator: "\n", maxSplits: 1).first ?? "")
+    }
+
+    /// A plugin's tool you always allow: it doesn't ask. Read on the thread
+    /// that asks.
+    nonisolated static func allowed(_ title: String, _ detail: String) -> Bool {
+        title == toolQuestion
+            && (UserDefaults.standard.stringArray(forKey: "plugins.always") ?? []).contains(tool(of: detail))
     }
 
     /// Takes the chat back to before `line`, yours, and gives it back, to
@@ -527,6 +551,10 @@ final class ChatSession {
                 }
             },
             ask: { title, detail, answer in
+                if ChatSession.allowed(title, detail) {
+                    answer(true)
+                    return
+                }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         self.question = Question(title: title, detail: detail, answer: answer)
@@ -575,6 +603,10 @@ final class ChatSession {
             thinking: { piece in onMain { self.add(piece, to: id, thinking: true) } },
             card: { index, card in onMain { self.put(card, at: Int(index), in: id) } },
             ask: { title, detail, answer in
+                if ChatSession.allowed(title, detail) {
+                    answer(true)
+                    return
+                }
                 onMain { self.question = Question(title: title, detail: detail, answer: answer) }
             },
             answer: { question, answer in
