@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Anvil
 
@@ -36,6 +37,50 @@ final class AnvilTests: XCTestCase {
     func testAMissingModelSaysWhy() {
         XCTAssertThrowsError(try Model.load(path: "/nowhere/model.gguf", settings: LoadSettings(context: 4096, cacheBits: 8))) { error in
             XCTAssertFalse(message(error).isEmpty)
+        }
+    }
+
+    /// The app's kind of download, in the background: a file is kept only
+    /// when its size and checksum are right.
+    func testADownloadIsKeptOnlyWhenWhole() async throws {
+        let folder = try folder()
+        let url = try XCTUnwrap(URL(string: listUrl()))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let whole = ModelFile(
+            name: "whole.json", url: url.absoluteString, bytes: UInt64(data.count), sha256: sha256
+        )
+        let damaged = ModelFile(
+            name: "damaged.json", url: url.absoluteString, bytes: UInt64(data.count),
+            sha256: String(repeating: "0", count: 64)
+        )
+
+        final class Ends: @unchecked Sendable {
+            let lock = NSLock()
+            var ends: [String: Error?] = [:]
+        }
+        let ends = Ends()
+        let ended = expectation(description: "Both downloads end")
+        ended.expectedFulfillmentCount = 2
+        let downloader = Downloader(identifier: "dev.anvil.tests.\(UUID().uuidString)", folder: folder)
+        downloader.listen { event in
+            if case .finished(let name, let failure) = event {
+                ends.lock.withLock { ends.ends[name] = failure }
+                ended.fulfill()
+            }
+        }
+        downloader.download(whole)
+        downloader.download(damaged)
+        await fulfillment(of: [ended], timeout: 180)
+
+        let heard = ends.lock.withLock { ends.ends }
+        XCTAssertNil(try XCTUnwrap(heard["whole.json"]))
+        guard case .damaged? = try XCTUnwrap(heard["damaged.json"]) as? Downloader.Failure else {
+            return XCTFail("Not refused as damaged: \(String(describing: heard["damaged.json"]))")
+        }
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("whole.json")), data)
+        for left in ["damaged.json", "damaged.json.checking", "whole.json.checking"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(left).path), left)
         }
     }
 

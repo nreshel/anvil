@@ -13,7 +13,7 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
 | `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Stop` |
-| `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it |
+| `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
@@ -70,7 +70,6 @@ that touches the app or the crates it uses.
 - llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
   simulator, and the system keeps the result for later launches. Building them into the app
   (a `.metallib`) would remove the wait.
-- Downloads stop when you leave the app (no background session yet).
 - Thinking levels, tools and Agent mode, which the desktop has.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
 - Remote mode: using the models on your computer from the phone.

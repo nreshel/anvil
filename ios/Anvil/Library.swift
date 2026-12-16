@@ -16,34 +16,37 @@ final class Library {
     /// What's happening, to show: "Loading granite 4.2 3b…".
     var status: String?
     var error: String?
-    /// Bytes downloaded so far, by model name.
-    var downloading: [String: UInt64] = [:]
+    /// Files on their way, by name: the bytes so far.
+    var inFlight: [String: UInt64] = [:]
     /// The model being loaded.
     var loading: String?
     let chat = ChatSession()
 
-    /// Application Support/Anvil: the list, and the models in `models`.
-    let folder: URL
-    var models: URL { folder.appendingPathComponent("models", isDirectory: true) }
+    let folder = Folders.anvil
+    var models: URL { Folders.models }
     private var list: URL { folder.appendingPathComponent("model-list.json") }
-    private let downloader = Downloader()
-    private var tasks: [String: Task<Void, Never>] = [:]
     private static let lastModel = "lastModel"
 
     init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-        folder = (support.first ?? URL.temporaryDirectory).appendingPathComponent("Anvil", isDirectory: true)
-        var models = folder.appendingPathComponent("models", isDirectory: true)
+        var models = Folders.models
         try? FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
         // Gigabytes anyone can download again: not for iCloud backups.
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? models.setResourceValues(values)
+        Downloader.shared.listen { event in
+            // In the order they happened.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.heard(event) }
+            }
+        }
     }
 
-    /// At launch: the newest list, the recommendations, and the model you used
-    /// last, if it's still a good fit.
+    /// At launch: downloads that went on while Anvil wasn't running, the
+    /// newest list, the recommendations, and the model you used last, if it's
+    /// still a good fit.
     func start() async {
+        Downloader.shared.reconnect()
         await retune()
         if let last = UserDefaults.standard.string(forKey: Self.lastModel),
            let model = recommendations.first(where: { $0.path == last && $0.onDevice }),
@@ -98,46 +101,76 @@ final class Library {
         }
     }
 
+    /// Downloads what it still needs. It carries on when you leave Anvil.
     func download(_ model: Recommendation) {
-        guard tasks[model.name] == nil else {
+        guard progress(model) == nil else {
             return
         }
-        downloading[model.name] = 0
         error = nil
-        tasks[model.name] = Task {
-            defer {
-                tasks[model.name] = nil
-                downloading[model.name] = nil
-            }
-            var done: UInt64 = 0
-            do {
-                for file in model.files {
-                    let destination = models.appendingPathComponent(file.name)
-                    let path = destination.path
-                    let whole = await Task.detached { fileIsWhole(path: path, file: file) }.value
-                    if whole {
-                        done += file.bytes
-                        continue
-                    }
-                    let before = done
-                    try await downloader.download(file, to: destination) { bytes in
-                        Task { @MainActor in
-                            self.downloading[model.name] = before + UInt64(max(bytes, 0))
-                        }
-                    }
-                    done += file.bytes
+        // At once, so the button turns into progress.
+        for file in model.files {
+            inFlight[file.name] = 0
+        }
+        let models = models
+        Task {
+            for file in model.files where inFlight[file.name] != nil {
+                let path = models.appendingPathComponent(file.name).path
+                let whole = await Task.detached(priority: .userInitiated) {
+                    fileIsWhole(path: path, file: file)
+                }.value
+                if whole {
+                    inFlight[file.name] = nil
+                } else if inFlight[file.name] != nil {
+                    Downloader.shared.download(file)
                 }
+            }
+            if progress(model) == nil {
                 await retune()
-            } catch is CancellationError {
-            } catch let error as URLError where error.code == .cancelled {
-            } catch {
-                self.error = message(error)
             }
         }
     }
 
+    /// Bytes downloaded so far, while any of its files are on their way.
+    func progress(_ model: Recommendation) -> UInt64? {
+        guard model.files.contains(where: { inFlight[$0.name] != nil }) else {
+            return nil
+        }
+        // The others are here.
+        return model.files.reduce(0) { $0 + (inFlight[$1.name] ?? $1.bytes) }
+    }
+
     func cancelDownload(_ model: Recommendation) {
-        tasks[model.name]?.cancel()
+        let names = Set(model.files.map(\.name))
+        for name in names {
+            inFlight[name] = nil
+        }
+        Downloader.shared.cancel(names)
+    }
+
+    private func heard(_ event: Downloader.Event) {
+        switch event {
+        case .found(let name, let bytes):
+            inFlight[name] = UInt64(max(bytes, 0))
+        case .progress(let name, let bytes):
+            // Not once it's cancelled.
+            if inFlight[name] != nil {
+                inFlight[name] = UInt64(max(bytes, 0))
+            }
+        case .finished(let name, nil):
+            inFlight[name] = nil
+            Task { await retune() }
+        case .finished(let name, let failure?):
+            guard inFlight.removeValue(forKey: name) != nil else {
+                return
+            }
+            if (failure as? URLError)?.code != .cancelled {
+                self.error = message(failure)
+            }
+            // The rest of that model is no use without it.
+            if let model = recommendations.first(where: { $0.files.contains { $0.name == name } }) {
+                cancelDownload(model)
+            }
+        }
     }
 
     /// Loads a downloaded model, with the settings the tuner chose for it.
@@ -170,6 +203,7 @@ final class Library {
             : model.files.map(\.name)
         for name in names {
             try? FileManager.default.removeItem(at: models.appendingPathComponent(name))
+            try? FileManager.default.removeItem(at: models.appendingPathComponent(name + ".checking"))
         }
         await retune()
     }
@@ -180,6 +214,16 @@ final class Library {
         UserDefaults.standard.removeObject(forKey: Self.lastModel)
         Task { await retune() }
     }
+}
+
+/// Where Anvil keeps things: Application Support/Anvil, with the models in
+/// `models`.
+enum Folders {
+    static let anvil = (
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL.temporaryDirectory
+    ).appendingPathComponent("Anvil", isDirectory: true)
+    static let models = anvil.appendingPathComponent("models", isDirectory: true)
 }
 
 /// An error as people read it.

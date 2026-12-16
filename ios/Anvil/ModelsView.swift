@@ -100,9 +100,15 @@ struct ModelRow: View {
 
     @ViewBuilder
     private var actions: some View {
-        if let done = library.downloading[model.name] {
+        if let done = library.progress(model) {
+            let total = model.files.reduce(0) { $0 + $1.bytes }
             HStack {
-                ProgressView(value: Double(done), total: Double(max(model.bytes, 1)))
+                if done >= total {
+                    // Its checksum, before it can be used.
+                    ProgressView("Checking…")
+                } else {
+                    ProgressView(value: Double(done), total: Double(max(total, 1)))
+                }
                 Button("Cancel") { library.cancelDownload(model) }
                     .buttonStyle(.borderless)
             }
