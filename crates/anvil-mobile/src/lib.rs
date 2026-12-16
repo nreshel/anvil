@@ -38,8 +38,8 @@ mod review;
 use cards::Cards;
 pub use cards::{Card, CardState};
 pub use plugins::{
-    PluginCommand, PluginInfo, PluginsOn, ServerKey, ServerSuggestion, add_server, install_plugins,
-    make_plugin, plugins, remove_plugin, suggested_servers,
+    PluginCommand, PluginInfo, PluginsOn, ServerKey, ServerSuggestion, add_server, connect_server,
+    install_plugins, make_plugin, plugins, remove_plugin, suggested_servers,
 };
 pub use review::{DiffLine, Hunk, LineKind, diff, merge};
 

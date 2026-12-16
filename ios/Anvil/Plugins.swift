@@ -67,6 +67,7 @@ struct PluginsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var picking = false
     @State private var making = false
+    @State private var connecting = false
     @State private var problem: String?
     @State private var added: String?
     /// A suggested server that takes keys: they're asked for first.
@@ -96,6 +97,7 @@ struct PluginsView: View {
                         Menu {
                             Button("From a folder in Files…", systemImage: "folder") { picking = true }
                             Button("Make one…", systemImage: "square.and.pencil") { making = true }
+                            Button("Connect a tool server…", systemImage: "globe") { connecting = true }
                         } label: {
                             Label("Add plugin", systemImage: "plus")
                                 .font(.inter(15, semibold: true))
@@ -155,6 +157,12 @@ struct PluginsView: View {
             .sheet(isPresented: $making) {
                 MakePlugin { name in
                     added = "Made \(name). It's on."
+                }
+            }
+            .sheet(isPresented: $connecting) {
+                ConnectServer { name in
+                    shelf.refresh()
+                    added = "Added \(name). Ask what its tools can do."
                 }
             }
             .sheet(item: $adding) { server in
@@ -409,6 +417,69 @@ struct AddServer: View {
         do {
             _ = try addServer(folder: Folders.anvil.path, id: server.id, keys: keys)
             added()
+            dismiss()
+        } catch {
+            problem = message(error)
+        }
+    }
+}
+
+/// The desktop's "Connect a tool server…": its address, or the settings its
+/// page gives you to paste.
+struct ConnectServer: View {
+    @Environment(\.dismiss) private var dismiss
+    let added: (String) -> Void
+    @State private var pasted = ""
+    @State private var name = ""
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("https://mcp.deepwiki.com/mcp", text: $pasted, axis: .vertical)
+                        .font(.mono(14))
+                        .lineLimit(1...8)
+                } header: {
+                    SectionLabel(text: "Address or settings")
+                } footer: {
+                    Text("A tool server on the web: its address, or the settings its page tells you "
+                        + "to paste. A key in them goes to this iPhone's keychain, not into the plugin. "
+                        + "Servers that are programs need a computer.")
+                }
+                .listRowBackground(Anvil.surface)
+                Section {
+                    TextField("Its name, if you like", text: $name)
+                } header: {
+                    SectionLabel(text: "Name")
+                }
+                .listRowBackground(Anvil.surface)
+                if let problem {
+                    Text(problem).foregroundStyle(Anvil.bad)
+                        .listRowBackground(Anvil.surface)
+                }
+            }
+            .anvilForm()
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle("Connect a tool server")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Connect") { connect() }
+                        .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func connect() {
+        do {
+            let plugin = try connectServer(folder: Folders.anvil.path, name: name, pasted: pasted)
+            added(plugin.name)
             dismiss()
         } catch {
             problem = message(error)

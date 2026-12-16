@@ -11,7 +11,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use anvil_agent::{Choice, HookRequest, Origin, Plugin, Store, Wants, catalog, look_in_folder};
+use anvil_agent::{
+    Choice, HookRequest, Origin, Plugin, Store, Wants, catalog, lift_keys, look_in_folder,
+    servers_in,
+};
 use anvil_mcp::Connection;
 
 use crate::{MobileError, failed};
@@ -213,6 +216,48 @@ pub fn add_server(
         .map_err(MobileError::Failed)?;
     let plugin = store(&folder)
         .set_up(&entry.id, &entry.about, &[spec], &keys)
+        .map_err(failed)?;
+    let mut kept = choices(&folder);
+    for server in &plugin.servers {
+        let choice = Choice::Allowed(server.fingerprint.clone());
+        kept.insert(plugin.server_key(server), choice);
+    }
+    keep(&folder, &kept);
+    Ok(info(&plugin))
+}
+
+/// Adds the tool servers in what you pasted (an address, or the settings a
+/// server's page gives), as the desktop's "Connect a tool server…": those on
+/// the web; programs need a computer. `name` is the plugin's; empty, the
+/// first server's. The keys in it go to the keychain, and you saw where it
+/// goes: it doesn't ask again before it connects.
+#[uniffi::export]
+pub fn connect_server(
+    folder: String,
+    name: String,
+    pasted: String,
+) -> Result<PluginInfo, MobileError> {
+    let (web, programs): (Vec<_>, Vec<_>) = servers_in(&pasted)
+        .map_err(failed)?
+        .into_iter()
+        .partition(|server| matches!(server.connection, Connection::Http { .. }));
+    if web.is_empty() {
+        let what = if programs.is_empty() {
+            "There's no tool server in that."
+        } else {
+            "That server is a program, which iOS lets no app start."
+        };
+        return Err(MobileError::Failed(format!(
+            "{what} One on the web has an address, like https://mcp.deepwiki.com/mcp."
+        )));
+    }
+    let lifted = lift_keys(web);
+    let name = match name.trim() {
+        "" => lifted.servers[0].name.clone(),
+        name => name.to_owned(),
+    };
+    let plugin = store(&folder)
+        .set_up(&name, &lifted.about(), &lifted.servers, &lifted.keys)
         .map_err(failed)?;
     let mut kept = choices(&folder);
     for server in &plugin.servers {
@@ -546,6 +591,31 @@ mod tests {
             ..request
         };
         assert!(!allow(Some(&folder), &program, |_, _| panic!("asked")));
+    }
+
+    #[test]
+    fn a_pasted_address_is_connected_and_a_program_is_not() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().to_string_lossy().into_owned();
+        let refused = connect_server(folder.clone(), String::new(), "uvx mcp-server-time".into());
+        assert!(
+            matches!(&refused, Err(MobileError::Failed(why)) if why.contains("program")),
+            "{refused:?}"
+        );
+        let added = connect_server(
+            folder.clone(),
+            "Docs".into(),
+            r#"{"type": "http", "url": "https://docs.example.com/mcp"}"#.into(),
+        )
+        .unwrap();
+        assert_eq!(added.name, "docs");
+        assert_eq!(added.sites, ["https://docs.example.com/mcp"]);
+        let plugin = &store(&folder).list()[0];
+        let server = &plugin.servers[0];
+        assert_eq!(
+            choices(&folder).get(&plugin.server_key(server)),
+            Some(&Choice::Allowed(server.fingerprint.clone()))
+        );
     }
 
     #[test]
