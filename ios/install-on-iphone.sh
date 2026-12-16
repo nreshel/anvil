@@ -15,8 +15,19 @@ stop() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
 
 say "Checking this Mac"
 [ "$(uname)" = Darwin ] || stop "This needs a Mac."
-xcodebuild -version >/dev/null 2>&1 || stop "Install Xcode from the App Store and open it once. If you have
-  it already: sudo xcode-select --switch /Applications/Xcode.app"
+if ! xcodebuild -version >/dev/null 2>&1; then
+    # Xcode may be there under another name, with the tools pointed elsewhere.
+    xcode=$(ls -d /Applications/Xcode*.app "$HOME"/Applications/Xcode*.app 2>/dev/null | head -1 || true)
+    [ -n "$xcode" ] && stop "Xcode is in $xcode, but the tools don't use it yet. Run:
+  sudo xcode-select --switch \"$xcode\"
+  (your Mac password; nothing shows as you type it), then run this again."
+    stop "Xcode isn't installed: Apple's command line tools alone can't build for iPhone.
+  Install it from the App Store (free, and large):
+    open \"macappstore://apps.apple.com/app/xcode/id497799835\"
+  Open it once, accept the license, and choose iOS if it asks which platforms. Then:
+    sudo xcode-select --switch /Applications/Xcode.app
+  and run this again."
+fi
 xcodebuild -version | head -1
 command -v rustup >/dev/null || stop "Install Rust from https://rustup.rs, then open a new Terminal window.
   (Homebrew's Rust can't build for iPhone: it has no rustup.)"
