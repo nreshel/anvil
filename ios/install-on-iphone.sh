@@ -29,11 +29,17 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   and run this again."
 fi
 xcodebuild -version | head -1
+xcodebuild -license check >/dev/null 2>&1 || stop "Accept Xcode's license first:
+  sudo xcodebuild -license accept
+  (your Mac password; nothing shows as you type it), then run this again."
+xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || stop "Xcode hasn't finished setting up. Open it once, or run:
+  sudo xcodebuild -runFirstLaunch
+  then run this again."
 command -v rustup >/dev/null || stop "Install Rust from https://rustup.rs, then open a new Terminal window.
   (Homebrew's Rust can't build for iPhone: it has no rustup.)"
 if ! command -v xcodegen >/dev/null; then
     command -v brew >/dev/null || stop "Install Homebrew (https://brew.sh), or XcodeGen yourself."
-    brew install xcodegen
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install xcodegen
 fi
 
 say "Finding your Apple team"
@@ -113,6 +119,11 @@ if ! build; then
         echo "Anvil will then pick smaller models."
         build CODE_SIGN_ENTITLEMENTS= ||
             { tail -30 ios/build/xcodebuild.log; stop "The build failed: all of it is in ios/build/xcodebuild.log"; }
+    elif grep -qi "is not installed\|downloadPlatform" ios/build/xcodebuild.log; then
+        grep -i "is not installed" ios/build/xcodebuild.log | head -3 || true
+        stop "Xcode needs its iOS platform (several GB). Run:
+  xcodebuild -downloadPlatform iOS
+  or choose it in Xcode > Settings > Components, then run this again."
     else
         grep -E "error:|warning: .*(sign|provision)" ios/build/xcodebuild.log | head -20 || true
         tail -15 ios/build/xcodebuild.log
