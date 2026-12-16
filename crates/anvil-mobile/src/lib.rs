@@ -350,6 +350,10 @@ pub struct ReplyOptions {
     /// The plugins that are on: their skills, and the commands you type.
     #[uniffi(default = None)]
     pub plugins: Option<PluginsOn>,
+    /// Your own key for `web`'s service, for more searches. None (or ""):
+    /// free, with a limit.
+    #[uniffi(default = None)]
+    pub web_key: Option<String>,
 }
 
 /// How to work in a project (`Model::work`), as Developer mode on a computer.
@@ -372,6 +376,13 @@ pub struct WorkOptions {
     /// `edits`.
     #[uniffi(default = false)]
     pub auto: bool,
+    /// Your own key for `web`'s service, for more searches. None (or ""):
+    /// free, with a limit.
+    #[uniffi(default = None)]
+    pub web_key: Option<String>,
+    /// It stops and asks after this many steps. None: 24.
+    #[uniffi(default = None)]
+    pub max_steps: Option<u32>,
 }
 
 /// A file the agent changed: what was in it before.
@@ -460,6 +471,12 @@ pub fn set_memory_text(folder: String, text: String) -> Result<(), MobileError> 
 pub enum Search {
     Exa,
     Parallel,
+}
+
+/// The search, with your key if you gave one.
+fn web(search: Search, key: Option<&String>) -> Web {
+    let key = key.map(|key| key.trim()).filter(|key| !key.is_empty());
+    Web::new(search.into(), key.map(str::to_owned))
 }
 
 impl From<Search> for Provider {
@@ -641,6 +658,7 @@ impl Model {
         let answered = runtime()?.block_on(async move {
             let request = match options.web {
                 Some(search) => {
+                    let search = web(search, options.web_key.as_ref());
                     match look_up(engine, search, request, listener, cancel).await? {
                         Some(request) => request,
                         // Stopped while it looked.
@@ -797,7 +815,11 @@ async fn assist<B: Backend + Sync>(
         .with_memory(options.memory.as_ref().map(|_| Memory::at(folder)))
         .with_plugins(plugins, choices)
         .with_store(store)
-        .with_web(options.web.map(|search| Web::new(search.into(), None)))
+        .with_web(
+            options
+                .web
+                .map(|search| web(search, options.web_key.as_ref())),
+        )
         .with_instructions(instructions)
         .with_context(earlier(&conversation), attached(&options.attachments));
     let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
@@ -970,7 +992,7 @@ async fn work<B: Backend + Sync>(
         ..Sampling::default()
     };
     let mut settings = lookup_settings(sampling, context);
-    settings.max_steps = 24;
+    settings.max_steps = options.max_steps.unwrap_or(24).max(1);
     settings.max_repeats = 3;
     settings.max_fix_attempts = 3;
     settings.check_max_errors = 8;
@@ -1023,7 +1045,11 @@ async fn work<B: Backend + Sync>(
         .with_project(folder)
         .with_plugins(plugins, choices)
         .with_store(store.filter(|_| options.edits))
-        .with_web(options.web.map(|search| Web::new(search.into(), None)))
+        .with_web(
+            options
+                .web
+                .map(|search| web(search, options.web_key.as_ref())),
+        )
         .with_context(earlier, attached(&options.attachments));
     let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
     let working = agent.run(task, events, cancel.clone());
@@ -1117,6 +1143,11 @@ impl Told {
             }
             AgentEvent::Question { question, answer } => {
                 let _ = answer.send(listener.answer(question));
+            }
+            // As on a computer: it asks before it takes as many again.
+            AgentEvent::StepLimit { steps, answer } => {
+                let _ =
+                    answer.send(listener.ask("Keep going?".into(), format!("{steps} steps used.")));
             }
             // Every other question is answered no, by dropping its answer.
             _ => {}
@@ -1231,7 +1262,7 @@ fn tool_settings() -> anvil_tools::Settings {
 /// enough. Gives back the request with what it found; None if you stopped it.
 async fn look_up(
     engine: &LocalEngine,
-    search: Search,
+    web: Web,
     request: ChatRequest,
     listener: &dyn ReplyListener,
     cancel: &CancellationToken,
@@ -1239,7 +1270,6 @@ async fn look_up(
     let settings = lookup_settings(request.sampling.clone(), engine.info().context);
     let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
     let looking = async move {
-        let web = Web::new(search.into(), None);
         let found = anvil_agent::look_up(engine, web, &settings, request, &events, cancel).await;
         // Done: the news ends.
         drop(events);
@@ -1467,6 +1497,7 @@ mod tests {
             memory: None,
             attachments: Vec::new(),
             plugins: None,
+            web_key: None,
         };
         let reply = model
             .reply(
@@ -1524,6 +1555,7 @@ mod tests {
             memory: None,
             attachments: Vec::new(),
             plugins: None,
+            web_key: None,
         };
         let listener = Box::new(Arc::new(Heard::default()));
         let reply = model.reply(vec![question], options, listener, Stop::new());
@@ -1705,9 +1737,14 @@ mod tests {
         }
     }
 
-    /// Hears a piece of work: its questions, and its cards.
+    /// Hears a piece of work: its questions, and its cards. It says yes,
+    /// unless told to say no.
     #[derive(Default)]
-    struct Steps(std::sync::Mutex<Vec<String>>, Shown);
+    struct Steps(
+        std::sync::Mutex<Vec<String>>,
+        Shown,
+        std::sync::atomic::AtomicBool,
+    );
 
     impl WorkListener for Arc<Steps> {
         fn text(&self, _: String) {}
@@ -1717,7 +1754,7 @@ mod tests {
         }
         fn ask(&self, question: String, detail: String) -> bool {
             self.0.lock().unwrap().push(format!("{question} {detail}"));
-            true
+            !self.2.load(std::sync::atomic::Ordering::Relaxed)
         }
         fn answer(&self, question: String) -> String {
             self.0.lock().unwrap().push(question);
@@ -1800,6 +1837,48 @@ mod tests {
         );
         let refused = cards.last().unwrap();
         assert_eq!(refused.detail, "iOS lets no app run commands.");
+    }
+
+    #[test]
+    fn work_asks_before_more_steps_than_you_allow() {
+        let script = || {
+            Script(std::sync::Mutex::new(vec![
+                r#"{"steps": ["read", "finish"]}"#,
+                r#"{"tool": "read_file", "path": "a.txt"}"#,
+                r#"{"tool": "read_file", "path": "b.txt"}"#,
+                r#"{"tool": "read_file", "path": "c.txt"}"#,
+                r#"{"tool": "done", "summary": "read them"}"#,
+                "Read them all.",
+            ]))
+        };
+        let project = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(project.path().join(name), "x\n").unwrap();
+        }
+        let options = WorkOptions {
+            max_steps: Some(2),
+            ..WorkOptions::default()
+        };
+        for yes in [true, false] {
+            let steps = Arc::new(Steps::default());
+            steps.2.store(!yes, std::sync::atomic::Ordering::Relaxed);
+            let (work, _) = runtime()
+                .unwrap()
+                .block_on(work(
+                    &script(),
+                    16384,
+                    project.path(),
+                    "Read the files".into(),
+                    &[],
+                    &options,
+                    &steps,
+                    &CancellationToken::new(),
+                ))
+                .unwrap();
+            assert_eq!(*steps.0.lock().unwrap(), ["Keep going? 2 steps used."]);
+            let finish = if yes { Finish::Done } else { Finish::Length };
+            assert_eq!(work.finish, finish, "{:?}", steps.1.lines());
+        }
     }
 
     #[test]
@@ -2040,6 +2119,7 @@ mod tests {
             memory: None,
             attachments: Vec::new(),
             plugins: None,
+            web_key: None,
         };
         let heard = Box::new(Arc::new(Heard::default()));
         let reply = model

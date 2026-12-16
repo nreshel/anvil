@@ -587,4 +587,12 @@ extension Search {
         case .parallel: "parallel.ai"
         }
     }
+
+    /// Where your own key for it is kept, in the keychain.
+    var account: String {
+        switch self {
+        case .exa: "web.exa"
+        case .parallel: "web.parallel"
+        }
+    }
 }

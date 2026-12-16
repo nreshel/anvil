@@ -133,7 +133,7 @@ struct AnswerView: View {
             switch outcome {
             case "done": Ended(text: "Done.", icon: "checkmark", color: Anvil.good)
             case "stopped": Ended(text: "Stopped.", icon: "stop.fill", color: Anvil.bad)
-            case "length": Ended(text: "Cut short: the conversation is full.", icon: "exclamationmark.triangle", color: Anvil.warn)
+            case "length": Ended(text: "Stopped at its steps: say go on.", icon: "exclamationmark.triangle", color: Anvil.warn)
             default: Text(line.note ?? "That didn't work.").font(.inter(14)).foregroundStyle(Anvil.bad)
             }
         } else if let note = line.note {
@@ -425,6 +425,9 @@ struct ApprovalCard: View {
         }
         if title.hasPrefix("Add") {
             return "powerplug"
+        }
+        if title.hasPrefix("Keep going") {
+            return "arrow.forward.circle"
         }
         if title.hasPrefix("Search") || title.hasPrefix("Open") || title.hasPrefix("Read") {
             return "globe"

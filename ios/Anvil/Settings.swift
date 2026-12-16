@@ -7,6 +7,8 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("theme") private var theme = Anvil.Choice.system.rawValue
     @State private var aboutYou = memoryText(folder: Folders.anvil.path)
+    /// Your own key for the search service shown; kept when you leave.
+    @State private var key = ""
 
     var body: some View {
         @Bindable var chat = library.chat
@@ -61,12 +63,17 @@ struct SettingsView: View {
                 .listRowBackground(Anvil.surface)
                 Section {
                     Toggle("Developer mode", isOn: $chat.developer)
+                    if chat.developer {
+                        Stepper(value: $chat.steps, in: 4...200, step: 4) {
+                            LabeledContent("Steps before asking", value: "\(chat.steps)")
+                        }
+                    }
                 } header: {
                     SectionLabel(text: "Developer")
                 } footer: {
                     Text("Adds Ask and Agent, as on a computer: the model reads a project's files to "
                         + "answer, or changes them for you to review. It can't run commands: iOS lets "
-                        + "no app start programs.")
+                        + "no app start programs." + (chat.developer ? " After the steps, it asks before it goes on." : ""))
                 }
                 .listRowBackground(Anvil.surface)
                 if let details = chat.details {
@@ -93,18 +100,29 @@ struct SettingsView: View {
                         Text(Search.exa.name).tag(Search.exa)
                         Text(Search.parallel.name).tag(Search.parallel)
                     }
+                    SecureField("Your own key", text: $key, prompt: Text("Your own key: none, free with a limit"))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit { Keychain.set(key, for: chat.search.account) }
                 } header: {
                     SectionLabel(text: "Web search")
                 } footer: {
                     Text("Gets the model's searches when the globe by your message is on. "
-                        + "Free, with a limit.")
+                        + "Free, with a limit; with your own key from \(chat.search.site), more. "
+                        + "The key stays in this iPhone's keychain.")
                 }
                 .listRowBackground(Anvil.surface)
             }
             .anvilForm()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { key = Keychain.get(chat.search.account) ?? "" }
+            .onChange(of: chat.search) { old, new in
+                Keychain.set(key, for: old.account)
+                key = Keychain.get(new.account) ?? ""
+            }
             .onDisappear {
+                Keychain.set(key, for: chat.search.account)
                 if aboutYou != memoryText(folder: Folders.anvil.path) {
                     try? setMemoryText(folder: Folders.anvil.path, text: aboutYou)
                 }

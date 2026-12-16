@@ -28,6 +28,7 @@ final class ChatSession {
             case let title where title.hasPrefix("Open"): "Open"
             case let title where title.hasPrefix("Search"): "Search"
             case let title where title.hasPrefix("Add"): "Add"
+            case let title where title.hasPrefix("Keep going"): "Keep going"
             default: "Yes"
             }
         }
@@ -249,6 +250,12 @@ final class ChatSession {
     }
     var search: Search = UserDefaults.standard.string(forKey: "search") == "parallel" ? .parallel : .exa {
         didSet { UserDefaults.standard.set(search == .parallel ? "parallel" : "exa", forKey: "search") }
+    }
+    /// Your own key for the search service, if you gave one: more searches.
+    var webKey: String? { Keychain.get(search.account) }
+    /// Ask and Agent stop and ask after this many steps, as on a computer.
+    var steps = UserDefaults.standard.object(forKey: "steps") as? Int ?? 24 {
+        didSet { UserDefaults.standard.set(steps, forKey: "steps") }
     }
     /// What it knows about you, kept in `memory.md`: it reads it in every
     /// chat, and asks before it adds to it. On unless you switch it off.
@@ -494,7 +501,8 @@ final class ChatSession {
             web: web ? search : nil,
             memory: memory ? Folders.anvil.path : nil,
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
-            plugins: plugins.options
+            plugins: plugins.options,
+            webKey: web ? webKey : nil
         )
         let stop = Stop()
         stopper = stop
@@ -550,7 +558,9 @@ final class ChatSession {
             edits: mode == .agent || mode == .auto,
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
             plugins: plugins.options,
-            auto: mode == .auto
+            auto: mode == .auto,
+            webKey: web ? webKey : nil,
+            maxSteps: UInt32(max(steps, 1))
         )
         let stop = Stop()
         stopper = stop
@@ -667,7 +677,8 @@ final class ChatSession {
                 note.append("stopped")
                 line.outcome = "stopped"
             case .length:
-                note.append("cut short: the conversation is full")
+                // Work ends so only at the steps you allow.
+                note.append(line.project == nil ? "cut short: the conversation is full" : "out of steps")
                 line.outcome = "length"
             case .done, .other:
                 line.outcome = "done"
