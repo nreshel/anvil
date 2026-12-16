@@ -45,9 +45,10 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        # Models are files you may want to see, or put there yourself.
+        # Anvil's own projects (Documents/Projects): in the Files app, under
+        # On My iPhone, Anvil, and in Finder when the phone is plugged in.
         UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: false
+        LSSupportsOpeningDocumentsInPlace: true
     entitlements:
       path: Anvil/Anvil.entitlements
       properties:

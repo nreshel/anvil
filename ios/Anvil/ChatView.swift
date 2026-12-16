@@ -13,6 +13,9 @@ struct ChatView: View {
     @State private var files: [ChatSession.Attached] = []
     @State private var attaching = false
     @State private var unreadable: String?
+    @State private var showingProjects = false
+    /// Your answer to the model's question.
+    @State private var said = ""
     @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
@@ -51,6 +54,11 @@ struct ChatView: View {
                 if let details = chat.details, details.thinking.count >= 2 {
                     thinking(details)
                 }
+                if chat.developer {
+                    Button("Projects", systemImage: chat.project == nil ? "folder" : "folder.fill") {
+                        showingProjects = true
+                    }
+                }
                 Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
                     .disabled(chat.lines.isEmpty)
                 Button("Settings", systemImage: "gearshape") { showingSettings = true }
@@ -58,6 +66,21 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showingChats) { ChatsView() }
         .sheet(isPresented: $showingSettings) { SettingsView() }
+        .sheet(isPresented: $showingProjects) { ProjectsView() }
+        .alert(
+            "The model asks",
+            isPresented: Binding(get: { chat.inquiry != nil }, set: { if !$0 { chat.respond("") } }),
+            presenting: chat.inquiry
+        ) { _ in
+            TextField("Your answer", text: $said)
+            Button("Stop", role: .cancel) { chat.respond("") }
+            Button("Answer") {
+                chat.respond(said)
+                said = ""
+            }
+        } message: { inquiry in
+            Text(inquiry.question)
+        }
         .alert(
             chat.question?.title ?? "",
             isPresented: Binding(get: { chat.question != nil }, set: { if !$0 { chat.answer(false) } }),
@@ -136,6 +159,34 @@ struct ChatView: View {
         .padding(.bottom, 6)
     }
 
+    /// Chat, Ask or Agent, as on a computer.
+    private var modes: some View {
+        let mode = Binding(get: { chat.mode }, set: { chat.mode = $0 })
+        return Menu {
+            Picker("Mode", selection: mode) {
+                ForEach(ChatSession.Mode.allCases) { mode in
+                    Label(mode.name, systemImage: mode.icon).tag(mode)
+                }
+            }
+        } label: {
+            Label("Mode: \(chat.mode.name)", systemImage: chat.mode.icon)
+                .labelStyle(.iconOnly)
+                .font(.title2)
+                .foregroundStyle(chat.mode == .chat ? Color.secondary : Color.accentColor)
+        }
+        .disabled(chat.replying)
+        .padding(.bottom, 6)
+    }
+
+    private var placeholder: String {
+        let name = chat.project?.name ?? "your project"
+        return switch chat.mode {
+        case .chat: "Message"
+        case .ask: "Ask about \(name)"
+        case .agent: "What should it do in \(name)?"
+        }
+    }
+
     @ViewBuilder
     private func actions(for line: ChatSession.Line) -> some View {
         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
@@ -174,7 +225,14 @@ struct ChatView: View {
 
     private var intro: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Ask anything.").font(.title2.bold())
+            if chat.mode != .chat {
+                Text(chat.mode == .ask ? "Ask about your project." : "Tell it what to do.")
+                    .font(.title2.bold())
+                Text(chat.mode.explained + " It can't run commands: iOS lets no app start programs.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Ask anything.").font(.title2.bold())
+            }
             if let details = chat.details {
                 Text("\(chat.name ?? "The model") runs on this device, with room for "
                     + "\(details.context) tokens of conversation. Your chats are kept here too.")
@@ -237,6 +295,12 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(spacing: 6) {
+            if chat.developer && chat.mode != .chat && chat.project == nil {
+                Button("\(chat.mode.name) works in a project: open one", systemImage: "folder.badge.plus") {
+                    showingProjects = true
+                }
+                .font(.footnote)
+            }
             if !files.isEmpty {
                 attachments
             }
@@ -253,8 +317,11 @@ struct ChatView: View {
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 6)
+            if chat.developer {
+                modes
+            }
             globe
-            TextField("Message", text: $draft, axis: .vertical)
+            TextField(placeholder, text: $draft, axis: .vertical)
                 .lineLimit(1...6)
                 .focused($typing)
                 .padding(10)
@@ -272,7 +339,8 @@ struct ChatView: View {
                 }
                 .labelStyle(.iconOnly)
                 .font(.title)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || (chat.mode != .chat && chat.project == nil))
             }
         }
         .padding(.horizontal)
@@ -280,8 +348,10 @@ struct ChatView: View {
 }
 
 struct Bubble: View {
+    @Environment(Library.self) private var library
     let line: ChatSession.Line
     @State private var showThinking = false
+    @State private var reviewing = false
 
     var body: some View {
         let mine = line.role == .user
@@ -317,18 +387,41 @@ struct Bubble: View {
                     .padding(10)
                     .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
             }
+            if !line.changes.isEmpty {
+                review
+            }
             if let note = line.note {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .sheet(isPresented: $reviewing) { ReviewView(changes: line.changes) }
+    }
+
+    /// Agent mode's changes: to look at, and undo what you don't want.
+    @ViewBuilder
+    private var review: some View {
+        let count = line.changes.count
+        let files = count == 1 ? line.changes[0].path : "\(count) files"
+        if line.project == library.chat.project?.id {
+            Button("Review changes to \(files)", systemImage: "doc.badge.ellipsis") { reviewing = true }
+                .font(.footnote)
+                .buttonStyle(.bordered)
+        } else {
+            Label("Changed \(files). Open its project to review.", systemImage: "doc.badge.ellipsis")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
     }
 
     static func icon(of step: String) -> String {
-        if step.hasPrefix("Remembered") || step.hasPrefix("Not remembered") {
-            return "brain"
-        }
-        return step.hasPrefix("Reading") ? "doc.text" : "globe"
+        let icons = [
+            ("Remembered", "brain"), ("Not remembered", "brain"), ("Plan", "list.bullet"),
+            ("Reading http", "globe"), ("Reading", "doc.text"), ("Searching the web", "globe"),
+            ("Searching", "magnifyingglass"), ("Looking in", "folder"), ("Writing", "doc.badge.plus"),
+            ("Changing", "pencil"), ("Commands", "terminal"), ("That didn't work", "exclamationmark.triangle"),
+        ]
+        return icons.first { step.hasPrefix($0.0) }?.1 ?? "globe"
     }
 }
 
@@ -472,6 +565,13 @@ struct SettingsView: View {
                 } footer: {
                     Text("Anvil reads this in every chat, and asks before it adds to it. "
                         + "It stays on this device.")
+                }
+                Section {
+                    Toggle("Developer mode", isOn: $chat.developer)
+                } footer: {
+                    Text("Adds Ask and Agent, as on a computer: the model reads a project's files to "
+                        + "answer, or changes them for you to review. It can't run commands: iOS lets "
+                        + "no app start programs.")
                 }
                 if let details = chat.details {
                     Section("Model") {

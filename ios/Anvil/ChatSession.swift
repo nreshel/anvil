@@ -31,6 +31,53 @@ final class ChatSession {
         }
     }
 
+    /// The model asks you something while it works: your answer, or
+    /// nothing to stop it.
+    struct Inquiry: Identifiable {
+        let id = UUID()
+        let question: String
+        let answer: @Sendable (String) -> Void
+    }
+
+    /// A file Agent mode changed: what was in it before.
+    struct Changed: Codable, Hashable {
+        var path: String
+        /// None: Agent mode made it.
+        var before: String?
+    }
+
+    /// As on a computer: Chat talks; Ask reads the project and answers;
+    /// Agent also changes its files, for you to review.
+    enum Mode: String, CaseIterable, Identifiable {
+        case chat, ask, agent
+
+        var id: Self { self }
+
+        var name: String {
+            switch self {
+            case .chat: "Chat"
+            case .ask: "Ask"
+            case .agent: "Agent"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .chat: "bubble.left"
+            case .ask: "magnifyingglass"
+            case .agent: "hammer"
+            }
+        }
+
+        var explained: String {
+            switch self {
+            case .chat: "Talk: it doesn't see your project."
+            case .ask: "It reads your project to answer, and changes nothing."
+            case .agent: "It changes your project's files. You review them after."
+            }
+        }
+    }
+
     struct Line: Identifiable, Codable {
         var id = UUID()
         let role: Role
@@ -42,13 +89,17 @@ final class ChatSession {
         var steps: [String] = []
         /// "212 tokens, 24 tokens/s".
         var note: String?
+        /// Agent mode: the files it changed, to review.
+        var changes: [Changed] = []
+        /// Ask and Agent: the project it worked in.
+        var project: UUID?
 
         init(role: Role, text: String) {
             self.role = role
             self.text = text
         }
 
-        private enum Keys: String, CodingKey { case id, role, text, files, thinking, steps, note }
+        private enum Keys: String, CodingKey { case id, role, text, files, thinking, steps, note, changes, project }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: Keys.self)
@@ -59,6 +110,8 @@ final class ChatSession {
             thinking = try values.decodeIfPresent(String.self, forKey: .thinking) ?? ""
             steps = try values.decodeIfPresent([String].self, forKey: .steps) ?? []
             note = try values.decodeIfPresent(String.self, forKey: .note)
+            changes = try values.decodeIfPresent([Changed].self, forKey: .changes) ?? []
+            project = try values.decodeIfPresent(UUID.self, forKey: .project)
         }
 
         func encode(to encoder: Encoder) throws {
@@ -70,6 +123,8 @@ final class ChatSession {
             try values.encode(thinking, forKey: .thinking)
             try values.encode(steps, forKey: .steps)
             try values.encodeIfPresent(note, forKey: .note)
+            try values.encode(changes, forKey: .changes)
+            try values.encodeIfPresent(project, forKey: .project)
         }
     }
 
@@ -111,7 +166,55 @@ final class ChatSession {
     }
     /// What the assistant is waiting for you to answer.
     private(set) var question: Question?
+    /// What the model asked you, in Ask or Agent.
+    private(set) var inquiry: Inquiry?
     private var stopper: Stop?
+    /// Ask and Agent, as on a computer. Off unless you switch it on.
+    var developer = UserDefaults.standard.bool(forKey: "developer") {
+        didSet {
+            UserDefaults.standard.set(developer, forKey: "developer")
+            if !developer {
+                mode = .chat
+            }
+        }
+    }
+    var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .chat {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "mode") }
+    }
+    /// The project Ask and Agent work in, and where it is.
+    private(set) var project: Project?
+    private(set) var folder: URL?
+
+    init() {
+        // The project you had open.
+        let last = UserDefaults.standard.string(forKey: "project").flatMap(UUID.init(uuidString:))
+        if let last, let project = Project.recent.first(where: { $0.id == last }) {
+            open(project)
+        }
+    }
+
+    /// Opens a project, for Ask and Agent: false if it can't be.
+    @discardableResult
+    func open(_ project: Project) -> Bool {
+        guard let url = project.open() else {
+            return false
+        }
+        closeProject()
+        self.project = project
+        folder = url
+        Project.recent = [project] + Project.recent.filter { $0.id != project.id }.prefix(11)
+        UserDefaults.standard.set(project.id.uuidString, forKey: "project")
+        return true
+    }
+
+    func closeProject() {
+        if let project, let folder {
+            project.close(folder)
+        }
+        project = nil
+        folder = nil
+        UserDefaults.standard.removeObject(forKey: "project")
+    }
 
     func use(_ model: Model, named name: String) {
         self.model = model
@@ -150,6 +253,14 @@ final class ChatSession {
         stopper?.stop()
         // A reply that waits for you can't stop until you've answered.
         answer(false)
+        respond("")
+    }
+
+    /// Your answer to the model's question. Nothing: stop.
+    func respond(_ text: String) {
+        let asked = inquiry
+        inquiry = nil
+        asked?.answer(text)
     }
 
     func answer(_ yes: Bool) {
@@ -190,12 +301,22 @@ final class ChatSession {
         if title == nil {
             title = Self.title(of: text)
         }
+        let earlier = lines.dropLast().map { ChatMessage(role: $0.role, text: $0.text) }
         let conversation = [ChatMessage(role: .system, text: instructions)]
             + lines.map { ChatMessage(role: $0.role, text: $0.text) }
-        let answer = Line(role: .assistant, text: "")
+        var answer = Line(role: .assistant, text: "")
+        // Ask and Agent work in the open project.
+        let working = mode == .chat ? nil : folder
+        if working != nil {
+            answer.project = project?.id
+        }
         lines.append(answer)
         save()
         let (id, chat) = (answer.id, chatID)
+        if let working {
+            work(text, files: files, earlier: earlier, in: working, model: model, answer: id, chat: chat)
+            return
+        }
         let options = ReplyOptions(
             maxTokens: nil,
             temperature: nil,
@@ -251,6 +372,66 @@ final class ChatSession {
         }
     }
 
+    /// Ask and Agent: the model works in the project, as on a computer.
+    private func work(
+        _ task: String, files: [Attached], earlier: [ChatMessage], in folder: URL, model: Model,
+        answer id: UUID, chat: UUID
+    ) {
+        let options = WorkOptions(
+            thinking: thinking,
+            web: web ? search : nil,
+            edits: mode == .agent,
+            attachments: files.map { Attachment(name: $0.name, text: $0.text) }
+        )
+        let stop = Stop()
+        stopper = stop
+        replying = true
+        let onMain: @Sendable (@escaping @MainActor () -> Void) -> Void = { act in
+            DispatchQueue.main.async { MainActor.assumeIsolated { act() } }
+        }
+        let worker = Worker(
+            text: { piece in onMain { self.add(piece, to: id, thinking: false) } },
+            thinking: { piece in onMain { self.add(piece, to: id, thinking: true) } },
+            step: { what in
+                onMain {
+                    if let index = self.lines.firstIndex(where: { $0.id == id }) {
+                        self.lines[index].steps.append(what)
+                    }
+                }
+            },
+            ask: { title, detail, answer in
+                onMain { self.question = Question(title: title, detail: detail, answer: answer) }
+            },
+            answer: { question, answer in
+                onMain { self.inquiry = Inquiry(question: question, answer: answer) }
+            }
+        )
+        let path = folder.path
+        Task.detached(priority: .userInitiated) {
+            let result = Result {
+                try model.work(
+                    folder: path, task: task, conversation: earlier, options: options,
+                    listener: worker, stop: stop
+                )
+            }
+            onMain { self.finish(result, for: id, in: chat) }
+        }
+    }
+
+    private func finish(_ result: Result<Work, Error>, for id: UUID, in chat: UUID) {
+        let reply = result.map { work in
+            Reply(
+                text: work.summary, thinking: work.thinking, finish: work.finish, promptTokens: nil,
+                cachedTokens: nil, generatedTokens: work.generatedTokens,
+                tokensPerSecond: work.tokensPerSecond, secondsToFirstToken: nil, seconds: 0
+            )
+        }
+        let changes = (try? result.get())?.changes.map { Changed(path: $0.path, before: $0.before) } ?? []
+        finish(reply, for: id, in: chat) { line in
+            line.changes = changes
+        }
+    }
+
     private func add(_ piece: String, to id: UUID, thinking: Bool) {
         guard let index = lines.firstIndex(where: { $0.id == id }) else {
             return
@@ -262,16 +443,22 @@ final class ChatSession {
         }
     }
 
-    private func finish(_ result: Result<Reply, Error>, for id: UUID, in chat: UUID) {
+    private func finish(
+        _ result: Result<Reply, Error>, for id: UUID, in chat: UUID,
+        also: (inout Line) -> Void = { _ in }
+    ) {
         replying = false
         stopper = nil
         question = nil
+        inquiry = nil
         if chat == chatID, let index = lines.firstIndex(where: { $0.id == id }) {
             Self.write(result, into: &lines[index])
+            also(&lines[index])
             save()
         } else if var kept = SavedChat.load(chat), let index = kept.lines.firstIndex(where: { $0.id == id }) {
             // You went to another chat meanwhile: the answer goes with its own.
             Self.write(result, into: &kept.lines[index])
+            also(&kept.lines[index])
             kept.save()
         }
     }
@@ -407,17 +594,9 @@ final class Listener: ReplyListener {
 
     /// Waits, on the reply's own thread, for your answer on screen.
     func ask(question: String, detail: String) -> Bool {
-        final class Answer: @unchecked Sendable {
-            let done = DispatchSemaphore(value: 0)
-            var yes = false
-        }
-        let answer = Answer()
-        onAsk(question, detail) { yes in
-            answer.yes = yes
-            answer.done.signal()
-        }
-        answer.done.wait()
-        return answer.yes
+        let answer = Waiting(false)
+        onAsk(question, detail) { answer.give($0) }
+        return answer.wait()
     }
 
     func looking(what: String) {
@@ -430,5 +609,72 @@ final class Listener: ReplyListener {
 
     func thinking(piece: String) {
         onThinking(piece)
+    }
+}
+
+/// Hears Ask and Agent as they work.
+final class Worker: WorkListener {
+    private let onText: @Sendable (String) -> Void
+    private let onThinking: @Sendable (String) -> Void
+    private let onStep: @Sendable (String) -> Void
+    private let onAsk: @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void
+    private let onAnswer: @Sendable (String, @escaping @Sendable (String) -> Void) -> Void
+
+    init(
+        text: @escaping @Sendable (String) -> Void,
+        thinking: @escaping @Sendable (String) -> Void,
+        step: @escaping @Sendable (String) -> Void,
+        ask: @escaping @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void,
+        answer: @escaping @Sendable (String, @escaping @Sendable (String) -> Void) -> Void
+    ) {
+        onText = text
+        onThinking = thinking
+        onStep = step
+        onAsk = ask
+        onAnswer = answer
+    }
+
+    func text(piece: String) {
+        onText(piece)
+    }
+
+    func thinking(piece: String) {
+        onThinking(piece)
+    }
+
+    func step(what: String) {
+        onStep(what)
+    }
+
+    func ask(question: String, detail: String) -> Bool {
+        let answer = Waiting(false)
+        onAsk(question, detail) { answer.give($0) }
+        return answer.wait()
+    }
+
+    func answer(question: String) -> String {
+        let answer = Waiting("")
+        onAnswer(question) { answer.give($0) }
+        return answer.wait()
+    }
+}
+
+/// An answer the engine's thread waits for, given on screen.
+final class Waiting<Value>: @unchecked Sendable {
+    private let done = DispatchSemaphore(value: 0)
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func give(_ value: Value) {
+        self.value = value
+        done.signal()
+    }
+
+    func wait() -> Value {
+        done.wait()
+        return value
     }
 }

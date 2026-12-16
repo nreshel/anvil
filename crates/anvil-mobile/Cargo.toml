@@ -19,6 +19,8 @@ anvil-tools.workspace = true
 # Only the model list and the tuner: no llama-server, no agent.
 anvil-setup = { path = "../anvil-setup", default-features = false }
 sha2.workspace = true
+# Reviewing what Agent mode changed, as the desktop's Changes panel does.
+similar.workspace = true
 thiserror.workspace = true
 # The search servers are reached over HTTPS, which needs tokio's reactor.
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }

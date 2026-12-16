@@ -12,10 +12,10 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | --- | --- |
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
-| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Stop` |
+| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop` |
 | `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
 
-What the app does, as Anvil without Developer mode does on a computer:
+What the app does, as Anvil does on a computer:
 
 - **The everyday assistant** (`crates/anvil-agent`, as on the desktop): before it answers it may
   search the web (the globe by the message box) or remember something about you, after asking
@@ -29,6 +29,15 @@ What the app does, as Anvil without Developer mode does on a computer:
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
 - **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
   shows it for models that ran, and corrects its estimates for the others with it.
+- **Developer mode** (Settings): Ask and Agent, with the desktop's agent. Open a project (the
+  folder button): a folder in Files or iCloud Drive, or a new one of Anvil's own, which Files
+  shows under On My iPhone → Anvil → Projects. The folder button also browses its files and
+  edits them. **Ask** reads and searches the project to answer and changes nothing; **Agent**
+  also writes files, and its answer has *Review changes*: the diff of each file, as the
+  desktop's Changes panel shows it, to undo a part, a file or everything. What it can't do on
+  a phone: run commands. iOS lets no app start programs, so the model is told so, and a command
+  it asks for anyway is refused. The same goes for git, the terminal, checks after each edit
+  and plugins that start a program.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
@@ -85,8 +94,7 @@ that touches the app or the crates it uses.
 - llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
   simulator, and the system keeps the result for later launches. Building them into the app
   (a `.metallib`) would remove the wait.
-- Developer mode: projects, the files tree and editor, Ask and Agent with a review of their
-  changes. Commands, the terminal, git and plugins that start a program can't run on iOS at
-  all; remote mode is for those.
+- Commands, the terminal, git, checks and plugins that start a program, which iOS doesn't
+  allow: remote mode is for those.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
 - Remote mode: using the models on your computer from the phone.

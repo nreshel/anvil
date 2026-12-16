@@ -63,6 +63,9 @@ final class AnvilTests: XCTestCase {
         var answer = ChatSession.Line(role: .assistant, text: "Hi")
         answer.thinking = "Be friendly."
         answer.note = "3 tokens"
+        let project = UUID()
+        answer.project = project
+        answer.changes = [ChatSession.Changed(path: "a.txt", before: "a\n"), ChatSession.Changed(path: "new.txt")]
         let chat = SavedChat(
             id: UUID(), title: "Greeting", updated: Date(),
             lines: [ChatSession.Line(role: .user, text: "Hello"), answer]
@@ -73,8 +76,40 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(back.lines.map(\.role), [.user, .assistant])
         XCTAssertEqual(back.lines[1].thinking, "Be friendly.")
         XCTAssertEqual(back.lines[1].note, "3 tokens")
+        XCTAssertEqual(back.lines[1].project, project)
+        XCTAssertEqual(back.lines[1].changes, answer.changes)
+        XCTAssertNil(back.lines[0].project)
         XCTAssertEqual(ChatSession.title(of: "First line\nsecond"), "First line")
         XCTAssertEqual(ChatSession.title(of: String(repeating: "a", count: 60)).count, 48)
+    }
+
+    /// Review undoes one part of a change and keeps the rest.
+    func testAChangeIsUndonePartByPart() {
+        let before = (1...20).map { "line \($0)\n" }.joined()
+        let after = before.replacingOccurrences(of: "line 2\n", with: "line two\n")
+            .replacingOccurrences(of: "line 18\n", with: "")
+        let hunks = diff(before: before, after: after)
+        XCTAssertEqual(hunks.count, 2)
+        XCTAssertTrue(hunks[0].lines.contains { $0.kind == .added && $0.text == "line two" })
+        XCTAssertEqual(
+            merge(before: before, after: after, kept: [false, true]),
+            before.replacingOccurrences(of: "line 18\n", with: "")
+        )
+        XCTAssertEqual(merge(before: before, after: after, kept: [false, false]), before)
+    }
+
+    /// A project of Anvil's own is a folder in Documents, found again by name.
+    func testANewProjectIsAFolder() throws {
+        let name = "Test \(UUID().uuidString)"
+        let project = try Project.new(named: name)
+        let url = try XCTUnwrap(project.open())
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(FilesView.isFolder(url))
+        XCTAssertEqual(url.lastPathComponent, name)
+        XCTAssertThrowsError(try Project.new(named: name))
+        XCTAssertThrowsError(try Project.new(named: " "))
+        let back = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(back.open(), url)
     }
 
     /// A file is kept only when its size and checksum are right. With an
@@ -174,5 +209,27 @@ final class AnvilTests: XCTestCase {
         XCTAssertFalse(answer.text.isEmpty)
         XCTAssertEqual(assisted.said, answer.text)
         print("The assistant on the simulator: \(answer.text)")
+
+        // Ask, as Developer mode does: it reads the project and changes nothing.
+        let project = try folder()
+        let code = "def greet(name):\n    return 'Hello ' + name\n"
+        try code.write(to: project.appendingPathComponent("greet.py"), atomically: true, encoding: .utf8)
+        final class Steps: WorkListener, @unchecked Sendable {
+            var steps: [String] = []
+            func text(piece: String) {}
+            func thinking(piece: String) {}
+            func step(what: String) { steps.append(what) }
+            func ask(question: String, detail: String) -> Bool { false }
+            func answer(question: String) -> String { "" }
+        }
+        let steps = Steps()
+        let work = try model.work(
+            folder: project.path, task: "What does greet.py say?", conversation: [],
+            options: WorkOptions(thinking: nil, web: nil, edits: false, attachments: []),
+            listener: steps, stop: Stop()
+        )
+        XCTAssertTrue(work.changes.isEmpty)
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("greet.py"), encoding: .utf8), code)
+        print("Ask on the simulator: \(steps.steps) \(work.summary)")
     }
 }

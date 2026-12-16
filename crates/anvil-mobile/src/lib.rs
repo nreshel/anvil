@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -31,6 +31,9 @@ use anvil_tools::{MemoryCall, ToolCall, Toolbox, WebCall};
 use sha2::{Digest, Sha256};
 
 uniffi::setup_scaffolding!();
+
+mod review;
+pub use review::{DiffLine, Hunk, LineKind, diff, merge};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
@@ -339,6 +342,56 @@ pub struct ReplyOptions {
     pub attachments: Vec<Attachment>,
 }
 
+/// How to work in a project (`Model::work`), as Developer mode on a computer.
+#[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
+pub struct WorkOptions {
+    /// One of `ModelDetails::thinking`. None: the model's own default.
+    pub thinking: Option<String>,
+    /// It may also look things up on the web, with this search.
+    pub web: Option<Search>,
+    /// Agent: it may change files (`Work::changes` has each one's earlier
+    /// text, to undo). Ask: it only reads.
+    pub edits: bool,
+    /// Files you attached, to work from.
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file the agent changed: what was in it before.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Change {
+    /// Relative to the project.
+    pub path: String,
+    /// Its text before the first change. None: the agent made it.
+    pub before: Option<String>,
+}
+
+/// What a piece of work came to.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Work {
+    /// Its answer, in words.
+    pub summary: String,
+    pub thinking: String,
+    /// The files it changed, in the order it first changed them.
+    pub changes: Vec<Change>,
+    pub finish: Finish,
+    pub generated_tokens: Option<u32>,
+    pub tokens_per_second: Option<f64>,
+}
+
+/// Hears a piece of work as it goes.
+#[uniffi::export(callback_interface)]
+pub trait WorkListener: Send + Sync {
+    /// The next piece of its answer to you.
+    fn text(&self, piece: String);
+    fn thinking(&self, piece: String);
+    /// What it does now: "read_file src/main.rs", or what came of it.
+    fn step(&self, what: String);
+    /// Asks you to allow something, as `ReplyListener::ask` does.
+    fn ask(&self, question: String, detail: String) -> bool;
+    /// The model asks you something: your answer, or empty to stop.
+    fn answer(&self, question: String) -> String;
+}
+
 /// A file you attached, as text.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Attachment {
@@ -578,6 +631,42 @@ impl Model {
     }
 }
 
+#[uniffi::export]
+impl Model {
+    /// Works on `task` in the project at `folder`, as Ask and Agent do in
+    /// Developer mode on a computer: it reads, searches and (with
+    /// `options.edits`) changes the project's files, and says what it did.
+    /// `conversation` is what came before, without your instructions. iOS
+    /// runs no other programs, so it can't run commands: it's told so, and
+    /// a command it asks for anyway is refused.
+    pub fn work(
+        &self,
+        folder: String,
+        task: String,
+        conversation: Vec<ChatMessage>,
+        options: WorkOptions,
+        listener: Box<dyn WorkListener>,
+        stop: Arc<Stop>,
+    ) -> Result<Work, MobileError> {
+        let folder = PathBuf::from(folder);
+        let context = self.engine.info().context;
+        let work = runtime()?.block_on(work(
+            &self.engine,
+            context,
+            &folder,
+            task,
+            &conversation,
+            &options,
+            &*listener,
+            &stop.token,
+        ))?;
+        if let Some(stats) = &work.1 {
+            self.remember_speed(stats);
+        }
+        Ok(work.0)
+    }
+}
+
 impl Model {
     /// The reply as the app sees it. None: stopped before it began.
     fn finished(&self, answered: Option<ChatResponse>) -> Reply {
@@ -735,6 +824,195 @@ async fn assist<B: Backend + Sync>(
         finish,
         stats: stats.unwrap_or_default(),
     }))
+}
+
+/// What `Model::work` does, with any backend.
+#[allow(clippy::too_many_arguments)]
+async fn work<B: Backend + Sync>(
+    engine: &B,
+    context: u32,
+    folder: &Path,
+    task: String,
+    conversation: &[ChatMessage],
+    options: &WorkOptions,
+    listener: &dyn WorkListener,
+    cancel: &CancellationToken,
+) -> Result<(Work, Option<anvil_llm::Stats>), MobileError> {
+    let sampling = Sampling {
+        reasoning_effort: options.thinking.clone(),
+        ..Sampling::default()
+    };
+    let mut settings = lookup_settings(sampling, context);
+    settings.max_steps = 24;
+    settings.max_repeats = 3;
+    settings.max_fix_attempts = 3;
+    settings.check_max_errors = 8;
+    settings.write_answer = true;
+    settings.repo_map_tokens = (context as usize / 8).min(4096);
+    settings.map = MapSettings {
+        max_file_bytes: 200_000,
+        max_signature_chars: 200,
+    };
+    settings.approval = if options.edits {
+        Approval::Ask
+    } else {
+        Approval::ReadOnly
+    };
+    let toolbox = Toolbox::new(folder, tool_settings()).map_err(failed)?;
+    let mut earlier = earlier(conversation);
+    if !earlier.is_empty() {
+        earlier.push('\n');
+    }
+    earlier.push_str(
+        "Note: this runs on an iPhone, which runs no other programs: run_command isn't \
+         available. Read, search and edit files only.",
+    );
+    let agent = Agent::new(engine, toolbox, settings)
+        .with_project(folder)
+        .with_web(options.web.map(|search| Web::new(search.into(), None)))
+        .with_context(earlier, attached(&options.attachments));
+    let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let working = agent.run(task, events, cancel.clone());
+    let telling = async {
+        let mut told = Told::default();
+        while let Some(event) = heard.recv().await {
+            told.hear(event, folder, listener);
+        }
+        told
+    };
+    let (outcome, told) = tokio::join!(working, telling);
+    let (summary, finish) = match outcome.map_err(failed)? {
+        Outcome::Finished { summary } => (summary.trim().to_owned(), Finish::Done),
+        Outcome::Cancelled => (String::new(), Finish::Stopped),
+        Outcome::Unanswered { question } => (question, Finish::Other),
+        Outcome::StepLimit { steps } => (
+            format!("It stopped after {steps} steps, before it was done."),
+            Finish::Length,
+        ),
+        Outcome::Stuck { reason } => (reason, Finish::Other),
+    };
+    let summary = if told.text.trim().is_empty() {
+        summary
+    } else {
+        told.text.trim().to_owned()
+    };
+    let stats = told.stats;
+    // An edit that failed changed nothing.
+    let mut changes = told.changes;
+    changes
+        .retain(|change| std::fs::read_to_string(folder.join(&change.path)).ok() != change.before);
+    Ok((
+        Work {
+            summary,
+            thinking: told.thinking,
+            changes,
+            finish,
+            generated_tokens: stats.as_ref().and_then(|stats| stats.generated_tokens),
+            tokens_per_second: stats.as_ref().and_then(|stats| stats.tokens_per_second),
+        },
+        stats,
+    ))
+}
+
+/// What a piece of work told so far.
+#[derive(Default)]
+struct Told {
+    text: String,
+    thinking: String,
+    changes: Vec<Change>,
+    stats: Option<anvil_llm::Stats>,
+}
+
+impl Told {
+    fn hear(&mut self, event: AgentEvent, folder: &Path, listener: &dyn WorkListener) {
+        match event {
+            AgentEvent::Answer(piece) => {
+                self.text.push_str(&piece);
+                listener.text(piece);
+            }
+            AgentEvent::Reasoning(piece) => {
+                self.thinking.push_str(&piece);
+                listener.thinking(piece);
+            }
+            AgentEvent::Usage(stats) => self.stats = Some(stats),
+            AgentEvent::Plan(steps) => listener.step(format!("Plan: {}", steps.join("; "))),
+            AgentEvent::Step {
+                action: Action::Tool(call),
+                ..
+            } => listener.step(step_of(&call)),
+            AgentEvent::ApprovalNeeded { call, answer } => {
+                let yes = match &call {
+                    // Allowed: you review the changes when it's done.
+                    ToolCall::Edit { path, .. } => {
+                        self.before_change(folder, path);
+                        true
+                    }
+                    ToolCall::RunCommand { .. } => {
+                        listener.step("Commands can't run on iPhone: refused".into());
+                        false
+                    }
+                    other => asked(other)
+                        .is_some_and(|(question, detail)| listener.ask(question.into(), detail)),
+                };
+                let _ = answer.send(yes);
+            }
+            AgentEvent::Question { question, answer } => {
+                let _ = answer.send(listener.answer(question));
+            }
+            AgentEvent::ToolResult {
+                result: Err(error), ..
+            } => listener.step(format!("That didn't work: {error}")),
+            AgentEvent::Problem(problem) => listener.step(problem),
+            // Every other question is answered no, by dropping its answer.
+            _ => {}
+        }
+    }
+
+    /// Keeps a file's text before its first change.
+    fn before_change(&mut self, folder: &Path, path: &str) {
+        // As the app shows it: relative to the project, however it was written.
+        let relative = Path::new(path)
+            .strip_prefix(folder)
+            .unwrap_or(Path::new(path));
+        // The toolbox refuses an edit outside the project: nothing to undo.
+        let inside = relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+        if !inside {
+            return;
+        }
+        let path = relative
+            .to_string_lossy()
+            .trim_start_matches("./")
+            .replace('\\', "/");
+        if self.changes.iter().any(|change| change.path == path) {
+            return;
+        }
+        let before = std::fs::read_to_string(folder.join(&path)).ok();
+        self.changes.push(Change { path, before });
+    }
+}
+
+/// A step of a piece of work, as the app shows it.
+fn step_of(call: &ToolCall) -> String {
+    let place = |path: &str| match path.trim_start_matches("./") {
+        "" | "." => "the project".to_owned(),
+        path => path.to_owned(),
+    };
+    match call {
+        ToolCall::ReadFile { path, .. } => format!("Reading {path}"),
+        ToolCall::Search {
+            pattern,
+            path: Some(path),
+        } => format!("Searching {} for “{pattern}”", place(path)),
+        ToolCall::Search { pattern, .. } => format!("Searching for “{pattern}”"),
+        ToolCall::ListDir { path, .. } => format!("Looking in {}", place(path)),
+        ToolCall::Edit { path, search, .. } if search.is_empty() => format!("Writing {path}"),
+        ToolCall::Edit { path, .. } => format!("Changing {path}"),
+        ToolCall::Web(WebCall::WebSearch { query }) => format!("Searching the web for “{query}”"),
+        ToolCall::Web(WebCall::WebRead { url, .. }) => format!("Reading {url}"),
+        other => anvil_agent::describe_call(other),
+    }
 }
 
 /// How it writes: how freely, and how hard it thinks first.
@@ -991,6 +1269,51 @@ mod tests {
         }
     }
 
+    /// Agent mode as the app runs it, with a real model: it ends, and what
+    /// it changed is what it says it changed.
+    #[test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    fn a_model_works_in_a_project() {
+        let path = std::env::var("ANVIL_TEST_MODEL").unwrap();
+        let context = std::env::var("ANVIL_TEST_CONTEXT").map_or(8192, |n| n.parse().unwrap());
+        let settings = LoadSettings {
+            context,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("greet.py"),
+            "def greet(name):\n    return 'Hello ' + name\n",
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let steps = Arc::new(Steps::default());
+        let work = model
+            .work(
+                project.path().to_string_lossy().into(),
+                "In greet.py, make greet say Hi instead of Hello.".into(),
+                Vec::new(),
+                WorkOptions {
+                    edits: true,
+                    ..WorkOptions::default()
+                },
+                Box::new(Arc::clone(&steps)),
+                Stop::new(),
+            )
+            .unwrap();
+        let now = std::fs::read_to_string(project.path().join("greet.py")).unwrap();
+        eprintln!(
+            "{:.1} s\nsteps: {:#?}\n{work:#?}\nnow:\n{now}",
+            started.elapsed().as_secs_f64(),
+            steps.0.lock().unwrap()
+        );
+        for change in &work.changes {
+            let now = std::fs::read_to_string(project.path().join(&change.path)).ok();
+            assert_ne!(now, change.before, "{change:?}");
+        }
+    }
+
     #[test]
     #[ignore = "needs ANVIL_TEST_MODEL"]
     fn a_model_replies_as_the_app_asks() {
@@ -1221,6 +1544,125 @@ mod tests {
         };
         let told = asked.0.lock().unwrap().clone();
         (reply, told, memory_text(folder.to_string_lossy().into()))
+    }
+
+    /// Hears a piece of work: its steps and questions, in order.
+    #[derive(Default)]
+    struct Steps(std::sync::Mutex<Vec<String>>);
+
+    impl WorkListener for Arc<Steps> {
+        fn text(&self, _: String) {}
+        fn thinking(&self, _: String) {}
+        fn step(&self, what: String) {
+            self.0.lock().unwrap().push(what);
+        }
+        fn ask(&self, question: String, detail: String) -> bool {
+            self.0.lock().unwrap().push(format!("{question} {detail}"));
+            true
+        }
+        fn answer(&self, question: String) -> String {
+            self.0.lock().unwrap().push(question);
+            String::new()
+        }
+    }
+
+    #[test]
+    fn work_changes_files_and_keeps_what_was_there() {
+        let script = Script(std::sync::Mutex::new(vec![
+            r#"{"steps": ["read", "change", "finish"]}"#,
+            r#"{"tool": "read_file", "path": "a.txt"}"#,
+            r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#,
+            r#"{"tool": "edit", "path": "a.txt", "search": "bye", "replace": "bye now"}"#,
+            r#"{"tool": "edit", "path": "new.txt", "search": "", "replace": "fresh"}"#,
+            // Neither changes anything: nothing to review.
+            r#"{"tool": "edit", "path": "b.txt", "search": "missing", "replace": "x"}"#,
+            r#"{"tool": "edit", "path": "../out.txt", "search": "", "replace": "x"}"#,
+            r#"{"tool": "run_command", "command": "ls"}"#,
+            r#"{"tool": "done", "summary": "changed a.txt"}"#,
+            "I changed **a.txt** and made new.txt.",
+        ]));
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("a.txt"), "hello\n").unwrap();
+        std::fs::write(project.path().join("b.txt"), "b\n").unwrap();
+        let steps = Arc::new(Steps::default());
+        let options = WorkOptions {
+            edits: true,
+            ..WorkOptions::default()
+        };
+        let (work, _) = runtime()
+            .unwrap()
+            .block_on(work(
+                &script,
+                16384,
+                project.path(),
+                "Say bye in a.txt".into(),
+                &[],
+                &options,
+                &steps,
+                &CancellationToken::new(),
+            ))
+            .unwrap();
+        let steps = steps.0.lock().unwrap().clone();
+        assert_eq!(work.finish, Finish::Done, "{steps:?}");
+        assert_eq!(work.summary, "I changed **a.txt** and made new.txt.");
+        // Its first change keeps what was there; a new file had nothing.
+        assert_eq!(
+            work.changes,
+            [
+                Change {
+                    path: "a.txt".into(),
+                    before: Some("hello\n".into())
+                },
+                Change {
+                    path: "new.txt".into(),
+                    before: None
+                },
+            ]
+        );
+        let read = |name| std::fs::read_to_string(project.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), "bye now\n");
+        assert_eq!(read("new.txt"), "fresh");
+        assert!(steps[0].starts_with("Plan: read; change"), "{steps:?}");
+        assert_eq!(
+            steps[1..4],
+            ["Reading a.txt", "Changing a.txt", "Changing a.txt"]
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.contains("can't run on iPhone")),
+            "{steps:?}"
+        );
+    }
+
+    #[test]
+    fn asking_about_a_project_changes_nothing() {
+        let script = Script(std::sync::Mutex::new(vec![
+            r#"{"steps": ["change"]}"#,
+            r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#,
+            r#"{"tool": "done", "summary": "couldn't"}"#,
+            "It says hello.",
+        ]));
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("a.txt"), "hello\n").unwrap();
+        let steps = Arc::new(Steps::default());
+        let (work, _) = runtime()
+            .unwrap()
+            .block_on(work(
+                &script,
+                16384,
+                project.path(),
+                "What does a.txt say?".into(),
+                &[],
+                &WorkOptions::default(),
+                &steps,
+                &CancellationToken::new(),
+            ))
+            .unwrap();
+        assert_eq!(work.summary, "It says hello.");
+        assert!(work.changes.is_empty());
+        let read = std::fs::read_to_string(project.path().join("a.txt")).unwrap();
+        assert_eq!(read, "hello\n");
     }
 
     #[test]

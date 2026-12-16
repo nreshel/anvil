@@ -39,6 +39,53 @@ two), **M** (about a week), **L** (several weeks).
   layouts, and multi-token prediction (MTP). The profile gains `batch_size` and `ubatch_size`,
   which are checked like the other settings.
 
+- **Speeds measured on the device correct the estimates** (`first_run/speeds.rs`): each
+  reply's speed is kept per model file, and the tuner scales its estimates for every model by
+  the median of measured ÷ estimated (bounded to ⅓–3×). A model that ran shows its own speed.
+- **The model list weighs more rankings, and how sure each is**: Arena with style control (the
+  board Arena itself recommends), its WebDev and agent boards, and newer tests from model cards
+  (Terminal-Bench 2.0, SWE-bench Multilingual, AIME/HMMT 2026, IFBench and more), each fitted
+  to Arena's scale and counted by how well it agrees with Arena. A rating from few votes counts
+  less, and leans towards what the cards claim.
+
+## The optimization checklist, against Anvil
+
+A long list of ways to fit a model to hardware (profiling, quantization, pruning, MoE, attention,
+KV cache, distillation, runtime tuning, multi-objective search, benchmarking) was weighed against
+what Anvil is: an app that picks published models and runs them with llama.cpp, on computers and
+phones, without training anything.
+
+**Already done**, by the tuner and the engine:
+
+| Item | In Anvil |
+| --- | --- |
+| Hardware profiling | RAM, VRAM, the memory iOS allows the app, disk, measured memory speed; GPU backend per platform |
+| Quantization | Every published quantization of every model is a candidate, weighed by quality loss and fit |
+| KV cache | 16/8/4-bit cache, chosen when it buys more context than it costs in recall |
+| Context length | 4K–128K, never past what the model was trained on |
+| MoE | Expert share and experts per token in the speed estimate; experts in RAM first when VRAM is short |
+| Speculative decoding | Multi-token prediction where the model ships it |
+| Runtime tuning | Prompt batch size, GPU offload (`--fit`), prompt cache between turns |
+| Multi-objective choice | Quality from the rankings against speed for the purpose (chat or coding) and fit |
+| Benchmarking | Setup times a real reply; every reply's speed now corrects the estimates (above); `anvil eval` |
+
+**Worth adding** (also in the tables above and below): draft-model speculative decoding, timing
+the top two candidates instead of one, a long-context recall check for the 4-bit cache, split K/V
+cache types, threads on performance cores only, heat and battery profiles on phones, and a
+perplexity check of a downloaded file against its published numbers.
+
+**Out of scope**, and why:
+
+- **Pruning, distillation, neural architecture search, recovery training.** Each produces a new
+  model and needs training runs on large GPUs and data, then evaluation to show it didn't get
+  worse. Anvil runs published models on your device; the people who publish models do this, and
+  the daily list picks up what they release (distilled small models such as Qwen3.5 2B included).
+- **Changing attention or MLP layers** of a trained model (linear attention, low-rank MLP, head
+  pruning). Same reason: without retraining the model gets worse, and llama.cpp runs the
+  architecture the file says.
+- **Custom kernels per device.** llama.cpp already has tuned Metal, CUDA, Vulkan and CPU code;
+  Anvil chooses its settings rather than replacing it.
+
 ## Tuning: what's next
 
 | Item | Why | Size |
@@ -90,6 +137,11 @@ Done, in [ios/](../ios/README.md):
    levels the template has.
 6. **Background downloads**: a background `URLSession`, so a 2 GB model keeps downloading
    when you leave the app, and is checked when it arrives.
+7. **The everyday assistant**: kept chats (search, share, rename, edit and resend), Markdown,
+   instructions, web search, memory that asks before it remembers, attached files and PDFs.
+8. **Developer mode**: projects (Files, iCloud Drive or Anvil's own folder), a file browser and
+   editor, Ask and Agent with the desktop's agent, and a review of Agent's changes with undo by
+   part, file or all. Commands can't run: iOS lets no app start programs.
 
 Next:
 
