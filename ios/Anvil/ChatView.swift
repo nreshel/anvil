@@ -21,7 +21,28 @@ struct ChatView: View {
 
     private var chat: ChatSession { library.chat }
 
+    // In parts: as one expression it's more than Swift's type checker takes.
     var body: some View {
+        withFiles
+            // Each chat keeps what you typed and didn't send.
+            .onChange(of: chat.chatID) { old, new in
+                UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: "draft.\(old)")
+                draft = UserDefaults.standard.string(forKey: "draft.\(new)") ?? ""
+                files = []
+            }
+            .alert("Let the model search the web?", isPresented: $askingWeb) {
+                Button("Cancel", role: .cancel) {}
+                Button("Switch on") {
+                    webExplained = true
+                    chat.web = true
+                }
+            } message: {
+                Text(Self.webText(chat.search))
+            }
+    }
+
+    /// The conversation, newest at the bottom.
+    private var conversation: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -29,9 +50,7 @@ struct ChatView: View {
                         intro
                     }
                     ForEach(chat.lines) { line in
-                        Bubble(line: line)
-                            .id(line.id)
-                            .contextMenu { actions(for: line) }
+                        row(line)
                     }
                 }
                 .padding()
@@ -43,94 +62,100 @@ struct ChatView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom) { composer }
-        .navigationTitle(chat.title ?? chat.name ?? "Anvil")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Chats", systemImage: "list.bullet") { showingChats = true }
+    }
+
+    private func row(_ line: ChatSession.Line) -> some View {
+        Bubble(line: line)
+            .id(line.id)
+            .contextMenu { actions(for: line) }
+    }
+
+    @ToolbarContentBuilder
+    private var buttons: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Chats", systemImage: "list.bullet") { showingChats = true }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if let details = chat.details, details.thinking.count >= 2 {
+                thinking(details)
             }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if let details = chat.details, details.thinking.count >= 2 {
-                    thinking(details)
+            if chat.developer {
+                Button("Projects", systemImage: chat.project == nil ? "folder" : "folder.fill") {
+                    showingProjects = true
                 }
-                if chat.developer {
-                    Button("Projects", systemImage: chat.project == nil ? "folder" : "folder.fill") {
-                        showingProjects = true
-                    }
+            }
+            Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
+                .disabled(chat.lines.isEmpty)
+            Button("Settings", systemImage: "gearshape") { showingSettings = true }
+        }
+    }
+
+    /// The conversation with its message box, buttons and sheets.
+    private var screen: some View {
+        conversation
+            .safeAreaInset(edge: .bottom) { composer }
+            .navigationTitle(chat.title ?? chat.name ?? "Anvil")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { buttons }
+            .sheet(isPresented: $showingChats) { ChatsView() }
+            .sheet(isPresented: $showingSettings) { SettingsView() }
+            .sheet(isPresented: $showingProjects) { ProjectsView() }
+    }
+
+    /// What the model asks you while it answers.
+    private var withQuestions: some View {
+        let inquiring: Binding<Bool> = Binding(get: { chat.inquiry != nil }, set: { if !$0 { chat.respond("") } })
+        let asking: Binding<Bool> = Binding(get: { chat.question != nil }, set: { if !$0 { chat.answer(false) } })
+        return screen
+            .alert("The model asks", isPresented: inquiring, presenting: chat.inquiry) { _ in
+                TextField("Your answer", text: $said)
+                Button("Stop", role: .cancel) { chat.respond("") }
+                Button("Answer") {
+                    chat.respond(said)
+                    said = ""
                 }
-                Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
-                    .disabled(chat.lines.isEmpty)
-                Button("Settings", systemImage: "gearshape") { showingSettings = true }
+            } message: { inquiry in
+                Text(inquiry.question)
             }
-        }
-        .sheet(isPresented: $showingChats) { ChatsView() }
-        .sheet(isPresented: $showingSettings) { SettingsView() }
-        .sheet(isPresented: $showingProjects) { ProjectsView() }
-        .alert(
-            "The model asks",
-            isPresented: Binding(get: { chat.inquiry != nil }, set: { if !$0 { chat.respond("") } }),
-            presenting: chat.inquiry
-        ) { _ in
-            TextField("Your answer", text: $said)
-            Button("Stop", role: .cancel) { chat.respond("") }
-            Button("Answer") {
-                chat.respond(said)
-                said = ""
+            .alert(chat.question?.title ?? "", isPresented: asking, presenting: chat.question) { question in
+                Button("Not now", role: .cancel) { chat.answer(false) }
+                Button(question.yes) { chat.answer(true) }
+            } message: { question in
+                Text(question.detail)
             }
-        } message: { inquiry in
-            Text(inquiry.question)
-        }
-        .alert(
-            chat.question?.title ?? "",
-            isPresented: Binding(get: { chat.question != nil }, set: { if !$0 { chat.answer(false) } }),
-            presenting: chat.question
-        ) { question in
-            Button("Not now", role: .cancel) { chat.answer(false) }
-            Button(question.yes) { chat.answer(true) }
-        } message: { question in
-            Text(question.detail)
-        }
-        .fileImporter(
-            isPresented: $attaching,
-            allowedContentTypes: [.text, .pdf, .sourceCode, .json, .xml, .html, .commaSeparatedText, .data],
-            allowsMultipleSelection: true
-        ) { picked in
-            switch picked {
-            case .success(let urls):
-                for url in urls {
-                    if let file = Self.read(url) {
-                        files.append(file)
-                    } else {
-                        unreadable = url.lastPathComponent
-                    }
+    }
+
+    /// Attaching files.
+    private var withFiles: some View {
+        let failed: Binding<Bool> = Binding(get: { unreadable != nil }, set: { if !$0 { unreadable = nil } })
+        return withQuestions
+            .fileImporter(
+                isPresented: $attaching,
+                allowedContentTypes: [.text, .pdf, .sourceCode, .json, .xml, .html, .commaSeparatedText, .data],
+                allowsMultipleSelection: true
+            ) { picked in
+                attach(picked)
+            }
+            .alert("That file can't be read", isPresented: failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("\(unreadable ?? "") isn't text or a PDF with text in it. Photos and scans need a "
+                    + "model that sees, which the phone doesn't run yet.")
+            }
+    }
+
+    private func attach(_ picked: Result<[URL], Error>) {
+        switch picked {
+        case .success(let urls):
+            for url in urls {
+                if let file = Self.read(url) {
+                    files.append(file)
+                } else {
+                    unreadable = url.lastPathComponent
                 }
-            case .failure(let error):
-                unreadable = error.localizedDescription
             }
-        }
-        .alert("That file can't be read", isPresented: Binding(
-            get: { unreadable != nil }, set: { if !$0 { unreadable = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("\(unreadable ?? "") isn't text or a PDF with text in it. Photos and scans need a "
-                + "model that sees, which the phone doesn't run yet.")
-        }
-        // Each chat keeps what you typed and didn't send.
-        .onChange(of: chat.chatID) { old, new in
-            UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: "draft.\(old)")
-            draft = UserDefaults.standard.string(forKey: "draft.\(new)") ?? ""
-            files = []
-        }
-        .alert("Let the model search the web?", isPresented: $askingWeb) {
-            Button("Cancel", role: .cancel) {}
-            Button("Switch on") {
-                webExplained = true
-                chat.web = true
-            }
-        } message: {
-            Text(Self.webText(chat.search))
+        case .failure(let error):
+            unreadable = error.localizedDescription
         }
     }
 

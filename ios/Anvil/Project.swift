@@ -93,6 +93,11 @@ struct ProjectsView: View {
 
     private var chat: ChatSession { library.chat }
 
+    /// Whether `problem` is on screen.
+    private var failed: Binding<Bool> {
+        Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -162,9 +167,7 @@ struct ProjectsView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .alert("That didn't work", isPresented: Binding(
-                get: { problem != nil }, set: { if !$0 { problem = nil } }
-            )) {
+            .alert("That didn't work", isPresented: failed) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(problem ?? "")

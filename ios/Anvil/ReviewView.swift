@@ -23,6 +23,11 @@ struct ReviewView: View {
         }
     }
 
+    /// Whether `problem` is on screen.
+    private var failed: Binding<Bool> {
+        Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -85,9 +90,7 @@ struct ReviewView: View {
                     .disabled(files.allSatisfy(\.hunks.isEmpty))
                 }
             }
-            .alert("That didn't work", isPresented: Binding(
-                get: { problem != nil }, set: { if !$0 { problem = nil } }
-            )) {
+            .alert("That didn't work", isPresented: failed) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(problem ?? "")
