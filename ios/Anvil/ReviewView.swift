@@ -30,64 +30,26 @@ struct ReviewView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                ForEach(files) { file in
-                    Section {
-                        if file.hunks.isEmpty {
-                            Text(file.now == nil && file.change.before == nil
-                                ? "Undone: it's gone again."
-                                : "Nothing changed now: undone, or changed back.")
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
-                                    DiffRow(line: line)
-                                }
-                            }
-                            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                            .swipeActions {
-                                Button("Undo this part", systemImage: "arrow.uturn.backward") {
-                                    undo(hunk: index, of: file)
-                                }
-                            }
-                            .contextMenu {
-                                Button("Undo this part", systemImage: "arrow.uturn.backward") {
-                                    undo(hunk: index, of: file)
-                                }
-                            }
-                        }
-                    } header: {
-                        HStack {
-                            Text(file.change.path).textCase(nil).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            let (added, removed) = file.counts
-                            if added + removed > 0 {
-                                Text("+\(added) −\(removed)").monospacedDigit()
-                            }
-                        }
-                    } footer: {
-                        if !file.hunks.isEmpty {
-                            Button(file.change.before == nil ? "Undo: delete it" : "Undo the whole file") {
-                                undo(file)
-                            }
-                            .font(.footnote)
-                        }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    Text("Anvil changed these files in your project. Keep what you want; reject a "
+                        + "part to put it back as it was.")
+                        .font(.inter(14))
+                        .foregroundStyle(Anvil.text2)
+                    ForEach(files) { file in
+                        section(file)
                     }
                 }
+                .padding(14)
             }
-            .listStyle(.insetGrouped)
+            .background(Anvil.bg)
+            .foregroundStyle(Anvil.text)
+            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
             .navigationTitle("Changes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
-                }
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Undo everything", role: .destructive) {
-                        files.forEach { undo($0) }
-                    }
-                    .disabled(files.allSatisfy(\.hunks.isEmpty))
                 }
             }
             .alert("That didn't work", isPresented: failed) {
@@ -97,6 +59,105 @@ struct ReviewView: View {
             }
         }
         .task { load() }
+    }
+
+    /// As the desktop's Changes panel ends: all of it, one way or the other.
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Spacer()
+            Button("Reject all") { files.forEach { undo($0) } }
+                .buttonStyle(SecondaryButton())
+                .disabled(files.allSatisfy(\.hunks.isEmpty))
+            Button("Keep all") { dismiss() }
+                .buttonStyle(PrimaryButton())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Anvil.bg)
+        .overlay(alignment: .top) { Rectangle().fill(Anvil.border).frame(height: 1) }
+    }
+
+    /// A file: its name and counts, then each part of the change.
+    private func section(_ file: Reviewed) -> some View {
+        let (added, removed) = file.counts
+        let path = file.change.path
+        let slash = path.lastIndex(of: "/").map { path.index(after: $0) } ?? path.startIndex
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(file.change.before == nil ? "A" : "M")
+                    .font(.inter(12, semibold: true))
+                    .foregroundStyle(file.change.before == nil ? Anvil.good : Anvil.warn)
+                (Text(path[..<slash]).foregroundStyle(Anvil.text3) + Text(path[slash...]))
+                    .font(.inter(14))
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer()
+                if added + removed > 0 {
+                    (Text("+\(added) ").foregroundStyle(Anvil.good) + Text("−\(removed)").foregroundStyle(Anvil.bad))
+                        .font(.inter(13))
+                        .monospacedDigit()
+                }
+            }
+            .padding(12)
+            if file.hunks.isEmpty {
+                Text(file.now == nil && file.change.before == nil
+                    ? "Rejected: it's gone again."
+                    : "Nothing changed now: rejected, or changed back.")
+                    .font(.inter(14))
+                    .foregroundStyle(Anvil.text3)
+                    .padding([.horizontal, .bottom], 12)
+            }
+            ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
+                hunkView(hunk, index: index, of: file)
+            }
+            if !file.hunks.isEmpty {
+                Button(file.change.before == nil ? "Reject the file: delete it" : "Reject the whole file") {
+                    undo(file)
+                }
+                .font(.inter(13))
+                .foregroundStyle(Anvil.text2)
+                .padding(12)
+            }
+        }
+        .background(Anvil.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Anvil.border))
+    }
+
+    /// "@@ line 3", kept unless you reject it, and its lines.
+    private func hunkView(_ hunk: Hunk, index: Int, of file: Reviewed) -> some View {
+        let first = hunk.lines.first.flatMap { $0.new ?? $0.old }.map { "@@ line \($0)" } ?? "@@"
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(first).font(.mono(12)).foregroundStyle(Anvil.text3)
+                Spacer()
+                Text("Kept")
+                    .font(.inter(12))
+                    .foregroundStyle(Anvil.good)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Anvil.good.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+                Button("Reject") { undo(hunk: index, of: file) }
+                    .font(.inter(12))
+                    .foregroundStyle(Anvil.text2)
+                    .padding(.horizontal, 6)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Anvil.raised)
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in
+                        DiffRow(line: line)
+                    }
+                }
+            }
+            .background(Anvil.code)
+        }
+        .overlay(alignment: .top) { Rectangle().fill(Anvil.border).frame(height: 1) }
+        .contextMenu {
+            Button("Reject this part", systemImage: "arrow.uturn.backward") { undo(hunk: index, of: file) }
+        }
     }
 
     private var folder: URL? { library.chat.folder }
@@ -153,33 +214,39 @@ struct ReviewView: View {
     }
 }
 
-/// One line of a diff: removed in red, added in green, with its number.
+/// One line of a diff, as the desktop's: its numbers, its sign, and red or
+/// green behind what went and came.
 struct DiffRow: View {
     let line: DiffLine
 
-    /// Its sign, and the color behind it.
-    private var look: (mark: String, color: Color) {
+    /// Its sign, its color and the color behind it.
+    private var look: (mark: String, color: Color, behind: Color) {
         switch line.kind {
-        case .added: ("+", .green)
-        case .removed: ("−", .red)
-        case .same: (" ", .clear)
+        case .added: ("+", Anvil.good, Anvil.added)
+        case .removed: ("-", Anvil.bad, Anvil.removed)
+        case .same: (" ", Anvil.text3, .clear)
         }
     }
 
     var body: some View {
-        let (mark, color) = look
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text((line.new ?? line.old).map { "\($0)" } ?? "")
-                .foregroundStyle(.tertiary)
-                .frame(width: 34, alignment: .trailing)
-            Text(mark).foregroundStyle(line.kind == .same ? Color.secondary : color)
+        let (mark, color, behind) = look
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(line.old.map { "\($0)" } ?? "")
+                .foregroundStyle(Anvil.text3)
+                .frame(width: 30, alignment: .trailing)
+            Text(line.new.map { "\($0)" } ?? "")
+                .foregroundStyle(Anvil.text3)
+                .frame(width: 30, alignment: .trailing)
+            Text(mark).foregroundStyle(color)
             Text(line.text.isEmpty ? " " : line.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(Anvil.text)
+                .fixedSize()
                 .textSelection(.enabled)
         }
-        .font(.system(.caption, design: .monospaced))
-        .padding(.vertical, 1)
-        .padding(.trailing, 8)
-        .background(color.opacity(0.15))
+        .font(.mono(12))
+        .padding(.vertical, 2)
+        .padding(.trailing, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(behind)
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// A conversation with the loaded model. Replies stream in as they're written,
 /// and every chat is kept, to go back to.
@@ -46,6 +47,75 @@ final class ChatSession {
         var before: String?
     }
 
+    /// A step of the reply as a card, as the desktop shows it: "Read
+    /// `a.txt`", its output, and whether it worked. Kept with the chat.
+    struct Step: Codable, Hashable {
+        var tool: String
+        var verb: String
+        var rest: String
+        var meta: String
+        var detail: String
+        /// running, waiting, done or failed.
+        var state: String
+
+        init(_ card: Card) {
+            tool = card.tool
+            verb = card.verb
+            rest = card.rest
+            meta = card.meta
+            detail = card.detail
+            state = switch card.state {
+            case .running: "running"
+            case .waiting: "waiting"
+            case .done: "done"
+            case .failed: "failed"
+            }
+        }
+
+        /// A step as an earlier version kept it: words alone.
+        init(said: String) {
+            tool = "note"
+            verb = said
+            rest = ""
+            meta = ""
+            detail = ""
+            state = "done"
+        }
+    }
+
+    /// How the last reply used the model: for the line under the message box.
+    struct Usage {
+        var read: UInt32?
+        var cached: UInt32?
+        var written: UInt32?
+        var speed: Double?
+    }
+
+    /// What a chat waits for, as the desktop's chat list shows it.
+    enum Status {
+        case running, needsYou, readyToReview, done, stopped
+
+        var name: String {
+            switch self {
+            case .running: "Running"
+            case .needsYou: "Needs you"
+            case .readyToReview: "Ready to review"
+            case .done: "Done"
+            case .stopped: "Stopped"
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .running: Anvil.accent
+            case .needsYou: Anvil.warn
+            case .readyToReview: Anvil.info
+            case .done: Anvil.good
+            case .stopped: Anvil.bad
+            }
+        }
+    }
+
     /// As on a computer: Chat talks; Ask reads the project and answers;
     /// Agent also changes its files, for you to review.
     enum Mode: String, CaseIterable, Identifiable {
@@ -85,12 +155,17 @@ final class ChatSession {
         /// Yours: the files you attached to it.
         var files: [Attached] = []
         var thinking = ""
-        /// What it looked up first: "Searching the web for “…”".
-        var steps: [String] = []
-        /// "212 tokens, 24 tokens/s".
+        /// What it did on the way: searched the web, read a file, changed one.
+        var cards: [Step] = []
+        /// "212 tokens, 24 tokens/s", or what went wrong.
         var note: String?
+        /// How it ended: done, stopped, length or failed. None while it's
+        /// written, and in chats kept before there was this.
+        var outcome: String?
         /// Agent mode: the files it changed, to review.
         var changes: [Changed] = []
+        /// You looked at its changes.
+        var reviewed = false
         /// Ask and Agent: the project it worked in.
         var project: UUID?
 
@@ -99,7 +174,9 @@ final class ChatSession {
             self.text = text
         }
 
-        private enum Keys: String, CodingKey { case id, role, text, files, thinking, steps, note, changes, project }
+        private enum Keys: String, CodingKey {
+            case id, role, text, files, thinking, steps, cards, note, outcome, changes, reviewed, project
+        }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: Keys.self)
@@ -108,9 +185,12 @@ final class ChatSession {
             text = try values.decode(String.self, forKey: .text)
             files = try values.decodeIfPresent([Attached].self, forKey: .files) ?? []
             thinking = try values.decodeIfPresent(String.self, forKey: .thinking) ?? ""
-            steps = try values.decodeIfPresent([String].self, forKey: .steps) ?? []
+            let said = try values.decodeIfPresent([String].self, forKey: .steps) ?? []
+            cards = try values.decodeIfPresent([Step].self, forKey: .cards) ?? said.map(Step.init(said:))
             note = try values.decodeIfPresent(String.self, forKey: .note)
+            outcome = try values.decodeIfPresent(String.self, forKey: .outcome)
             changes = try values.decodeIfPresent([Changed].self, forKey: .changes) ?? []
+            reviewed = try values.decodeIfPresent(Bool.self, forKey: .reviewed) ?? false
             project = try values.decodeIfPresent(UUID.self, forKey: .project)
         }
 
@@ -121,15 +201,19 @@ final class ChatSession {
             try values.encode(text, forKey: .text)
             try values.encode(files, forKey: .files)
             try values.encode(thinking, forKey: .thinking)
-            try values.encode(steps, forKey: .steps)
+            try values.encode(cards, forKey: .cards)
             try values.encodeIfPresent(note, forKey: .note)
+            try values.encodeIfPresent(outcome, forKey: .outcome)
             try values.encode(changes, forKey: .changes)
+            try values.encode(reviewed, forKey: .reviewed)
             try values.encodeIfPresent(project, forKey: .project)
         }
     }
 
     var lines: [Line] = []
     var replying = false
+    /// The last reply's tokens and speed.
+    private(set) var usage: Usage?
     /// The chat on screen, as it's kept.
     private(set) var chatID = UUID()
     private(set) var title: String?
@@ -340,13 +424,9 @@ final class ChatSession {
                     MainActor.assumeIsolated { self.add(piece, to: id, thinking: true) }
                 }
             },
-            looking: { what in
+            card: { index, card in
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        if let index = self.lines.firstIndex(where: { $0.id == id }) {
-                            self.lines[index].steps.append(what)
-                        }
-                    }
+                    MainActor.assumeIsolated { self.put(card, at: Int(index), in: id) }
                 }
             },
             ask: { title, detail, answer in
@@ -392,13 +472,7 @@ final class ChatSession {
         let worker = Worker(
             text: { piece in onMain { self.add(piece, to: id, thinking: false) } },
             thinking: { piece in onMain { self.add(piece, to: id, thinking: true) } },
-            step: { what in
-                onMain {
-                    if let index = self.lines.firstIndex(where: { $0.id == id }) {
-                        self.lines[index].steps.append(what)
-                    }
-                }
-            },
+            card: { index, card in onMain { self.put(card, at: Int(index), in: id) } },
             ask: { title, detail, answer in
                 onMain { self.question = Question(title: title, detail: detail, answer: answer) }
             },
@@ -421,14 +495,27 @@ final class ChatSession {
     private func finish(_ result: Result<Work, Error>, for id: UUID, in chat: UUID) {
         let reply = result.map { work in
             Reply(
-                text: work.summary, thinking: work.thinking, finish: work.finish, promptTokens: nil,
-                cachedTokens: nil, generatedTokens: work.generatedTokens,
+                text: work.summary, thinking: work.thinking, finish: work.finish, promptTokens: work.promptTokens,
+                cachedTokens: work.cachedTokens, generatedTokens: work.generatedTokens,
                 tokensPerSecond: work.tokensPerSecond, secondsToFirstToken: nil, seconds: 0
             )
         }
         let changes = (try? result.get())?.changes.map { Changed(path: $0.path, before: $0.before) } ?? []
         finish(reply, for: id, in: chat) { line in
             line.changes = changes
+        }
+    }
+
+    /// A card, new or changed.
+    private func put(_ card: Card, at index: Int, in id: UUID) {
+        guard let line = lines.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let step = Step(card)
+        if index < lines[line].cards.count {
+            lines[line].cards[index] = step
+        } else {
+            lines[line].cards.append(step)
         }
     }
 
@@ -451,6 +538,12 @@ final class ChatSession {
         stopper = nil
         question = nil
         inquiry = nil
+        if case .success(let reply) = result {
+            usage = Usage(
+                read: reply.promptTokens, cached: reply.cachedTokens, written: reply.generatedTokens,
+                speed: reply.tokensPerSecond
+            )
+        }
         if chat == chatID, let index = lines.firstIndex(where: { $0.id == id }) {
             Self.write(result, into: &lines[index])
             also(&lines[index])
@@ -476,13 +569,55 @@ final class ChatSession {
                 note.append(String(format: "%.0f tokens/s", speed))
             }
             switch reply.finish {
-            case .stopped: note.append("stopped")
-            case .length: note.append("cut short: the conversation is full")
-            case .done, .other: break
+            case .stopped:
+                note.append("stopped")
+                line.outcome = "stopped"
+            case .length:
+                note.append("cut short: the conversation is full")
+                line.outcome = "length"
+            case .done, .other:
+                line.outcome = "done"
             }
             line.note = note.joined(separator: ", ")
         case .failure(let error):
             line.note = message(error)
+            line.outcome = "failed"
+        }
+        // A step still going when it ended didn't finish.
+        for index in line.cards.indices where ["running", "waiting"].contains(line.cards[index].state) {
+            line.cards[index].state = line.cards[index].tool == "plan" ? "done" : "failed"
+        }
+    }
+
+    /// You looked at a line's changes.
+    func reviewed(_ id: UUID) {
+        if let index = lines.firstIndex(where: { $0.id == id }), !lines[index].reviewed {
+            lines[index].reviewed = true
+            save()
+        }
+    }
+
+    /// What the chat on screen waits for, if anything.
+    var status: Status? {
+        if replying {
+            return question != nil || inquiry != nil ? .needsYou : .running
+        }
+        return Self.status(of: lines)
+    }
+
+    /// What a kept chat waits for: its last answer's changes to review, or
+    /// how its work ended. None for a conversation.
+    static func status(of lines: [Line]) -> Status? {
+        guard let last = lines.last, last.role == .assistant else {
+            return nil
+        }
+        if !last.changes.isEmpty && !last.reviewed {
+            return .readyToReview
+        }
+        switch last.outcome {
+        case "stopped", "failed": return .stopped
+        case "done", "length": return last.project == nil ? nil : .done
+        default: return nil
         }
     }
 
@@ -575,20 +710,20 @@ struct SavedChat: Codable, Identifiable {
 final class Listener: ReplyListener {
     private let onText: @Sendable (String) -> Void
     private let onThinking: @Sendable (String) -> Void
-    private let onLooking: @Sendable (String) -> Void
+    private let onCard: @Sendable (UInt32, Card) -> Void
     private let onAsk: @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void
 
     init(
         text: @escaping @Sendable (String) -> Void,
         thinking: @escaping @Sendable (String) -> Void,
-        looking: @escaping @Sendable (String) -> Void = { _ in },
+        card: @escaping @Sendable (UInt32, Card) -> Void = { _, _ in },
         ask: @escaping @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void = { _, _, answer in
             answer(false)
         }
     ) {
         onText = text
         onThinking = thinking
-        onLooking = looking
+        onCard = card
         onAsk = ask
     }
 
@@ -599,8 +734,8 @@ final class Listener: ReplyListener {
         return answer.wait()
     }
 
-    func looking(what: String) {
-        onLooking(what)
+    func card(index: UInt32, card: Card) {
+        onCard(index, card)
     }
 
     func text(piece: String) {
@@ -616,20 +751,20 @@ final class Listener: ReplyListener {
 final class Worker: WorkListener {
     private let onText: @Sendable (String) -> Void
     private let onThinking: @Sendable (String) -> Void
-    private let onStep: @Sendable (String) -> Void
+    private let onCard: @Sendable (UInt32, Card) -> Void
     private let onAsk: @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void
     private let onAnswer: @Sendable (String, @escaping @Sendable (String) -> Void) -> Void
 
     init(
         text: @escaping @Sendable (String) -> Void,
         thinking: @escaping @Sendable (String) -> Void,
-        step: @escaping @Sendable (String) -> Void,
+        card: @escaping @Sendable (UInt32, Card) -> Void,
         ask: @escaping @Sendable (String, String, @escaping @Sendable (Bool) -> Void) -> Void,
         answer: @escaping @Sendable (String, @escaping @Sendable (String) -> Void) -> Void
     ) {
         onText = text
         onThinking = thinking
-        onStep = step
+        onCard = card
         onAsk = ask
         onAnswer = answer
     }
@@ -642,8 +777,8 @@ final class Worker: WorkListener {
         onThinking(piece)
     }
 
-    func step(what: String) {
-        onStep(what)
+    func card(index: UInt32, card: Card) {
+        onCard(index, card)
     }
 
     func ask(question: String, detail: String) -> Bool {

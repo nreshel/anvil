@@ -49,6 +49,11 @@ targets:
         # On My iPhone, Anvil, and in Finder when the phone is plugged in.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # Anvil's type, as on a computer: Inter, and JetBrains Mono for code.
+        UIAppFonts:
+          - Inter-Regular.ttf
+          - Inter-SemiBold.ttf
+          - JetBrainsMono-Regular.ttf
     entitlements:
       path: Anvil/Anvil.entitlements
       properties:
@@ -60,6 +65,7 @@ targets:
         # llama.cpp is C++.
         OTHER_LDFLAGS: -lc++
         TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   AnvilTests:
     type: bundle.unit-test
     platform: iOS

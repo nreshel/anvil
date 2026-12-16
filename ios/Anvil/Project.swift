@@ -113,6 +113,7 @@ struct ProjectsView: View {
                         }
                         .disabled(chat.replying)
                     }
+                    .listRowBackground(Anvil.surface)
                 }
                 Section {
                     Button("Open a folder…", systemImage: "folder.badge.plus") { picking = true }
@@ -124,6 +125,7 @@ struct ProjectsView: View {
                     Text("A folder in Files, iCloud Drive say, or a new one in Anvil's own: "
                         + "Files, On My iPhone, Anvil, Projects.")
                 }
+                .listRowBackground(Anvil.surface)
                 if !recent.isEmpty {
                     Section("Recent") {
                         ForEach(recent.filter { $0.id != chat.project?.id }) { project in
@@ -140,8 +142,10 @@ struct ProjectsView: View {
                             }
                         }
                     }
+                    .listRowBackground(Anvil.surface)
                 }
             }
+            .anvilForm()
             .navigationTitle("Projects")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -194,20 +198,24 @@ struct FilesView: View {
 
     var body: some View {
         List(entries, id: \.self) { url in
-            if Self.isFolder(url) {
-                NavigationLink {
-                    FilesView(folder: url, title: url.lastPathComponent)
-                } label: {
-                    Label(url.lastPathComponent, systemImage: "folder")
-                }
-            } else {
-                NavigationLink {
-                    FileEditor(url: url)
-                } label: {
-                    Label(url.lastPathComponent, systemImage: "doc.text")
+            Group {
+                if Self.isFolder(url) {
+                    NavigationLink {
+                        FilesView(folder: url, title: url.lastPathComponent)
+                    } label: {
+                        Label(url.lastPathComponent, systemImage: "folder")
+                    }
+                } else {
+                    NavigationLink {
+                        FileEditor(url: url)
+                    } label: {
+                        Label(url.lastPathComponent, systemImage: "doc.text")
+                    }
                 }
             }
+            .listRowBackground(Anvil.surface)
         }
+        .anvilForm()
         .overlay {
             if entries.isEmpty {
                 ContentUnavailableView("Nothing here yet", systemImage: "folder")
@@ -246,7 +254,9 @@ struct FileEditor: View {
         Group {
             if readable {
                 TextEditor(text: $text)
-                    .font(.system(.footnote, design: .monospaced))
+                    .font(.mono(13))
+                    .scrollContentBackground(.hidden)
+                    .background(Anvil.code)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
             } else {

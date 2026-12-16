@@ -3,19 +3,17 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Talking with the loaded model.
+/// Talking with the loaded model, laid out as on a computer: the thread, and
+/// under it the message box with the mode, model, web search and the rest.
 struct ChatView: View {
     @Environment(Library.self) private var library
     @State private var draft = ""
-    @State private var showingChats = false
     @State private var showingSettings = false
     @State private var askingWeb = false
     @State private var files: [ChatSession.Attached] = []
     @State private var attaching = false
     @State private var unreadable: String?
     @State private var showingProjects = false
-    /// Your answer to the model's question.
-    @State private var said = ""
     @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
@@ -41,19 +39,21 @@ struct ChatView: View {
             }
     }
 
-    /// The conversation, newest at the bottom.
+    /// The conversation, newest at the bottom, with what waits for you.
     private var conversation: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if chat.lines.isEmpty {
-                        intro
+                        welcome
                     }
                     ForEach(chat.lines) { line in
                         row(line)
                     }
+                    waiting
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: chat.lines.last?.text) {
@@ -61,74 +61,85 @@ struct ChatView: View {
                     scroll.scrollTo(last.id, anchor: .bottom)
                 }
             }
+            .onChange(of: chat.lines.last?.cards.count) {
+                if let last = chat.lines.last {
+                    scroll.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: chat.question?.id) {
+                withAnimation { scroll.scrollTo("waiting", anchor: .bottom) }
+            }
         }
     }
 
+    /// What the model asks, in the thread as the desktop has it.
+    @ViewBuilder
+    private var waiting: some View {
+        if let question = chat.question {
+            ApprovalCard(question: question) { chat.answer($0) }
+                .id("waiting")
+        } else if let inquiry = chat.inquiry {
+            InquiryCard(inquiry: inquiry) { chat.respond($0) }
+                .id("waiting")
+        }
+    }
+
+    @ViewBuilder
     private func row(_ line: ChatSession.Line) -> some View {
-        Bubble(line: line)
-            .id(line.id)
-            .contextMenu { actions(for: line) }
+        Group {
+            if line.role == .user {
+                UserBubble(line: line)
+            } else {
+                AnswerView(line: line)
+            }
+        }
+        .id(line.id)
+        .contextMenu { actions(for: line) }
     }
 
     @ToolbarContentBuilder
     private var buttons: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button("Chats", systemImage: "list.bullet") { showingChats = true }
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if let details = chat.details, details.thinking.count >= 2 {
-                thinking(details)
+            Button("Chats", systemImage: "sidebar.left") {
+                typing = false
+                library.sidebar = true
             }
-            if chat.developer {
-                Button("Projects", systemImage: chat.project == nil ? "folder" : "folder.fill") {
-                    showingProjects = true
+            .foregroundStyle(Anvil.text2)
+        }
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 8) {
+                Text(chat.title ?? "Anvil")
+                    .font(.inter(16, semibold: true))
+                    .foregroundStyle(Anvil.text)
+                    .lineLimit(1)
+                if let status = chat.status {
+                    StatusPill(text: status.name, color: status.color)
+                        .fixedSize()
                 }
             }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
             Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
+                .foregroundStyle(Anvil.text2)
                 .disabled(chat.lines.isEmpty)
-            Button("Settings", systemImage: "gearshape") { showingSettings = true }
         }
     }
 
     /// The conversation with its message box, buttons and sheets.
     private var screen: some View {
         conversation
-            .safeAreaInset(edge: .bottom) { composer }
-            .navigationTitle(chat.title ?? chat.name ?? "Anvil")
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            .background(Anvil.bg)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { buttons }
-            .sheet(isPresented: $showingChats) { ChatsView() }
             .sheet(isPresented: $showingSettings) { SettingsView() }
             .sheet(isPresented: $showingProjects) { ProjectsView() }
-    }
-
-    /// What the model asks you while it answers.
-    private var withQuestions: some View {
-        let inquiring: Binding<Bool> = Binding(get: { chat.inquiry != nil }, set: { if !$0 { chat.respond("") } })
-        let asking: Binding<Bool> = Binding(get: { chat.question != nil }, set: { if !$0 { chat.answer(false) } })
-        return screen
-            .alert("The model asks", isPresented: inquiring, presenting: chat.inquiry) { _ in
-                TextField("Your answer", text: $said)
-                Button("Stop", role: .cancel) { chat.respond("") }
-                Button("Answer") {
-                    chat.respond(said)
-                    said = ""
-                }
-            } message: { inquiry in
-                Text(inquiry.question)
-            }
-            .alert(chat.question?.title ?? "", isPresented: asking, presenting: chat.question) { question in
-                Button("Not now", role: .cancel) { chat.answer(false) }
-                Button(question.yes) { chat.answer(true) }
-            } message: { question in
-                Text(question.detail)
-            }
     }
 
     /// Attaching files.
     private var withFiles: some View {
         let failed: Binding<Bool> = Binding(get: { unreadable != nil }, set: { if !$0 { unreadable = nil } })
-        return withQuestions
+        return screen
             .fileImporter(
                 isPresented: $attaching,
                 allowedContentTypes: [.text, .pdf, .sourceCode, .json, .xml, .html, .commaSeparatedText, .data],
@@ -167,8 +178,172 @@ struct ChatView: View {
             + "another search service."
     }
 
+    // MARK: The start of a chat
+
+    /// As on a computer: what it can do, and a few ideas to start from.
+    private var welcome: some View {
+        VStack(spacing: 12) {
+            Text(chat.developer ? "What should Anvil do?" : "How can Anvil help?")
+                .font(.inter(26, semibold: true))
+                .foregroundStyle(Anvil.text)
+            Group {
+                if chat.developer, chat.mode != .chat {
+                    if let project = chat.project {
+                        Text("in ") + Text(project.name).font(.mono(13)) + Text(" · " + chat.mode.explained)
+                    } else {
+                        Text(chat.mode.explained + " Open a project to start.")
+                    }
+                } else {
+                    Text("Ask a question, plan something, or get help writing. It asks before it changes anything.")
+                }
+            }
+            .font(.inter(15))
+            .foregroundStyle(Anvil.text2)
+            .multilineTextAlignment(.center)
+            Flow(spacing: 8) {
+                ForEach(ideas, id: \.self) { idea in
+                    Button(idea) { start(idea) }
+                        .buttonStyle(ChipButton())
+                }
+            }
+            .padding(.top, 8)
+            Text("Runs on this \(UIDevice.current.model). Nothing you write leaves it.")
+                .font(.inter(13))
+                .foregroundStyle(Anvil.text3)
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 64)
+    }
+
+    private var ideas: [String] {
+        if chat.developer && chat.mode != .chat {
+            return ["Explain how this project works", "Find a bug and fix it", "Add a test for…", "Write a README"]
+        }
+        return ["Help me plan my week", "Make a packing list for…", "Write an email that says…", "Explain simply:…"]
+    }
+
+    /// An idea in the message box, to finish or send.
+    private func start(_ idea: String) {
+        draft = idea.hasSuffix("…") ? String(idea.dropLast()) + " " : idea
+        typing = true
+    }
+
+    // MARK: The message box
+
+    private var bottom: some View {
+        VStack(spacing: 6) {
+            if chat.developer && chat.mode != .chat && chat.project == nil {
+                Button("\(chat.mode.name) works in a project: open one", systemImage: "folder.badge.plus") {
+                    showingProjects = true
+                }
+                .font(.inter(14))
+                .foregroundStyle(Anvil.accent)
+            }
+            composer
+            statusLine
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .background(Anvil.bg)
+    }
+
+    private var placeholder: String {
+        if !chat.lines.isEmpty {
+            return "Send a follow-up…"
+        }
+        return chat.developer && chat.mode != .chat ? "Describe a task…" : "Ask anything…"
+    }
+
+    /// The desktop's composer: the text, then a row of what goes with it.
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(files, id: \.self) { file in
+                            FileChip(name: file.name) { files.removeAll { $0 == file } }
+                        }
+                    }
+                }
+            }
+            TextField(
+                "Message", text: $draft, prompt: Text(placeholder).foregroundStyle(Anvil.text3), axis: .vertical
+            )
+            .font(.inter(16))
+            .foregroundStyle(Anvil.text)
+            .lineLimit(1...8)
+            .focused($typing)
+            if chat.developer {
+                HStack(spacing: 8) {
+                    modes
+                    modelPicker
+                    Spacer(minLength: 0)
+                }
+            }
+            HStack(spacing: 2) {
+                if !chat.developer {
+                    modelPicker
+                }
+                if let details = chat.details, details.thinking.count >= 2 {
+                    thinking(details)
+                }
+                globe
+                Spacer(minLength: 4)
+                Button("Settings", systemImage: "slider.horizontal.3") { showingSettings = true }
+                    .buttonStyle(IconButton())
+                Button("Attach files", systemImage: "plus") { attaching = true }
+                    .buttonStyle(IconButton())
+                send
+            }
+        }
+        .padding(EdgeInsets(top: 13, leading: 16, bottom: 10, trailing: 10))
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(typing ? Anvil.text3 : Anvil.borderStrong))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 2)
+    }
+
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !(chat.mode != .chat && chat.project == nil)
+    }
+
+    /// The round button: send, or stop while it answers.
+    @ViewBuilder
+    private var send: some View {
+        if chat.replying {
+            Button {
+                chat.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Anvil.bg)
+                    .frame(width: 32, height: 32)
+                    .background(Anvil.text, in: Circle())
+            }
+            .accessibilityLabel("Stop")
+        } else {
+            let ready = canSend
+            Button {
+                chat.send(draft, files: files)
+                draft = ""
+                files = []
+                UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ready ? Color.white : Anvil.text3)
+                    .frame(width: 32, height: 32)
+                    .background(ready ? Anvil.accentFill : Anvil.raised, in: Circle())
+            }
+            .disabled(!ready)
+            .accessibilityLabel("Send")
+        }
+    }
+
     private var globe: some View {
-        Button("Web search", systemImage: chat.web ? "globe.americas.fill" : "globe") {
+        Button("Web search", systemImage: "globe") {
             if chat.web {
                 chat.web = false
             } else if webExplained {
@@ -177,40 +352,113 @@ struct ChatView: View {
                 askingWeb = true
             }
         }
-        .labelStyle(.iconOnly)
-        .font(.title2)
-        .foregroundStyle(chat.web ? Color.accentColor : Color.secondary)
+        .buttonStyle(IconButton(active: chat.web))
         .accessibilityValue(chat.web ? "On" : "Off")
-        .padding(.bottom, 6)
     }
 
     /// Chat, Ask or Agent, as on a computer.
     private var modes: some View {
         let mode = Binding(get: { chat.mode }, set: { chat.mode = $0 })
+        return Segmented(selection: mode, choices: ChatSession.Mode.allCases.map { ($0, $0.name) })
+            .disabled(chat.replying)
+    }
+
+    /// The model, a word until you tap it.
+    private var modelPicker: some View {
+        Menu {
+            if let details = chat.details {
+                Text("Room for \(details.context) tokens")
+            }
+            Button("Choose another model", systemImage: "arrow.left.arrow.right") { library.unload() }
+        } label: {
+            HStack(spacing: 3) {
+                Text(chat.name ?? "Model").lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.inter(13))
+            .foregroundStyle(Anvil.text2)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 34)
+        }
+        .disabled(chat.replying)
+    }
+
+    /// How hard the model thinks before it answers: off and on, or levels.
+    private func thinking(_ details: ModelDetails) -> some View {
+        let chosen = Binding(
+            get: { chat.thinking ?? details.thinkingDefault ?? "" },
+            set: { chat.thinking = $0 }
+        )
         return Menu {
-            Picker("Mode", selection: mode) {
-                ForEach(ChatSession.Mode.allCases) { mode in
-                    Label(mode.name, systemImage: mode.icon).tag(mode)
+            Picker("Thinking", selection: chosen) {
+                ForEach(details.thinking, id: \.self) { level in
+                    Text(level.prefix(1).uppercased() + level.dropFirst()).tag(level)
                 }
             }
         } label: {
-            Label("Mode: \(chat.mode.name)", systemImage: chat.mode.icon)
-                .labelStyle(.iconOnly)
-                .font(.title2)
-                .foregroundStyle(chat.mode == .chat ? Color.secondary : Color.accentColor)
+            Image(systemName: chosen.wrappedValue == "off" ? "lightbulb.slash" : "lightbulb")
+                .font(.system(size: 17))
+                .foregroundStyle(chosen.wrappedValue == "off" ? Anvil.text2 : Anvil.accent)
+                .frame(width: 34, height: 34)
         }
+        .accessibilityLabel("Thinking")
+        .accessibilityValue(chosen.wrappedValue)
         .disabled(chat.replying)
-        .padding(.bottom, 6)
     }
 
-    private var placeholder: String {
-        let name = chat.project?.name ?? "your project"
-        return switch chat.mode {
-        case .chat: "Message"
-        case .ask: "Ask about \(name)"
-        case .agent: "What should it do in \(name)?"
+    // MARK: The status line
+
+    /// The desktop's status bar, in a line: the model, its speed, and how full
+    /// the conversation is.
+    private var statusLine: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                Circle().fill(chat.replying ? Anvil.accent : Anvil.good).frame(width: 6, height: 6)
+                Text(chat.name ?? "No model").lineLimit(1)
+            }
+            if let usage = chat.usage {
+                if let speed = usage.speed {
+                    Text(String(format: "%.0f tok/s", speed))
+                }
+                if let read = usage.read, let cached = usage.cached, read > 0 {
+                    Text("\(Int((Double(cached) / Double(read) * 100).rounded()))% cached")
+                }
+                if let context = chat.details?.context, let read = usage.read {
+                    meter(used: read + (usage.written ?? 0), of: context)
+                }
+            }
+            Spacer(minLength: 0)
         }
+        .font(.inter(12))
+        .foregroundStyle(Anvil.text3)
+        .padding(.horizontal, 6)
     }
+
+    private func meter(used: UInt32, of room: UInt32) -> some View {
+        let share = min(1, Double(used) / Double(max(room, 1)))
+        return HStack(spacing: 6) {
+            Capsule()
+                .fill(Anvil.raised)
+                .frame(width: 48, height: 4)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(share > 0.85 ? Anvil.warn : Anvil.accent).frame(width: 48 * share, height: 4)
+                }
+            Text("\(Self.short(used)) / \(Self.short(room))")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(used) of \(room) tokens used")
+    }
+
+    /// 1.7k, 16k.
+    static func short(_ tokens: UInt32) -> String {
+        guard tokens >= 1000 else {
+            return "\(tokens)"
+        }
+        let thousands = Double(tokens) / 1000
+        return thousands < 10 ? String(format: "%.1fk", thousands) : "\(Int(thousands.rounded()))k"
+    }
+
+    // MARK: A message's actions
 
     @ViewBuilder
     private func actions(for line: ChatSession.Line) -> some View {
@@ -228,43 +476,6 @@ struct ChatView: View {
             Button("Answer again", systemImage: "arrow.clockwise") { chat.retry() }
                 .disabled(chat.replying)
         }
-    }
-
-    /// How hard the model thinks before it answers: off and on, or levels.
-    private func thinking(_ details: ModelDetails) -> some View {
-        let chosen = Binding(
-            get: { chat.thinking ?? details.thinkingDefault ?? "" },
-            set: { chat.thinking = $0 }
-        )
-        return Menu {
-            Picker("Thinking", selection: chosen) {
-                ForEach(details.thinking, id: \.self) { level in
-                    Text(level.prefix(1).uppercased() + level.dropFirst()).tag(level)
-                }
-            }
-        } label: {
-            Label("Thinking", systemImage: chosen.wrappedValue == "off" ? "lightbulb.slash" : "lightbulb")
-        }
-        .disabled(chat.replying)
-    }
-
-    private var intro: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if chat.mode != .chat {
-                Text(chat.mode == .ask ? "Ask about your project." : "Tell it what to do.")
-                    .font(.title2.bold())
-                Text(chat.mode.explained + " It can't run commands: iOS lets no app start programs.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Ask anything.").font(.title2.bold())
-            }
-            if let details = chat.details {
-                Text("\(chat.name ?? "The model") runs on this device, with room for "
-                    + "\(details.context) tokens of conversation. Your chats are kept here too.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.top, 40)
     }
 
     /// A file as text: plain text as it is, a PDF's text. None for
@@ -293,354 +504,6 @@ struct ChatView: View {
             return nil
         }
         return ChatSession.Attached(name: url.lastPathComponent, text: text)
-    }
-
-    private var attachments: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack {
-                ForEach(files, id: \.self) { file in
-                    HStack(spacing: 4) {
-                        Image(systemName: "doc.text")
-                        Text(file.name).lineLimit(1)
-                        Button("Remove \(file.name)", systemImage: "xmark.circle.fill") {
-                            files.removeAll { $0 == file }
-                        }
-                        .labelStyle(.iconOnly)
-                        .foregroundStyle(.secondary)
-                    }
-                    .font(.footnote)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.quaternary, in: Capsule())
-                }
-            }
-            .padding(.horizontal)
-        }
-    }
-
-    private var composer: some View {
-        VStack(spacing: 6) {
-            if chat.developer && chat.mode != .chat && chat.project == nil {
-                Button("\(chat.mode.name) works in a project: open one", systemImage: "folder.badge.plus") {
-                    showingProjects = true
-                }
-                .font(.footnote)
-            }
-            if !files.isEmpty {
-                attachments
-            }
-            message
-        }
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-
-    private var message: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button("Attach a file", systemImage: "paperclip") { attaching = true }
-                .labelStyle(.iconOnly)
-                .font(.title2)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 6)
-            if chat.developer {
-                modes
-            }
-            globe
-            TextField(placeholder, text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .focused($typing)
-                .padding(10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
-            if chat.replying {
-                Button("Stop", systemImage: "stop.circle.fill") { chat.stop() }
-                    .labelStyle(.iconOnly)
-                    .font(.title)
-            } else {
-                Button("Send", systemImage: "arrow.up.circle.fill") {
-                    chat.send(draft, files: files)
-                    draft = ""
-                    files = []
-                    UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
-                }
-                .labelStyle(.iconOnly)
-                .font(.title)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || (chat.mode != .chat && chat.project == nil))
-            }
-        }
-        .padding(.horizontal)
-    }
-}
-
-struct Bubble: View {
-    @Environment(Library.self) private var library
-    let line: ChatSession.Line
-    @State private var showThinking = false
-    @State private var reviewing = false
-
-    var body: some View {
-        let mine = line.role == .user
-        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-            if !line.files.isEmpty {
-                Label(line.files.map(\.name).joined(separator: ", "), systemImage: "paperclip")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            ForEach(Array(line.steps.enumerated()), id: \.offset) { _, step in
-                Label(step, systemImage: Self.icon(of: step))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            if !line.thinking.isEmpty {
-                DisclosureGroup("Thinking", isExpanded: $showThinking) {
-                    MarkdownView(text: line.thinking).font(.footnote).foregroundStyle(.secondary)
-                }
-                .font(.footnote)
-            }
-            if line.text.isEmpty && line.note == nil {
-                ProgressView()
-            } else if mine {
-                Text(line.text)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .background(Color.accentColor.opacity(0.2), in: RoundedRectangle(cornerRadius: 14))
-            } else if !line.text.isEmpty {
-                MarkdownView(text: line.text)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-            }
-            if !line.changes.isEmpty {
-                review
-            }
-            if let note = line.note {
-                Text(note).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        .sheet(isPresented: $reviewing) { ReviewView(changes: line.changes) }
-    }
-
-    /// Agent mode's changes: to look at, and undo what you don't want.
-    @ViewBuilder
-    private var review: some View {
-        let count = line.changes.count
-        let files = count == 1 ? line.changes[0].path : "\(count) files"
-        if line.project == library.chat.project?.id {
-            Button("Review changes to \(files)", systemImage: "doc.badge.ellipsis") { reviewing = true }
-                .font(.footnote)
-                .buttonStyle(.bordered)
-        } else {
-            Label("Changed \(files). Open its project to review.", systemImage: "doc.badge.ellipsis")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    static func icon(of step: String) -> String {
-        let icons = [
-            ("Remembered", "brain"), ("Not remembered", "brain"), ("Plan", "list.bullet"),
-            ("Reading http", "globe"), ("Reading", "doc.text"), ("Searching the web", "globe"),
-            ("Searching", "magnifyingglass"), ("Looking in", "folder"), ("Writing", "doc.badge.plus"),
-            ("Changing", "pencil"), ("Commands", "terminal"), ("That didn't work", "exclamationmark.triangle"),
-        ]
-        return icons.first { step.hasPrefix($0.0) }?.1 ?? "globe"
-    }
-}
-
-/// The chats you've had, latest first. They stay on this device.
-struct ChatsView: View {
-    @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
-    @State private var chats: [SavedChat] = []
-    @State private var renaming: SavedChat?
-    @State private var name = ""
-    @State private var query = ""
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(chats.filter { $0.contains(query) }) { kept in
-                    Button {
-                        library.chat.open(kept)
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(kept.title).lineLimit(1).foregroundStyle(.primary)
-                            Text(kept.updated, format: .relative(presentation: .named))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .swipeActions {
-                        Button("Delete", systemImage: "trash", role: .destructive) { delete(kept) }
-                    }
-                    .contextMenu {
-                        Button("Rename", systemImage: "pencil") {
-                            name = kept.title
-                            renaming = kept
-                        }
-                        ShareLink(item: kept.markdown, subject: Text(kept.title)) {
-                            Label("Share", systemImage: "square.and.arrow.up")
-                        }
-                        Button("Delete", systemImage: "trash", role: .destructive) { delete(kept) }
-                    }
-                }
-            }
-            .overlay {
-                if chats.isEmpty {
-                    ContentUnavailableView(
-                        "No chats yet", systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Your chats are kept here, on this device.")
-                    )
-                }
-            }
-            .searchable(text: $query, prompt: "Search your chats")
-            .navigationTitle("Chats")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button("New chat", systemImage: "square.and.pencil") {
-                        library.chat.clear()
-                        dismiss()
-                    }
-                }
-            }
-            .alert("Rename this chat", isPresented: Binding(
-                get: { renaming != nil },
-                set: { if !$0 { renaming = nil } }
-            )) {
-                TextField("Name", text: $name)
-                Button("Rename") { rename() }
-                Button("Cancel", role: .cancel) {}
-            }
-        }
-        .task { chats = SavedChat.all() }
-    }
-
-    private func rename() {
-        guard var kept = renaming else {
-            return
-        }
-        if kept.id == library.chat.chatID {
-            library.chat.rename(to: name)
-        } else {
-            let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else {
-                return
-            }
-            kept.title = title
-            kept.save()
-        }
-        chats = SavedChat.all()
-    }
-
-    private func delete(_ kept: SavedChat) {
-        if kept.id == library.chat.chatID {
-            library.chat.clear()
-        }
-        SavedChat.delete(kept.id)
-        chats.removeAll { $0.id == kept.id }
-    }
-}
-
-/// What the model is told, and what it is.
-struct SettingsView: View {
-    @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
-    @State private var aboutYou = memoryText(folder: Folders.anvil.path)
-
-    var body: some View {
-        @Bindable var chat = library.chat
-        NavigationStack {
-            Form {
-                Section {
-                    TextEditor(text: $chat.instructions)
-                        .frame(minHeight: 140)
-                    Button("Back to the usual") { chat.instructions = ChatSession.usualInstructions }
-                        .disabled(chat.instructions == ChatSession.usualInstructions)
-                } header: {
-                    Text("Instructions")
-                } footer: {
-                    Text("The model reads these before every chat: who to be, how to answer.")
-                }
-                Section {
-                    Toggle("Memory", isOn: $chat.memory)
-                    if chat.memory {
-                        TextEditor(text: $aboutYou)
-                            .frame(minHeight: 100)
-                            .accessibilityLabel("About you")
-                            .overlay(alignment: .topLeading) {
-                                if aboutYou.isEmpty {
-                                    Text("Nothing yet. Tell Anvil something about you, or write it here.")
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.top, 8)
-                                        .padding(.leading, 5)
-                                        .allowsHitTesting(false)
-                                }
-                            }
-                    }
-                } header: {
-                    Text("About you")
-                } footer: {
-                    Text("Anvil reads this in every chat, and asks before it adds to it. "
-                        + "It stays on this device.")
-                }
-                Section {
-                    Toggle("Developer mode", isOn: $chat.developer)
-                } footer: {
-                    Text("Adds Ask and Agent, as on a computer: the model reads a project's files to "
-                        + "answer, or changes them for you to review. It can't run commands: iOS lets "
-                        + "no app start programs.")
-                }
-                if let details = chat.details {
-                    Section("Model") {
-                        LabeledContent("Name", value: chat.name ?? details.name ?? "")
-                        LabeledContent("Room for", value: "\(details.context) tokens")
-                        LabeledContent("Learned up to", value: "\(details.trainedContext) tokens")
-                        LabeledContent(
-                            "Parameters",
-                            value: String(format: "%.1f billion", Double(details.parameters) / 1e9)
-                        )
-                        LabeledContent("Size", value: details.bytes.bytes)
-                    }
-                }
-                Section {
-                    Picker("Search service", selection: $chat.search) {
-                        Text(Search.exa.name).tag(Search.exa)
-                        Text(Search.parallel.name).tag(Search.parallel)
-                    }
-                } header: {
-                    Text("Web search")
-                } footer: {
-                    Text("Gets the model's searches when the globe by your message is on. "
-                        + "Free, with a limit.")
-                }
-                Section {
-                    Button("Choose another model") {
-                        dismiss()
-                        library.unload()
-                    }
-                }
-            }
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .onDisappear {
-                if aboutYou != memoryText(folder: Folders.anvil.path) {
-                    try? setMemoryText(folder: Folders.anvil.path, text: aboutYou)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
     }
 }
 

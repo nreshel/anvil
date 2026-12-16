@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anvil_agent::{
-    Action, Agent, AgentEvent, Approval, MapSettings, Memory, Outcome, Provider, Router, Web,
+    Agent, AgentEvent, Approval, MapSettings, Memory, Outcome, Provider, Router, Web,
 };
 use anvil_engine::{Cache, LocalEngine, Settings};
 use anvil_llm::{
@@ -32,7 +32,10 @@ use sha2::{Digest, Sha256};
 
 uniffi::setup_scaffolding!();
 
+mod cards;
 mod review;
+use cards::Cards;
+pub use cards::{Card, CardState};
 pub use review::{DiffLine, Hunk, LineKind, diff, merge};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -374,6 +377,10 @@ pub struct Work {
     /// The files it changed, in the order it first changed them.
     pub changes: Vec<Change>,
     pub finish: Finish,
+    /// What the model read for its last step, and how much of that it had
+    /// kept from the step before.
+    pub prompt_tokens: Option<u32>,
+    pub cached_tokens: Option<u32>,
     pub generated_tokens: Option<u32>,
     pub tokens_per_second: Option<f64>,
 }
@@ -384,8 +391,8 @@ pub trait WorkListener: Send + Sync {
     /// The next piece of its answer to you.
     fn text(&self, piece: String);
     fn thinking(&self, piece: String);
-    /// What it does now: "read_file src/main.rs", or what came of it.
-    fn step(&self, what: String);
+    /// A step, new or changed: the card at `index` is now `card`.
+    fn card(&self, index: u32, card: Card);
     /// Asks you to allow something, as `ReplyListener::ask` does.
     fn ask(&self, question: String, detail: String) -> bool;
     /// The model asks you something: your answer, or empty to stop.
@@ -483,9 +490,9 @@ pub trait ReplyListener: Send + Sync {
     fn text(&self, piece: String);
     /// The next piece of its thinking.
     fn thinking(&self, piece: String);
-    /// What it's looking up: "Searching the web for “…”", "Reading …", or
-    /// what it did: "Remembered: …".
-    fn looking(&self, what: String);
+    /// A step, new or changed: what it looks up, what it remembers. The
+    /// card at `index` is now `card`.
+    fn card(&self, index: u32, card: Card);
     /// Asks you before it does something: `question` such as "Remember this
     /// about you?", `detail` what. Called on the thread that asked for the
     /// reply, which waits for your answer: true to go ahead.
@@ -769,8 +776,16 @@ async fn assist<B: Backend + Sync>(
     let working = agent.run(task, events, cancel.clone());
     let telling = async {
         let (mut text, mut thinking, mut stats) = (String::new(), String::new(), None);
+        let mut cards = Cards::default();
+        let show = |cards: &Cards, changed: Vec<usize>| {
+            for index in changed {
+                listener.card(index as u32, cards.all[index].clone());
+            }
+        };
         // The agent drops its end when it's done.
         while let Some(event) = heard.recv().await {
+            let changed = cards.hear(&event);
+            show(&cards, changed);
             match event {
                 AgentEvent::Answer(piece) => {
                     text.push_str(&piece);
@@ -785,20 +800,11 @@ async fn assist<B: Backend + Sync>(
                     let yes = asked(&call)
                         .is_some_and(|(question, detail)| listener.ask(question.into(), detail));
                     let _ = answer.send(yes);
+                    let changed = cards.answered(yes);
+                    show(&cards, changed);
                 }
-                AgentEvent::ToolResult {
-                    call: ToolCall::Memory(MemoryCall::Remember { fact }),
-                    result,
-                } => listener.looking(match result {
-                    Ok(_) => format!("Remembered: {fact}"),
-                    Err(error) => format!("Not remembered: {error}"),
-                }),
                 // Any other question is answered no, by dropping its answer.
-                other => {
-                    if let Some(what) = looking_at(&other) {
-                        listener.looking(what);
-                    }
-                }
+                _ => {}
             }
         }
         (text, thinking, stats)
@@ -907,6 +913,8 @@ async fn work<B: Backend + Sync>(
             thinking: told.thinking,
             changes,
             finish,
+            prompt_tokens: stats.as_ref().and_then(|stats| stats.prompt_tokens),
+            cached_tokens: stats.as_ref().and_then(|stats| stats.cached_tokens),
             generated_tokens: stats.as_ref().and_then(|stats| stats.generated_tokens),
             tokens_per_second: stats.as_ref().and_then(|stats| stats.tokens_per_second),
         },
@@ -921,10 +929,13 @@ struct Told {
     thinking: String,
     changes: Vec<Change>,
     stats: Option<anvil_llm::Stats>,
+    cards: Cards,
 }
 
 impl Told {
     fn hear(&mut self, event: AgentEvent, folder: &Path, listener: &dyn WorkListener) {
+        let changed = self.cards.hear(&event);
+        self.show(changed, listener);
         match event {
             AgentEvent::Answer(piece) => {
                 self.text.push_str(&piece);
@@ -935,36 +946,38 @@ impl Told {
                 listener.thinking(piece);
             }
             AgentEvent::Usage(stats) => self.stats = Some(stats),
-            AgentEvent::Plan(steps) => listener.step(format!("Plan: {}", steps.join("; "))),
-            AgentEvent::Step {
-                action: Action::Tool(call),
-                ..
-            } => listener.step(step_of(&call)),
             AgentEvent::ApprovalNeeded { call, answer } => {
+                let command = matches!(call, ToolCall::RunCommand { .. });
                 let yes = match &call {
                     // Allowed: you review the changes when it's done.
                     ToolCall::Edit { path, .. } => {
                         self.before_change(folder, path);
                         true
                     }
-                    ToolCall::RunCommand { .. } => {
-                        listener.step("Commands can't run on iPhone: refused".into());
-                        false
-                    }
+                    ToolCall::RunCommand { .. } => false,
                     other => asked(other)
                         .is_some_and(|(question, detail)| listener.ask(question.into(), detail)),
                 };
                 let _ = answer.send(yes);
+                let changed = self.cards.answered(yes);
+                if command {
+                    for &index in &changed {
+                        self.cards.all[index].detail = "iOS lets no app run commands.".into();
+                    }
+                }
+                self.show(changed, listener);
             }
             AgentEvent::Question { question, answer } => {
                 let _ = answer.send(listener.answer(question));
             }
-            AgentEvent::ToolResult {
-                result: Err(error), ..
-            } => listener.step(format!("That didn't work: {error}")),
-            AgentEvent::Problem(problem) => listener.step(problem),
             // Every other question is answered no, by dropping its answer.
             _ => {}
+        }
+    }
+
+    fn show(&self, changed: Vec<usize>, listener: &dyn WorkListener) {
+        for index in changed {
+            listener.card(index as u32, self.cards.all[index].clone());
         }
     }
 
@@ -990,28 +1003,6 @@ impl Told {
         }
         let before = std::fs::read_to_string(folder.join(&path)).ok();
         self.changes.push(Change { path, before });
-    }
-}
-
-/// A step of a piece of work, as the app shows it.
-fn step_of(call: &ToolCall) -> String {
-    let place = |path: &str| match path.trim_start_matches("./") {
-        "" | "." => "the project".to_owned(),
-        path => path.to_owned(),
-    };
-    match call {
-        ToolCall::ReadFile { path, .. } => format!("Reading {path}"),
-        ToolCall::Search {
-            pattern,
-            path: Some(path),
-        } => format!("Searching {} for “{pattern}”", place(path)),
-        ToolCall::Search { pattern, .. } => format!("Searching for “{pattern}”"),
-        ToolCall::ListDir { path, .. } => format!("Looking in {}", place(path)),
-        ToolCall::Edit { path, search, .. } if search.is_empty() => format!("Writing {path}"),
-        ToolCall::Edit { path, .. } => format!("Changing {path}"),
-        ToolCall::Web(WebCall::WebSearch { query }) => format!("Searching the web for “{query}”"),
-        ToolCall::Web(WebCall::WebRead { url, .. }) => format!("Reading {url}"),
-        other => anvil_agent::describe_call(other),
     }
 }
 
@@ -1099,9 +1090,10 @@ async fn look_up(
         found
     };
     let telling = async {
+        let mut cards = Cards::default();
         while let Some(event) = heard.recv().await {
-            if let Some(what) = looking_at(&event) {
-                listener.looking(what);
+            for index in cards.hear(&event) {
+                listener.card(index as u32, cards.all[index].clone());
             }
         }
     };
@@ -1135,24 +1127,6 @@ fn lookup_settings(sampling: Sampling, context: u32) -> anvil_agent::Settings {
         sampling,
         router: Router::default(),
         write_answer: false,
-    }
-}
-
-/// A step of a search, as the app shows it.
-fn looking_at(event: &AgentEvent) -> Option<String> {
-    match event {
-        AgentEvent::Step {
-            action: Action::Tool(ToolCall::Web(call)),
-            ..
-        } => Some(match call {
-            WebCall::WebSearch { query } => format!("Searching the web for “{query}”"),
-            WebCall::WebRead { url, .. } => format!("Reading {url}"),
-        }),
-        AgentEvent::ToolResult {
-            result: Err(error), ..
-        } => Some(format!("That didn't work: {error}")),
-        AgentEvent::Problem(problem) => Some(problem.clone()),
-        _ => None,
     }
 }
 
@@ -1260,8 +1234,8 @@ mod tests {
             self.0.lock().unwrap().push_str(&piece);
         }
         fn thinking(&self, _: String) {}
-        fn looking(&self, what: String) {
-            eprintln!("{what}");
+        fn card(&self, _: u32, card: Card) {
+            eprintln!("{:?} {} {} {}", card.state, card.verb, card.rest, card.meta);
         }
         fn ask(&self, question: String, detail: String) -> bool {
             self.1.lock().unwrap().push(format!("{question} {detail}"));
@@ -1306,7 +1280,7 @@ mod tests {
         eprintln!(
             "{:.1} s\nsteps: {:#?}\n{work:#?}\nnow:\n{now}",
             started.elapsed().as_secs_f64(),
-            steps.0.lock().unwrap()
+            steps.1.lines()
         );
         for change in &work.changes {
             let now = std::fs::read_to_string(project.path().join(&change.path)).ok();
@@ -1503,19 +1477,19 @@ mod tests {
         )
         .unwrap();
         #[derive(Default)]
-        struct Asked(std::sync::Mutex<Vec<String>>, bool);
+        struct Asked(std::sync::Mutex<Vec<String>>, bool, Shown);
         impl ReplyListener for Arc<Asked> {
             fn text(&self, _: String) {}
             fn thinking(&self, _: String) {}
-            fn looking(&self, what: String) {
-                self.0.lock().unwrap().push(what);
+            fn card(&self, index: u32, card: Card) {
+                self.2.put(index, card);
             }
             fn ask(&self, question: String, detail: String) -> bool {
                 self.0.lock().unwrap().push(format!("{question} {detail}"));
                 self.1
             }
         }
-        let asked = Arc::new(Asked(std::sync::Mutex::default(), answer));
+        let asked = Arc::new(Asked(std::sync::Mutex::default(), answer, Shown::default()));
         let conversation = vec![ChatMessage {
             role: Role::User,
             text: "I don't eat meat.".into(),
@@ -1542,19 +1516,43 @@ mod tests {
             seconds_to_first_token: None,
             seconds: 0.0,
         };
-        let told = asked.0.lock().unwrap().clone();
+        let mut told = asked.0.lock().unwrap().clone();
+        told.extend(asked.2.lines());
         (reply, told, memory_text(folder.to_string_lossy().into()))
     }
 
-    /// Hears a piece of work: its steps and questions, in order.
+    /// The cards as the app holds them: each one as it is now.
     #[derive(Default)]
-    struct Steps(std::sync::Mutex<Vec<String>>);
+    struct Shown(std::sync::Mutex<Vec<Card>>);
+
+    impl Shown {
+        fn put(&self, index: u32, card: Card) {
+            let mut all = self.0.lock().unwrap();
+            let index = index as usize;
+            assert!(index <= all.len(), "card {index} of {}", all.len());
+            if index == all.len() {
+                all.push(card);
+            } else {
+                all[index] = card;
+            }
+        }
+
+        fn lines(&self) -> Vec<String> {
+            let all = self.0.lock().unwrap();
+            let line = |card: &Card| format!("{:?} {} {}", card.state, card.verb, card.rest);
+            all.iter().map(line).collect()
+        }
+    }
+
+    /// Hears a piece of work: its questions, and its cards.
+    #[derive(Default)]
+    struct Steps(std::sync::Mutex<Vec<String>>, Shown);
 
     impl WorkListener for Arc<Steps> {
         fn text(&self, _: String) {}
         fn thinking(&self, _: String) {}
-        fn step(&self, what: String) {
-            self.0.lock().unwrap().push(what);
+        fn card(&self, index: u32, card: Card) {
+            self.1.put(index, card);
         }
         fn ask(&self, question: String, detail: String) -> bool {
             self.0.lock().unwrap().push(format!("{question} {detail}"));
@@ -1602,8 +1600,8 @@ mod tests {
                 &CancellationToken::new(),
             ))
             .unwrap();
-        let steps = steps.0.lock().unwrap().clone();
-        assert_eq!(work.finish, Finish::Done, "{steps:?}");
+        let shown = &steps.1;
+        assert_eq!(work.finish, Finish::Done, "{:?}", shown.lines());
         assert_eq!(work.summary, "I changed **a.txt** and made new.txt.");
         // Its first change keeps what was there; a new file had nothing.
         assert_eq!(
@@ -1622,17 +1620,25 @@ mod tests {
         let read = |name| std::fs::read_to_string(project.path().join(name)).unwrap();
         assert_eq!(read("a.txt"), "bye now\n");
         assert_eq!(read("new.txt"), "fresh");
-        assert!(steps[0].starts_with("Plan: read; change"), "{steps:?}");
+        let lines = shown.lines();
+        let cards = shown.0.lock().unwrap().clone();
+        assert_eq!(cards[0].tool, "plan");
+        assert_eq!(cards[0].detail, "read\nchange\nfinish");
+        assert_eq!(cards[0].state, CardState::Done);
         assert_eq!(
-            steps[1..4],
-            ["Reading a.txt", "Changing a.txt", "Changing a.txt"]
+            lines[1..],
+            [
+                "Done Read a.txt",
+                "Done Edited a.txt +1 -1",
+                "Done Edited a.txt +1 -1",
+                "Done Created new.txt +1",
+                "Failed Couldn't edit b.txt",
+                "Failed Couldn't create ../out.txt",
+                "Failed Wants to run `ls`",
+            ]
         );
-        assert!(
-            steps
-                .iter()
-                .any(|step| step.contains("can't run on iPhone")),
-            "{steps:?}"
-        );
+        let refused = cards.last().unwrap();
+        assert_eq!(refused.detail, "iOS lets no app run commands.");
     }
 
     #[test]
@@ -1673,14 +1679,19 @@ mod tests {
             told,
             [
                 "Remember this about you? Is vegetarian.",
-                "Remembered: Is vegetarian."
+                "Done Remembered `Is vegetarian.`"
             ]
         );
         assert_eq!(kept, "- Lives in Delft.\n- Is vegetarian.\n");
         let (reply, told, kept) = remembering(false);
         assert_eq!(reply.text, "Noted: no meat.");
-        assert_eq!(told[0], "Remember this about you? Is vegetarian.");
-        assert!(told[1].starts_with("Not remembered"), "{told:?}");
+        assert_eq!(
+            told,
+            [
+                "Remember this about you? Is vegetarian.",
+                "Failed Wants to remember `Is vegetarian.`"
+            ]
+        );
         assert_eq!(kept, "- Lives in Delft.\n");
     }
 
@@ -1707,32 +1718,6 @@ mod tests {
         let shown = attached(&[long]);
         assert!(shown.starts_with("--- long.txt ---\n"));
         assert!(shown.ends_with("[The rest of the file was left out.]"));
-    }
-
-    #[test]
-    fn searches_are_told_as_people_read_them() {
-        let search = AgentEvent::Step {
-            number: 1,
-            action: Action::Tool(ToolCall::Web(WebCall::WebSearch {
-                query: "llama.cpp metal".into(),
-            })),
-        };
-        assert_eq!(
-            looking_at(&search).as_deref(),
-            Some("Searching the web for “llama.cpp metal”")
-        );
-        let read = AgentEvent::Step {
-            number: 2,
-            action: Action::Tool(ToolCall::Web(WebCall::WebRead {
-                url: "https://a.example/x".into(),
-                start: None,
-            })),
-        };
-        assert_eq!(
-            looking_at(&read).as_deref(),
-            Some("Reading https://a.example/x")
-        );
-        assert_eq!(looking_at(&AgentEvent::Answer("hi".into())), None);
     }
 
     #[test]

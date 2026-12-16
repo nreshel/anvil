@@ -22,7 +22,7 @@ struct MarkdownView: View {
             Text(Markdown.inline(text))
         case .heading(let level, let text):
             Text(Markdown.inline(text))
-                .font(level == 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
+                .font(.inter(level == 1 ? 21 : level == 2 ? 18 : 16, semibold: true))
         case .item(let marker, let text, let depth):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(marker).monospacedDigit()
@@ -31,20 +31,21 @@ struct MarkdownView: View {
             .padding(.leading, CGFloat(depth) * 16)
         case .quote(let text):
             Text(Markdown.inline(text))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Anvil.text2)
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
-                    Rectangle().fill(.secondary.opacity(0.5)).frame(width: 3)
+                    Rectangle().fill(Anvil.borderStrong).frame(width: 3)
                 }
         case .code(let language, let code):
             CodeBlock(language: language, code: code)
         case .table(let rows):
             ScrollView(.horizontal) {
-                Text(rows).font(.system(.footnote, design: .monospaced)).padding(8)
+                Text(rows).font(.mono(12)).padding(8)
             }
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .background(Anvil.code, in: RoundedRectangle(cornerRadius: Anvil.radius))
+            .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.border))
         case .rule:
-            Divider()
+            Rectangle().fill(Anvil.border).frame(height: 1)
         }
     }
 }
@@ -57,25 +58,28 @@ struct CodeBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(language ?? "code").font(.caption).foregroundStyle(.secondary)
+                Text(language ?? "code").font(.inter(12)).foregroundStyle(Anvil.text3)
                 Spacer()
                 Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                     UIPasteboard.general.string = code
                     copied = true
                 }
-                .font(.caption)
+                .font(.inter(12))
+                .foregroundStyle(Anvil.text2)
                 .buttonStyle(.borderless)
             }
             .padding(.horizontal, 10)
             .padding(.top, 6)
             ScrollView(.horizontal) {
                 Text(code)
-                    .font(.system(.footnote, design: .monospaced))
+                    .font(.mono(13))
+                    .foregroundStyle(Anvil.text)
                     .textSelection(.enabled)
                     .padding(10)
             }
         }
-        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .background(Anvil.code, in: RoundedRectangle(cornerRadius: Anvil.radius))
+        .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.border))
     }
 }
 

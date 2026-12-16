@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Which model to use: those that suit this device, best first.
+/// Which model to use: those that suit this device, best first, as the
+/// desktop's setup offers them.
 struct ModelsView: View {
     @Environment(Library.self) private var library
     /// Only the best few, unless you ask for more.
@@ -8,54 +9,88 @@ struct ModelsView: View {
 
     var body: some View {
         @Bindable var library = library
-        List {
-            Section {
-                Picker("For", selection: $library.purpose) {
-                    Text("Chat").tag(Purpose.chat)
-                    Text("Coding").tag(Purpose.coding)
+        let device = library.device?.name ?? "device"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 10) {
+                    BrandMark(size: 30)
+                    Text("Anvil").font(.inter(22, semibold: true))
                 }
-                .pickerStyle(.segmented)
-                if let device = library.device {
-                    LabeledContent("This \(device.name)") {
-                        Text("\(device.ram.bytes) of memory, \(device.available.bytes) for Anvil")
-                            .multilineTextAlignment(.trailing)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Choose a model").font(.inter(26, semibold: true))
+                    Text("Anvil runs it on this \(device). Nothing you write leaves it.")
+                        .font(.inter(15))
+                        .foregroundStyle(Anvil.text2)
+                }
+                HStack {
+                    Text("For").font(.inter(15)).foregroundStyle(Anvil.text2)
+                    Spacer()
+                    Segmented(selection: $library.purpose, choices: [(Purpose.chat, "Chat"), (Purpose.coding, "Coding")])
+                }
+                if let info = library.device {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionLabel(text: "This \(info.name)")
+                        Fact(name: "Memory", value: "\(info.ram.bytes), \(info.available.bytes) for Anvil")
+                        Fact(name: "Free space", value: info.disk.bytes)
                     }
-                    LabeledContent("Free space", value: device.disk.bytes)
+                    .card(padding: 14, radius: 10)
                 }
-            } footer: {
-                Text("Anvil runs the model on this \(library.device?.name ?? "device"). "
-                    + "Nothing you write leaves it.")
-            }
-            if let error = library.error {
-                Section {
-                    Text(error).foregroundStyle(.red)
+                if let error = library.error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.inter(14))
+                        .foregroundStyle(Anvil.bad)
                 }
-            }
-            Section {
+                SectionLabel(text: "Best for this \(device) first")
+                    .padding(.top, 4)
                 let shown = all ? library.recommendations : Array(library.recommendations.prefix(5))
                 ForEach(Array(shown.enumerated()), id: \.element.path) { index, model in
                     ModelRow(model: model, best: index == 0)
                 }
+                if library.recommendations.isEmpty && library.error == nil {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Finding the models that suit this \(device)…")
+                            .font(.inter(15))
+                            .foregroundStyle(Anvil.text2)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 30)
+                }
                 if !all && library.recommendations.count > 5 {
                     Button("Show all \(library.recommendations.count)") { all = true }
+                        .buttonStyle(SecondaryButton())
                 }
-            } header: {
-                Text("Best for this \(library.device?.name ?? "device") first")
-            } footer: {
                 if !library.listDate.isEmpty {
-                    Text("Model list of \(library.listDate), from public rankings and Hugging Face.")
+                    Text("Model list of \(library.listDate), from public rankings and Hugging Face. "
+                        + "Pull down to check again.")
+                        .font(.inter(13))
+                        .foregroundStyle(Anvil.text3)
                 }
             }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
         }
-        .navigationTitle("Models")
+        .background(Anvil.bg)
+        .foregroundStyle(Anvil.text)
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable {
             await library.retune()
         }
-        .overlay {
-            if library.recommendations.isEmpty && library.error == nil {
-                ProgressView("Finding the models that suit this device…")
-            }
+    }
+}
+
+/// A fact about the device: its name, and its value on the right.
+struct Fact: View {
+    let name: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(name).foregroundStyle(Anvil.text2)
+            Spacer()
+            Text(value).multilineTextAlignment(.trailing)
         }
+        .font(.inter(15))
     }
 }
 
@@ -65,24 +100,34 @@ struct ModelRow: View {
     let best: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(model.name).font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(model.name).font(.inter(17, semibold: true)).lineLimit(2)
                 if best {
                     Text("Best fit")
-                        .font(.caption.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.tint.opacity(0.15), in: Capsule())
+                        .font(.inter(12, semibold: true))
+                        .foregroundStyle(Anvil.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Anvil.accentSoft, in: Capsule())
                 }
+                Spacer(minLength: 0)
             }
-            Text(summary).font(.subheadline).foregroundStyle(.secondary)
+            Text(summary).font(.inter(14)).foregroundStyle(Anvil.text2)
             if let problem = model.problem {
-                Text(problem).font(.footnote).foregroundStyle(.orange)
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.warn)
             }
             actions
+                .padding(.top, 2)
         }
-        .padding(.vertical, 4)
+        .card(padding: 14, radius: 10)
+        .overlay {
+            if best {
+                RoundedRectangle(cornerRadius: 10).stroke(Anvil.accent.opacity(0.6))
+            }
+        }
     }
 
     private var summary: String {
@@ -104,30 +149,45 @@ struct ModelRow: View {
     private var actions: some View {
         if let done = library.progress(model) {
             let total = model.files.reduce(0) { $0 + $1.bytes }
-            HStack {
+            HStack(spacing: 12) {
                 if done >= total {
                     // Its checksum, before it can be used.
-                    ProgressView("Checking…")
+                    ProgressView().controlSize(.small)
+                    Text("Checking…").font(.inter(14)).foregroundStyle(Anvil.text2)
                 } else {
                     ProgressView(value: Double(done), total: Double(max(total, 1)))
+                        .tint(Anvil.accent)
+                    Text("\(done.bytes) of \(total.bytes)")
+                        .font(.inter(12))
+                        .foregroundStyle(Anvil.text3)
+                        .fixedSize()
                 }
                 Button("Cancel") { library.cancelDownload(model) }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(SecondaryButton())
             }
         } else if library.loading == model.name {
-            ProgressView("Loading…")
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Loading…").font(.inter(14)).foregroundStyle(Anvil.text2)
+            }
         } else if model.onDevice {
             HStack {
                 Button("Use") { Task { await library.load(model) } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(PrimaryButton())
                     .disabled(model.problem != nil || library.loading != nil)
                 Spacer()
                 Button("Delete", role: .destructive) { Task { await library.delete(model) } }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
+                    .font(.inter(15))
+                    .foregroundStyle(Anvil.bad)
             }
+        } else if best {
+            Button("Download \(model.downloadBytes.bytes)") { library.download(model) }
+                .buttonStyle(PrimaryButton())
+                .disabled(model.problem != nil)
         } else {
             Button("Download \(model.downloadBytes.bytes)") { library.download(model) }
-                .buttonStyle(.bordered)
+                .buttonStyle(SecondaryButton())
                 .disabled(model.problem != nil)
         }
     }

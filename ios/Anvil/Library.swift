@@ -5,6 +5,8 @@ import Observation
 @Observable
 @MainActor
 final class Library {
+    /// The sidebar, slid in over the chat: your chats, the project, Settings.
+    var sidebar = false
     /// What the tuner offers, best first.
     var recommendations: [Recommendation] = []
     /// The day the model list was made.

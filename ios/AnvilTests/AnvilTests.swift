@@ -66,6 +66,8 @@ final class AnvilTests: XCTestCase {
         let project = UUID()
         answer.project = project
         answer.changes = [ChatSession.Changed(path: "a.txt", before: "a\n"), ChatSession.Changed(path: "new.txt")]
+        answer.outcome = "done"
+        answer.cards = [ChatSession.Step(said: "Read a.txt")]
         let chat = SavedChat(
             id: UUID(), title: "Greeting", updated: Date(),
             lines: [ChatSession.Line(role: .user, text: "Hello"), answer]
@@ -78,6 +80,8 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(back.lines[1].note, "3 tokens")
         XCTAssertEqual(back.lines[1].project, project)
         XCTAssertEqual(back.lines[1].changes, answer.changes)
+        XCTAssertEqual(back.lines[1].cards, answer.cards)
+        XCTAssertEqual(ChatSession.status(of: back.lines), .readyToReview)
         XCTAssertNil(back.lines[0].project)
         XCTAssertEqual(ChatSession.title(of: "First line\nsecond"), "First line")
         XCTAssertEqual(ChatSession.title(of: String(repeating: "a", count: 60)).count, 48)
@@ -169,7 +173,7 @@ final class AnvilTests: XCTestCase {
             var said = ""
             func text(piece: String) { said += piece }
             func thinking(piece: String) {}
-            func looking(what: String) {}
+            func card(index: UInt32, card: Card) {}
             func ask(question: String, detail: String) -> Bool { false }
         }
         let heard = Heard()
@@ -218,7 +222,14 @@ final class AnvilTests: XCTestCase {
             var steps: [String] = []
             func text(piece: String) {}
             func thinking(piece: String) {}
-            func step(what: String) { steps.append(what) }
+            func card(index: UInt32, card: Card) {
+                let said = "\(card.verb) \(card.rest)"
+                if Int(index) < steps.count {
+                    steps[Int(index)] = said
+                } else {
+                    steps.append(said)
+                }
+            }
             func ask(question: String, detail: String) -> Bool { false }
             func answer(question: String) -> String { "" }
         }
