@@ -191,9 +191,6 @@ struct Sidebar: View {
         .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(current ? [.isButton, .isSelected] : .isButton)
-        .swipeActions {
-            Button("Delete", systemImage: "trash", role: .destructive) { delete(kept) }
-        }
         .contextMenu {
             Button("Rename", systemImage: "pencil") {
                 name = kept.title

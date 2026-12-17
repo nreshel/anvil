@@ -27,46 +27,155 @@ struct AnvilApp: App {
     }
 }
 
-/// The chat, or the models until one is loaded; the sidebar slides in over
-/// the chat, as the desktop's sits beside it.
+/// The chat, or the models until one is loaded. The sidebar is beside the
+/// chat, as on the desktop: opening it pushes the chat aside, and it follows
+/// your finger, from the left edge to open and back to close.
 struct RootView: View {
     @Environment(Library.self) private var library
     /// As on a computer: the system's theme, or always dark or light.
     @AppStorage("theme") private var theme = Anvil.Choice.system.rawValue
+    /// How far your finger has moved the sidebar from where it was, while it
+    /// does; nil when it isn't.
+    @State private var dragged: CGFloat?
+    /// Whether the drag going on moves the sidebar: decided once, as it starts.
+    @State private var moving: Bool?
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            NavigationStack {
-                if library.chat.model == nil {
-                    ModelsView()
-                } else {
-                    ChatView()
+        GeometryReader { screen in
+            let width = Self.sidebarWidth(for: screen.size.width)
+            let shown = Self.shown(open: library.sidebar, dragged: dragged, width: width)
+            ZStack(alignment: .topLeading) {
+                if library.chat.model != nil {
+                    Sidebar()
+                        .frame(width: width, height: screen.size.height, alignment: .topLeading)
+                        .offset(x: shown - width)
+                        .accessibilityHidden(shown == 0)
+                }
+                main
+                    .frame(width: screen.size.width, height: screen.size.height)
+                    .overlay {
+                        // The chat dims as the sidebar comes; a tap on it, or
+                        // a swipe to the left, closes it.
+                        Color.black
+                            .opacity(0.4 * shown / width)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(library.sidebar)
+                            .onTapGesture { library.sidebar = false }
+                            .gesture(swipe(width: width))
+                            .accessibilityLabel("Close the sidebar")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHidden(!library.sidebar)
+                    }
+                    .offset(x: shown)
+                if library.chat.model != nil && !library.sidebar {
+                    // The left edge, under the bar at the top: a swipe from
+                    // here opens the sidebar. Only here, so the chat scrolls
+                    // and its buttons work as ever.
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .frame(width: Self.edge)
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, Self.bar)
+                        .gesture(swipe(width: width))
+                        .accessibilityHidden(true)
                 }
             }
-            if library.sidebar && library.chat.model != nil {
-                Color.black.opacity(0.45)
-                    .ignoresSafeArea()
-                    .onTapGesture { library.sidebar = false }
-                    .transition(.opacity)
-                    .accessibilityLabel("Close the sidebar")
-                    .accessibilityAddTraits(.isButton)
-                Sidebar()
-                    .frame(width: 304)
-                    .transition(.move(edge: .leading))
-                    .gesture(DragGesture().onEnded { drag in
-                        if drag.translation.width < -60 {
-                            library.sidebar = false
-                        }
-                    })
-            }
         }
-        .animation(.easeOut(duration: 0.22), value: library.sidebar)
+        .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.88), value: library.sidebar)
+        .sensoryFeedback(.selection, trigger: library.sidebar)
         .font(.anvilBody)
         .tint(Anvil.accent)
         .preferredColorScheme(Anvil.Choice(rawValue: theme)?.scheme)
         .task {
             await library.start()
         }
+    }
+
+    @ViewBuilder
+    private var main: some View {
+        NavigationStack {
+            if library.chat.model != nil {
+                ChatView()
+            } else if let name = library.reopening {
+                Reopening(name: name)
+            } else {
+                ModelsView()
+            }
+        }
+    }
+
+    /// A swipe from the left edge opens the sidebar; once it's open, a swipe
+    /// to the left closes it. It follows your finger, and lands open or
+    /// closed by where it would come to rest.
+    private func swipe(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .onChanged { drag in
+                let across = drag.translation.width
+                if moving == nil {
+                    let sideways = abs(across) > abs(drag.translation.height) * 1.2
+                    moving = sideways && (library.sidebar ? across < 0 : across > 0)
+                    if moving == true {
+                        // The keyboard goes, as the chat moves aside.
+                        UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                        )
+                    }
+                }
+                if moving == true {
+                    dragged = across
+                }
+            }
+            .onEnded { drag in
+                defer { moving = nil }
+                guard moving == true else {
+                    return
+                }
+                let start: CGFloat = library.sidebar ? width : 0
+                let rest = start + drag.predictedEndTranslation.width
+                withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.88)) {
+                    dragged = nil
+                    library.sidebar = rest > width / 2
+                }
+            }
+    }
+
+    /// How close to the left edge a swipe has to start to open the sidebar.
+    static let edge: CGFloat = 24
+
+    /// The bar at the top, whose buttons the edge leaves alone.
+    static let bar: CGFloat = 52
+
+    /// As wide as the desktop's, less on a narrow phone: the chat still shows
+    /// beside it.
+    static func sidebarWidth(for screen: CGFloat) -> CGFloat {
+        min(320, (screen * 0.82).rounded())
+    }
+
+    /// How much of the sidebar shows: all of it open, none closed, and in
+    /// between while your finger moves it.
+    static func shown(open: Bool, dragged: CGFloat?, width: CGFloat) -> CGFloat {
+        let start: CGFloat = open ? width : 0
+        return min(max(start + (dragged ?? 0), 0), width)
+    }
+}
+
+/// At launch, while the model you used last loads again.
+struct Reopening: View {
+    let name: String
+
+    var body: some View {
+        VStack(spacing: 16) {
+            BrandMark(size: 52)
+            ProgressView()
+            Text("Opening \(name)…")
+                .font(.inter(15))
+                .foregroundStyle(Anvil.text2)
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Anvil.bg.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
     }
 }
 
