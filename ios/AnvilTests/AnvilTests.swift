@@ -140,6 +140,29 @@ final class AnvilTests: XCTestCase {
         XCTAssertThrowsError(try Library.copy([notes], into: models))
     }
 
+    /// The model you used last is kept by where it is in the models folder,
+    /// whose own path changes when the app is installed again.
+    func testTheLastModelIsFoundAgainAfterAReinstall() throws {
+        let models = try folder()
+        let file = models.appendingPathComponent("ling-3.0-tiny-IQ4_XS.gguf")
+        try Data("GGUF".utf8).write(to: file)
+        XCTAssertEqual(Library.file(of: file.path, in: models), "ling-3.0-tiny-IQ4_XS.gguf")
+        let big = models.appendingPathComponent("big")
+        try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
+        let part = big.appendingPathComponent("part-00001-of-00002.gguf")
+        try Data("GGUF".utf8).write(to: part)
+        XCTAssertEqual(Library.file(of: part.path, in: models), "big/part-00001-of-00002.gguf")
+        // Kept somewhere else: by its name.
+        XCTAssertEqual(Library.file(of: "/elsewhere/old.gguf", in: models), "old.gguf")
+
+        let settings = LoadSettings(context: 8192, cacheBits: 8)
+        let last = LastModel(file: "big/part-00001-of-00002.gguf", name: "Big", settings: settings)
+        let read = try JSONDecoder().decode(LastModel.self, from: JSONEncoder().encode(last))
+        XCTAssertEqual(read, last)
+        XCTAssertEqual(read.settings.context, 8192)
+        XCTAssertEqual(read.settings.cacheBits, 8)
+    }
+
     /// Review undoes one part of a change and keeps the rest.
     func testAChangeIsUndonePartByPart() {
         let before = (1...20).map { "line \($0)\n" }.joined()
