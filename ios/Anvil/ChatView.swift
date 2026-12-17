@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @Environment(Library.self) private var library
     @State private var draft = ""
-    @State private var showingSettings = false
     @State private var askingWeb = false
     @State private var files: [ChatSession.Attached] = []
     @State private var attaching = false
@@ -133,7 +132,6 @@ struct ChatView: View {
             .background(Anvil.bg)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { buttons }
-            .sheet(isPresented: $showingSettings) { SettingsView() }
             .sheet(isPresented: $showingProjects) { ProjectsView() }
             .sheet(isPresented: $showingPlugins) { PluginsView() }
     }
@@ -302,16 +300,13 @@ struct ChatView: View {
             .foregroundStyle(Anvil.text)
             .lineLimit(1...8)
             .focused($typing)
-            if chat.developer {
-                HStack(spacing: 8) {
-                    modes
-                    modelPicker
-                    Spacer(minLength: 0)
-                }
-            }
+            // One row a phone has room for: what you add, how it works, send.
+            // The model is in the line under the box.
             HStack(spacing: 2) {
-                if !chat.developer {
-                    modelPicker
+                Button("Attach files", systemImage: "plus") { attaching = true }
+                    .buttonStyle(IconButton())
+                if chat.developer {
+                    modes
                 }
                 if let details = chat.details, details.thinking.count >= 2 {
                     thinking(details)
@@ -319,12 +314,10 @@ struct ChatView: View {
                 globe
                 plug
                 Spacer(minLength: 4)
-                Button("Settings", systemImage: "slider.horizontal.3") { showingSettings = true }
-                    .buttonStyle(IconButton())
-                Button("Attach files", systemImage: "plus") { attaching = true }
-                    .buttonStyle(IconButton())
                 send
             }
+            // The + under the text's first letter.
+            .padding(.leading, -8)
         }
         .padding(EdgeInsets(top: 13, leading: 16, bottom: 10, trailing: 10))
         .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -422,14 +415,43 @@ struct ChatView: View {
         .accessibilityValue(chat.web ? "On" : "Off")
     }
 
-    /// Chat, Ask or Agent, as on a computer.
+    /// Chat, Ask, Agent or Auto: the one it's in, and the others a tap away.
     private var modes: some View {
         let mode = Binding(get: { chat.mode }, set: { chat.mode = $0 })
-        return Segmented(selection: mode, choices: ChatSession.Mode.allCases.map { ($0, $0.name) })
-            .disabled(chat.replying)
+        return Menu {
+            Picker("Mode", selection: mode) {
+                ForEach(ChatSession.Mode.allCases) { choice in
+                    Label {
+                        Text(choice.name)
+                        Text(choice.explained)
+                    } icon: {
+                        Image(systemName: choice.icon)
+                    }
+                    .tag(choice)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: chat.mode.icon).font(.system(size: 13))
+                Text(chat.mode.name).font(.inter(14))
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(chat.mode == .chat ? Anvil.text2 : Anvil.text)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
+            .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.borderStrong))
+            .fixedSize()
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 4)
+        .accessibilityLabel("Mode")
+        .accessibilityValue(chat.mode.name)
+        .disabled(chat.replying)
     }
 
-    /// The model, a word until you tap it.
+    /// The model, in the line under the box: what's loaded, and the way to another.
     private var modelPicker: some View {
         Menu {
             if let details = chat.details {
@@ -437,15 +459,17 @@ struct ChatView: View {
             }
             Button("Choose another model", systemImage: "arrow.left.arrow.right") { library.unload() }
         } label: {
-            HStack(spacing: 3) {
-                Text(chat.name ?? "Model").lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            HStack(spacing: 5) {
+                Circle().fill(chat.replying ? Anvil.accent : Anvil.good).frame(width: 6, height: 6)
+                Text(chat.name ?? "No model").lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
-            .font(.inter(13))
-            .foregroundStyle(Anvil.text2)
-            .padding(.horizontal, 4)
-            .frame(minHeight: 34)
+            .foregroundStyle(Anvil.text3)
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel("Model")
+        .accessibilityValue(chat.name ?? "None")
         .disabled(chat.replying)
     }
 
@@ -478,23 +502,24 @@ struct ChatView: View {
     /// the conversation is.
     private var statusLine: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                Circle().fill(chat.replying ? Anvil.accent : Anvil.good).frame(width: 6, height: 6)
-                Text(chat.name ?? "No model").lineLimit(1)
-            }
+            // The numbers keep their size; the name takes what's left.
+            modelPicker
             if let usage = chat.usage {
                 if let speed = usage.speed {
                     Text(String(format: "%.0f tok/s", speed))
+                        .fixedSize()
                 }
                 if let read = usage.read, let cached = usage.cached, read > 0 {
                     Text("\(Int((Double(cached) / Double(read) * 100).rounded()))% cached")
+                        .fixedSize()
                 }
                 if let context = chat.details?.context, let read = usage.read {
                     meter(used: read + (usage.written ?? 0), of: context)
+                        .fixedSize()
                 }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(.inter(12))
         .foregroundStyle(Anvil.text3)
         .padding(.horizontal, 6)
