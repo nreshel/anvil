@@ -244,6 +244,26 @@ pub trait Backend {
     }
 }
 
+/// A backend lent out: the agent takes its backend by value, and a phone's
+/// app keeps its model for the next reply.
+impl<T: Backend + Sync> Backend for &T {
+    fn chat(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancellationToken,
+        on_event: &mut (dyn FnMut(StreamEvent) + Send),
+    ) -> impl Future<Output = Result<ChatResponse, LlmError>> + Send {
+        (**self).chat(request, cancel, on_event)
+    }
+
+    fn count_tokens(
+        &self,
+        text: &str,
+    ) -> impl Future<Output = Result<Option<usize>, LlmError>> + Send {
+        (**self).count_tokens(text)
+    }
+}
+
 /// A rough token count, for when the server can't count: about 4 characters
 /// per token for English and code. Code full of symbols can be 30% more.
 pub fn estimate_tokens(text: &str) -> usize {

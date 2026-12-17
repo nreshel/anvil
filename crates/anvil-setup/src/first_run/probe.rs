@@ -580,6 +580,13 @@ pub async fn configure(
         match result {
             Ok((mut config, mut stats)) => {
                 ensure!(!cancel.is_cancelled(), "Setup cancelled");
+                // Without MTP, as the tuner estimates it: corrects its later
+                // estimates here. A note it couldn't keep changes nothing.
+                if let (Some(tokens), Some(speed)) =
+                    (stats.generated_tokens, stats.tokens_per_second)
+                {
+                    let _ = record_speed(&scan.root, &model.path, tokens, speed);
+                }
                 let mut compared = if lacking > 0 {
                     let mib = lacking.div_ceil(1 << 20);
                     format!(" · MTP could be faster, but needs {mib} MiB more free memory")

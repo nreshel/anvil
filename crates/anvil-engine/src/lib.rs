@@ -14,6 +14,7 @@
 #![cfg(not(windows))]
 
 mod architectures;
+mod template;
 mod think;
 mod tools;
 mod worker;
@@ -95,6 +96,8 @@ pub struct ModelInfo {
     pub bytes: u64,
     /// The name in its file, if it has one.
     pub name: Option<String>,
+    /// Its chat template (Jinja): what it says about thinking.
+    pub template: Option<String>,
 }
 
 /// llama.cpp is set up once per process.
@@ -155,6 +158,10 @@ impl LocalEngine {
             parameters: model.n_params(),
             bytes: model.size(),
             name: model.meta_val_str("general.name").ok(),
+            template: model
+                .chat_template(None)
+                .ok()
+                .and_then(|template| template.to_string().ok()),
         };
         Ok(Self { jobs, model, info })
     }

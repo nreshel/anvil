@@ -2,6 +2,9 @@
 //! (SmolLM2 135M Instruct is enough) and run:
 //!
 //!     cargo test -p anvil-engine -- --ignored --test-threads 1
+//!
+//! ANVIL_THINKING_MODEL, a model that thinks with `enable_thinking` in its
+//! template (Qwen3 0.6B), also tests switching that off.
 
 // The helpers outside #[test] functions panic too: that's a failed test here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -177,4 +180,34 @@ async fn cancelling_keeps_what_was_written_and_counting_works() {
         .unwrap()
         .unwrap();
     assert!((3..15).contains(&count), "{count}");
+}
+
+/// Off and on go to the model's template, which writes them into the prompt.
+#[tokio::test]
+#[ignore = "needs ANVIL_THINKING_MODEL"]
+async fn thinking_is_switched_off_and_on() {
+    let Ok(path) = std::env::var("ANVIL_THINKING_MODEL") else {
+        return;
+    };
+    let settings = Settings {
+        ctx: 2048,
+        batch: 256,
+        ..Settings::default()
+    };
+    let engine = LocalEngine::load(&PathBuf::from(path), &settings).expect("the model loads");
+    let cancel = CancellationToken::new();
+    for (effort, thinks) in [(Some("off"), false), (Some("on"), true), (None, true)] {
+        let mut asked = request(vec![Message::user("What is 2+2?")], Output::Text);
+        asked.max_tokens = Some(64);
+        asked.sampling.reasoning_effort = effort.map(str::to_owned);
+        let reply = engine.chat(&asked, &cancel, &mut |_| {}).await.unwrap();
+        assert_eq!(
+            !reply.reasoning.trim().is_empty(),
+            thinks,
+            "{effort:?}: {reply:?}"
+        );
+        if !thinks {
+            assert!(reply.content.contains('4'), "{reply:?}");
+        }
+    }
 }

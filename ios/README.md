@@ -12,8 +12,45 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | --- | --- |
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
-| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Stop` |
-| `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it |
+| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop`, and the plugins (`plugins`, `installPlugins`, `makePlugin`, `suggestedServers`, `addServer`, `connectServer`, `removePlugin`) |
+| `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
+
+What the app does, as Anvil does on a computer:
+
+- **It looks like Anvil**: the desktop's colours, Inter and JetBrains Mono, light or dark
+  (Settings → Appearance, or the sun and moon in the sidebar), its sidebar of chats and the
+  project, its message box, and a card for each step the model takes.
+- **The everyday assistant** (`crates/anvil-agent`, as on the desktop): before it answers it may
+  search the web (the globe by the message box) or remember something about you, after asking
+  "Remember this about you?". Settings → About you shows all it knows, to change or clear;
+  switch Memory off there and it's a plain chat. Settings → Web search takes your own key for
+  more searches, kept in the keychain.
+- **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you
+  type as `/name`, and the tools of their servers on the web. Add one from a folder in Files,
+  make your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by
+  its address. It asks before it connects to a site and before each use of a tool, unless you
+  said Always; keys go to the keychain. Hooks, and servers that are programs, need a computer.
+- **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
+  message to send it again, or ask for another answer. What you typed and didn't send stays
+  with its chat.
+- **Files**: the paperclip attaches text files, code and PDFs (their text). Photos need a model
+  that sees, which the phone doesn't run yet.
+- **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
+- **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
+  shows it for models that ran, and corrects its estimates for the others with it.
+- **Your own model**: *Use a GGUF file…* on the Models screen copies one from Files; the tuner
+  lists and tunes it like the rest.
+- **Developer mode** (Settings): Ask and Agent, with the desktop's agent. Open a project (the
+  folder button): a folder in Files or iCloud Drive, or a new one of Anvil's own, which Files
+  shows under On My iPhone → Anvil → Projects. The folder button also browses its files and
+  edits them. **Ask** reads and searches the project to answer and changes nothing; **Agent**
+  also writes files, and its answer has *Review changes*: the diff of each file, as the
+  desktop's Changes panel shows it, to undo a part, a file or everything. **Auto** answers in
+  words when words will do and works as Agent when not. `@` pins a file of the project. After
+  the steps Settings allows (24 at first) it asks "Keep going?". What it can't do on
+  a phone: run commands. iOS lets no app start programs, so the model is told so, and a command
+  it asks for anyway is refused. The same goes for git, the terminal, checks after each edit
+  and plugins that start a program.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
@@ -28,7 +65,7 @@ On a Mac with Xcode, [rustup](https://rustup.rs) and [Homebrew](https://brew.sh)
    Security > Developer Mode on it (it restarts).
 3. In Terminal, in this repository: `ios/install-on-iphone.sh`
 
-The script installs XcodeGen if needed, builds the app, signs it with your Apple ID, installs
+The script installs CMake and XcodeGen if needed, builds the app, signs it with your Apple ID, installs
 it and opens it. The first time, iOS asks you to trust the developer (you): Settings >
 General > VPN & Device Management. With a free Apple ID the app opens for 7 days; run the
 script again to renew it.
@@ -36,7 +73,7 @@ script again to renew it.
 ## Build it
 
 On a Mac with Xcode 16 or newer, [rustup](https://rustup.rs) and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`):
+CMake and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install cmake xcodegen`):
 
 ```sh
 ios/build-rust.sh          # Rust for iPhone and the simulator, and the Swift bindings
@@ -70,7 +107,8 @@ that touches the app or the crates it uses.
 - llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
   simulator, and the system keeps the result for later launches. Building them into the app
   (a `.metallib`) would remove the wait.
-- Downloads stop when you leave the app (no background session yet).
-- Thinking levels, tools and Agent mode, which the desktop has.
+- Commands, the terminal, git, checks, and plugins' hooks and servers that start a program,
+  which iOS doesn't allow: remote mode is for those. Nor the desktop's Auto model (an everyday
+  and a coding model, one per task): a phone holds one model at a time.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
 - Remote mode: using the models on your computer from the phone.

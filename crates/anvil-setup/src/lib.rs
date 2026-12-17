@@ -23,3 +23,9 @@ pub mod thinking;
 pub(crate) use settings::server_subcommand;
 #[cfg(feature = "desktop")]
 pub use settings::*;
+
+/// How hard a model can think, read from its chat template (Jinja): the
+/// levels Anvil can ask for, least first, and the one it uses unasked.
+pub fn thinking_in(chat_template: &str) -> anvil_llm::Thinking {
+    template::tidy(template::in_template(chat_template))
+}

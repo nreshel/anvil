@@ -57,6 +57,8 @@ fn fixture(dir: &Path) -> Assessment {
         gpu_speed: gpu_speed(8 * GIB),
         // On a Mac it's the GPU's memory too, and faster.
         ram_speed: if UNIFIED { gpu_speed(8 * GIB) } else { 60e9 },
+        measured: BTreeMap::new(),
+        correction: 1.0,
         disk: 25 * GIB,
         installed_runtime: None,
         installed_is_current: true,

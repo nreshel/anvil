@@ -1,25 +1,60 @@
+import PDFKit
 import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
 
-/// Talking with the loaded model.
+/// Talking with the loaded model, laid out as on a computer: the thread, and
+/// under it the message box with the mode, model, web search and the rest.
 struct ChatView: View {
     @Environment(Library.self) private var library
     @State private var draft = ""
+    @State private var showingSettings = false
+    @State private var askingWeb = false
+    @State private var files: [ChatSession.Attached] = []
+    @State private var attaching = false
+    @State private var unreadable: String?
+    @State private var showingProjects = false
+    @State private var showingPlugins = false
+    @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
     private var chat: ChatSession { library.chat }
 
+    // In parts: as one expression it's more than Swift's type checker takes.
     var body: some View {
+        withFiles
+            // Each chat keeps what you typed and didn't send.
+            .onChange(of: chat.chatID) { old, new in
+                UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: "draft.\(old)")
+                draft = UserDefaults.standard.string(forKey: "draft.\(new)") ?? ""
+                files = []
+            }
+            .alert("Let the model search the web?", isPresented: $askingWeb) {
+                Button("Cancel", role: .cancel) {}
+                Button("Switch on") {
+                    webExplained = true
+                    chat.web = true
+                }
+            } message: {
+                Text(Self.webText(chat.search))
+            }
+    }
+
+    /// The conversation, newest at the bottom, with what waits for you.
+    private var conversation: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if chat.lines.isEmpty {
-                        intro
+                        welcome
                     }
                     ForEach(chat.lines) { line in
-                        Bubble(line: line).id(line.id)
+                        row(line)
                     }
+                    waiting
                 }
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: chat.lines.last?.text) {
@@ -27,88 +62,537 @@ struct ChatView: View {
                     scroll.scrollTo(last.id, anchor: .bottom)
                 }
             }
-        }
-        .safeAreaInset(edge: .bottom) { composer }
-        .navigationTitle(chat.name ?? "Anvil")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Models") { library.unload() }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
-                    .disabled(chat.lines.isEmpty)
-            }
-        }
-    }
-
-    private var intro: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Ask anything.").font(.title2.bold())
-            if let details = chat.details {
-                Text("\(chat.name ?? "The model") runs on this device, with room for "
-                    + "\(details.context) tokens of conversation.")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.top, 40)
-    }
-
-    private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .focused($typing)
-                .padding(10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
-            if chat.replying {
-                Button("Stop", systemImage: "stop.circle.fill") { chat.stop() }
-                    .labelStyle(.iconOnly)
-                    .font(.title)
-            } else {
-                Button("Send", systemImage: "arrow.up.circle.fill") {
-                    chat.send(draft)
-                    draft = ""
+            .onChange(of: chat.lines.last?.cards.count) {
+                if let last = chat.lines.last {
+                    scroll.scrollTo(last.id, anchor: .bottom)
                 }
-                .labelStyle(.iconOnly)
-                .font(.title)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .onChange(of: chat.question?.id) {
+                withAnimation { scroll.scrollTo("waiting", anchor: .bottom) }
             }
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
+    }
+
+    /// What the model asks, in the thread as the desktop has it.
+    @ViewBuilder
+    private var waiting: some View {
+        if let question = chat.question {
+            ApprovalCard(question: question, always: { chat.answer(true, always: true) }) { chat.answer($0) }
+                .id("waiting")
+        } else if let inquiry = chat.inquiry {
+            InquiryCard(inquiry: inquiry) { chat.respond($0) }
+                .id("waiting")
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ line: ChatSession.Line) -> some View {
+        Group {
+            if line.role == .user {
+                UserBubble(line: line)
+            } else {
+                AnswerView(line: line)
+            }
+        }
+        .id(line.id)
+        .contextMenu { actions(for: line) }
+    }
+
+    @ToolbarContentBuilder
+    private var buttons: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Chats", systemImage: "sidebar.left") {
+                typing = false
+                library.sidebar = true
+            }
+            .foregroundStyle(Anvil.text2)
+        }
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 8) {
+                Text(chat.title ?? "Anvil")
+                    .font(.inter(16, semibold: true))
+                    .foregroundStyle(Anvil.text)
+                    .lineLimit(1)
+                if let status = chat.status {
+                    StatusPill(text: status.name, color: status.color)
+                        .fixedSize()
+                }
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("New chat", systemImage: "square.and.pencil") { chat.clear() }
+                .foregroundStyle(Anvil.text2)
+                .disabled(chat.lines.isEmpty)
+        }
+    }
+
+    /// The conversation with its message box, buttons and sheets.
+    private var screen: some View {
+        conversation
+            .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+            .background(Anvil.bg)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { buttons }
+            .sheet(isPresented: $showingSettings) { SettingsView() }
+            .sheet(isPresented: $showingProjects) { ProjectsView() }
+            .sheet(isPresented: $showingPlugins) { PluginsView() }
+    }
+
+    /// Attaching files.
+    private var withFiles: some View {
+        let failed: Binding<Bool> = Binding(get: { unreadable != nil }, set: { if !$0 { unreadable = nil } })
+        return screen
+            .fileImporter(
+                isPresented: $attaching,
+                allowedContentTypes: [.text, .pdf, .sourceCode, .json, .xml, .html, .commaSeparatedText, .data],
+                allowsMultipleSelection: true
+            ) { picked in
+                attach(picked)
+            }
+            .alert("That file can't be read", isPresented: failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("\(unreadable ?? "") isn't text or a PDF with text in it. Photos and scans need a "
+                    + "model that sees, which the phone doesn't run yet.")
+            }
+    }
+
+    private func attach(_ picked: Result<[URL], Error>) {
+        switch picked {
+        case .success(let urls):
+            for url in urls {
+                if let file = Self.read(url) {
+                    files.append(file)
+                } else {
+                    unreadable = url.lastPathComponent
+                }
+            }
+        case .failure(let error):
+            unreadable = error.localizedDescription
+        }
+    }
+
+    /// What you should know before the first search.
+    static func webText(_ search: Search) -> String {
+        "Before it answers, the model can look things up. Its search words and the pages it "
+            + "opens go to \(search.name) (\(search.site)), a company outside this phone. "
+            + "Your chats stay here.\n\nThe globe switches it off again, and Settings has "
+            + "another search service."
+    }
+
+    // MARK: The start of a chat
+
+    /// As on a computer: what it can do, and a few ideas to start from.
+    private var welcome: some View {
+        VStack(spacing: 12) {
+            Text(chat.developer ? "What should Anvil do?" : "How can Anvil help?")
+                .font(.inter(26, semibold: true))
+                .foregroundStyle(Anvil.text)
+            Group {
+                if chat.developer, chat.mode != .chat {
+                    if let project = chat.project {
+                        Text("in ") + Text(project.name).font(.mono(13)) + Text(" · " + chat.mode.explained)
+                    } else {
+                        Text(chat.mode.explained + " Open a project to start.")
+                    }
+                } else {
+                    Text("Ask a question, plan something, or get help writing. It asks before it changes anything.")
+                }
+            }
+            .font(.inter(15))
+            .foregroundStyle(Anvil.text2)
+            .multilineTextAlignment(.center)
+            Flow(spacing: 8) {
+                ForEach(ideas, id: \.self) { idea in
+                    Button(idea) { start(idea) }
+                        .buttonStyle(ChipButton())
+                }
+            }
+            .padding(.top, 8)
+            Text(hints)
+                .font(.inter(13))
+                .foregroundStyle(Anvil.text3)
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 64)
+    }
+
+    /// As the desktop's line under the ideas.
+    private var hints: String {
+        var hints: [String] = []
+        if chat.developer && chat.mode != .chat {
+            hints.append("@ pins a file")
+        }
+        if !chat.plugins.commands.isEmpty {
+            hints.append("/ for commands")
+        }
+        hints.append("Runs on this \(UIDevice.current.model): nothing you write leaves it")
+        return hints.joined(separator: " · ")
+    }
+
+    private var ideas: [String] {
+        if chat.developer && chat.mode != .chat {
+            return ["Explain how this project works", "Find a bug and fix it", "Add a test for…", "Write a README"]
+        }
+        return ["Help me plan my week", "Make a packing list for…", "Write an email that says…", "Explain simply:…"]
+    }
+
+    /// An idea in the message box, to finish or send.
+    private func start(_ idea: String) {
+        draft = idea.hasSuffix("…") ? String(idea.dropLast()) + " " : idea
+        typing = true
+    }
+
+    // MARK: The message box
+
+    private var bottom: some View {
+        VStack(spacing: 6) {
+            if chat.developer && chat.mode != .chat && chat.project == nil {
+                Button("\(chat.mode.name) works in a project: open one", systemImage: "folder.badge.plus") {
+                    showingProjects = true
+                }
+                .font(.inter(14))
+                .foregroundStyle(Anvil.accent)
+            }
+            if !suggested.isEmpty {
+                CommandSuggestions(commands: suggested) { command in
+                    draft = "/\(command.name) "
+                    typing = true
+                }
+            }
+            if !pinning.isEmpty {
+                FileSuggestions(paths: pinning) { path in
+                    draft = ChatSession.complete(draft, with: path)
+                    typing = true
+                }
+            }
+            composer
+            statusLine
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .background(Anvil.bg)
+    }
+
+    private var placeholder: String {
+        if !chat.lines.isEmpty {
+            return "Send a follow-up…"
+        }
+        return chat.developer && chat.mode != .chat ? "Describe a task…" : "Ask anything…"
+    }
+
+    /// The desktop's composer: the text, then a row of what goes with it.
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(files, id: \.self) { file in
+                            FileChip(name: file.name) { files.removeAll { $0 == file } }
+                        }
+                    }
+                }
+            }
+            TextField(
+                "Message", text: $draft, prompt: Text(placeholder).foregroundStyle(Anvil.text3), axis: .vertical
+            )
+            .font(.inter(16))
+            .foregroundStyle(Anvil.text)
+            .lineLimit(1...8)
+            .focused($typing)
+            if chat.developer {
+                HStack(spacing: 8) {
+                    modes
+                    modelPicker
+                    Spacer(minLength: 0)
+                }
+            }
+            HStack(spacing: 2) {
+                if !chat.developer {
+                    modelPicker
+                }
+                if let details = chat.details, details.thinking.count >= 2 {
+                    thinking(details)
+                }
+                globe
+                plug
+                Spacer(minLength: 4)
+                Button("Settings", systemImage: "slider.horizontal.3") { showingSettings = true }
+                    .buttonStyle(IconButton())
+                Button("Attach files", systemImage: "plus") { attaching = true }
+                    .buttonStyle(IconButton())
+                send
+            }
+        }
+        .padding(EdgeInsets(top: 13, leading: 16, bottom: 10, trailing: 10))
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(typing ? Anvil.text3 : Anvil.borderStrong))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 2)
+    }
+
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !(chat.mode != .chat && chat.project == nil)
+    }
+
+    /// The round button: send, or stop while it answers.
+    @ViewBuilder
+    private var send: some View {
+        if chat.replying {
+            Button {
+                chat.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Anvil.bg)
+                    .frame(width: 32, height: 32)
+                    .background(Anvil.text, in: Circle())
+            }
+            .accessibilityLabel("Stop")
+        } else {
+            let ready = canSend
+            Button {
+                chat.send(draft, files: files)
+                draft = ""
+                files = []
+                UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ready ? Color.white : Anvil.text3)
+                    .frame(width: 32, height: 32)
+                    .background(ready ? Anvil.accentFill : Anvil.raised, in: Circle())
+            }
+            .disabled(!ready)
+            .accessibilityLabel("Send")
+        }
+    }
+
+    /// The project's files that fit what you're typing after `@`.
+    private var pinning: [String] {
+        guard chat.mode != .chat, chat.project != nil, let partial = ChatSession.mention(in: draft) else {
+            return []
+        }
+        return ChatSession.suggest(chat.files, partial)
+    }
+
+    /// The commands that start with what you're typing after `/`.
+    private var suggested: [PluginCommand] {
+        guard draft.hasPrefix("/"), !draft.contains(" "), !draft.contains("\n") else {
+            return []
+        }
+        let typed = draft.dropFirst().lowercased()
+        return chat.plugins.commands.filter { typed.isEmpty || $0.name.lowercased().hasPrefix(typed) }
+    }
+
+    /// The plugins: how many are on, and the way to them.
+    private var plug: some View {
+        Button {
+            showingPlugins = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "powerplug").font(.system(size: 13))
+                Text("\(chat.plugins.on.count)").font(.inter(14))
+            }
+            .foregroundStyle(chat.plugins.on.isEmpty ? Anvil.text2 : Anvil.text)
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
+            .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.borderStrong))
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 4)
+        .accessibilityLabel("Plugins")
+        .accessibilityValue("\(chat.plugins.on.count) on")
+    }
+
+    private var globe: some View {
+        Button("Web search", systemImage: "globe") {
+            if chat.web {
+                chat.web = false
+            } else if webExplained {
+                chat.web = true
+            } else {
+                askingWeb = true
+            }
+        }
+        .buttonStyle(IconButton(active: chat.web))
+        .accessibilityValue(chat.web ? "On" : "Off")
+    }
+
+    /// Chat, Ask or Agent, as on a computer.
+    private var modes: some View {
+        let mode = Binding(get: { chat.mode }, set: { chat.mode = $0 })
+        return Segmented(selection: mode, choices: ChatSession.Mode.allCases.map { ($0, $0.name) })
+            .disabled(chat.replying)
+    }
+
+    /// The model, a word until you tap it.
+    private var modelPicker: some View {
+        Menu {
+            if let details = chat.details {
+                Text("Room for \(details.context) tokens")
+            }
+            Button("Choose another model", systemImage: "arrow.left.arrow.right") { library.unload() }
+        } label: {
+            HStack(spacing: 3) {
+                Text(chat.name ?? "Model").lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .font(.inter(13))
+            .foregroundStyle(Anvil.text2)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 34)
+        }
+        .disabled(chat.replying)
+    }
+
+    /// How hard the model thinks before it answers: off and on, or levels.
+    private func thinking(_ details: ModelDetails) -> some View {
+        let chosen = Binding(
+            get: { chat.thinking ?? details.thinkingDefault ?? "" },
+            set: { chat.thinking = $0 }
+        )
+        return Menu {
+            Picker("Thinking", selection: chosen) {
+                ForEach(details.thinking, id: \.self) { level in
+                    Text(level.prefix(1).uppercased() + level.dropFirst()).tag(level)
+                }
+            }
+        } label: {
+            Image(systemName: chosen.wrappedValue == "off" ? "lightbulb.slash" : "lightbulb")
+                .font(.system(size: 17))
+                .foregroundStyle(chosen.wrappedValue == "off" ? Anvil.text2 : Anvil.accent)
+                .frame(width: 34, height: 34)
+        }
+        .accessibilityLabel("Thinking")
+        .accessibilityValue(chosen.wrappedValue)
+        .disabled(chat.replying)
+    }
+
+    // MARK: The status line
+
+    /// The desktop's status bar, in a line: the model, its speed, and how full
+    /// the conversation is.
+    private var statusLine: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                Circle().fill(chat.replying ? Anvil.accent : Anvil.good).frame(width: 6, height: 6)
+                Text(chat.name ?? "No model").lineLimit(1)
+            }
+            if let usage = chat.usage {
+                if let speed = usage.speed {
+                    Text(String(format: "%.0f tok/s", speed))
+                }
+                if let read = usage.read, let cached = usage.cached, read > 0 {
+                    Text("\(Int((Double(cached) / Double(read) * 100).rounded()))% cached")
+                }
+                if let context = chat.details?.context, let read = usage.read {
+                    meter(used: read + (usage.written ?? 0), of: context)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .font(.inter(12))
+        .foregroundStyle(Anvil.text3)
+        .padding(.horizontal, 6)
+    }
+
+    private func meter(used: UInt32, of room: UInt32) -> some View {
+        let share = min(1, Double(used) / Double(max(room, 1)))
+        return HStack(spacing: 6) {
+            Capsule()
+                .fill(Anvil.raised)
+                .frame(width: 48, height: 4)
+                .overlay(alignment: .leading) {
+                    Capsule().fill(share > 0.85 ? Anvil.warn : Anvil.accent).frame(width: 48 * share, height: 4)
+                }
+            Text("\(Self.short(used)) / \(Self.short(room))")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(used) of \(room) tokens used")
+    }
+
+    /// 1.7k, 16k.
+    static func short(_ tokens: UInt32) -> String {
+        guard tokens >= 1000 else {
+            return "\(tokens)"
+        }
+        let thousands = Double(tokens) / 1000
+        return thousands < 10 ? String(format: "%.1fk", thousands) : "\(Int(thousands.rounded()))k"
+    }
+
+    // MARK: A message's actions
+
+    @ViewBuilder
+    private func actions(for line: ChatSession.Line) -> some View {
+        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
+        if line.role == .user {
+            Button("Edit and send again", systemImage: "pencil") {
+                if let line = chat.rewind(to: line) {
+                    draft = line.text
+                    files = line.files
+                    typing = true
+                }
+            }
+            .disabled(chat.replying)
+        } else if line.id == chat.lines.last?.id {
+            Button("Answer again", systemImage: "arrow.clockwise") { chat.retry() }
+                .disabled(chat.replying)
+        }
+    }
+
+    /// A file as text: plain text as it is, a PDF's text. None for
+    /// anything else, or more than 10 MB.
+    static func read(_ url: URL) -> ChatSession.Attached? {
+        let opened = url.startAccessingSecurityScopedResource()
+        defer {
+            if opened {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size <= 10_000_000 else {
+            return nil
+        }
+        let text: String?
+        if url.pathExtension.lowercased() == "pdf" {
+            text = PDFDocument(url: url)?.string
+        } else {
+            text = (try? Data(contentsOf: url)).flatMap { data in
+                String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+            }
+        }
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !text.contains("\u{0}") else {
+            return nil
+        }
+        return ChatSession.Attached(name: url.lastPathComponent, text: text)
     }
 }
 
-struct Bubble: View {
-    let line: ChatSession.Line
-    @State private var showThinking = false
-
-    var body: some View {
-        let mine = line.role == .user
-        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-            if !line.thinking.isEmpty {
-                DisclosureGroup("Thinking", isExpanded: $showThinking) {
-                    Text(line.thinking).font(.footnote).foregroundStyle(.secondary)
-                }
-                .font(.footnote)
-            }
-            if line.text.isEmpty && line.note == nil {
-                ProgressView()
-            } else {
-                Text(LocalizedStringKey(line.text))
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .background(
-                        mine ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.12),
-                        in: RoundedRectangle(cornerRadius: 14)
-                    )
-            }
-            if let note = line.note {
-                Text(note).font(.caption).foregroundStyle(.secondary)
-            }
+extension Search {
+    var name: String {
+        switch self {
+        case .exa: "Exa"
+        case .parallel: "Parallel"
         }
-        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+
+    var site: String {
+        switch self {
+        case .exa: "exa.ai"
+        case .parallel: "parallel.ai"
+        }
+    }
+
+    /// Where your own key for it is kept, in the keychain.
+    var account: String {
+        switch self {
+        case .exa: "web.exa"
+        case .parallel: "web.parallel"
+        }
     }
 }

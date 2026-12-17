@@ -11,12 +11,22 @@ name = "anvil_mobile"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
+# Web search in a chat, the way the desktop's Chat mode does it.
+anvil-agent.workspace = true
 anvil-engine.workspace = true
 anvil-llm.workspace = true
+anvil-tools.workspace = true
+# Plugins' tool servers on the web, which the phone can reach.
+anvil-mcp.workspace = true
+serde_json.workspace = true
 # Only the model list and the tuner: no llama-server, no agent.
 anvil-setup = { path = "../anvil-setup", default-features = false }
 sha2.workspace = true
+# Reviewing what Agent mode changed, as the desktop's Changes panel does.
+similar.workspace = true
 thiserror.workspace = true
+# The search servers are reached over HTTPS, which needs tokio's reactor.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 uniffi.workspace = true
 
 [dev-dependencies]

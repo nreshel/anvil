@@ -15,27 +15,65 @@ stop() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
 
 say "Checking this Mac"
 [ "$(uname)" = Darwin ] || stop "This needs a Mac."
-xcodebuild -version >/dev/null 2>&1 || stop "Install Xcode from the App Store and open it once. If you have
-  it already: sudo xcode-select --switch /Applications/Xcode.app"
-xcodebuild -version | head -1
+if ! xcodebuild -version >/dev/null 2>&1; then
+    # Xcode may be there under another name, with the tools pointed elsewhere.
+    xcode=$(ls -d /Applications/Xcode*.app "$HOME"/Applications/Xcode*.app 2>/dev/null | head -1 || true)
+    [ -n "$xcode" ] && stop "Xcode is in $xcode, but the tools don't use it yet. Run:
+  sudo xcode-select --switch \"$xcode\"
+  (your Mac password; nothing shows as you type it), then run this again."
+    stop "Xcode isn't installed: Apple's command line tools alone can't build for iPhone.
+  Install it from the App Store (free, and large):
+    open \"macappstore://apps.apple.com/app/xcode/id497799835\"
+  Open it once, accept the license, and choose iOS if it asks which platforms. Then:
+    sudo xcode-select --switch /Applications/Xcode.app
+  and run this again."
+fi
+# All of it, then its first line: xcodebuild crashes when a pipe like
+# `| head -1` closes before it's done writing.
+version=$(xcodebuild -version 2>/dev/null || true)
+echo "${version%%$'\n'*}"
+xcodebuild -license check >/dev/null 2>&1 || stop "Accept Xcode's license first:
+  sudo xcodebuild -license accept
+  (your Mac password; nothing shows as you type it), then run this again."
+xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || stop "Xcode hasn't finished setting up. Open it once, or run:
+  sudo xcodebuild -runFirstLaunch
+  then run this again."
 command -v rustup >/dev/null || stop "Install Rust from https://rustup.rs, then open a new Terminal window.
   (Homebrew's Rust can't build for iPhone: it has no rustup.)"
-if ! command -v xcodegen >/dev/null; then
-    command -v brew >/dev/null || stop "Install Homebrew (https://brew.sh), or XcodeGen yourself."
-    brew install xcodegen
-fi
+# CMake builds llama.cpp; XcodeGen makes the Xcode project. GitHub's Macs have
+# CMake already, yours may not.
+for tool in cmake xcodegen; do
+    if ! command -v "$tool" >/dev/null; then
+        command -v brew >/dev/null || stop "Install Homebrew (https://brew.sh), or $tool yourself."
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew install "$tool"
+    fi
+done
 
 say "Finding your Apple team"
-# The teams of the Apple IDs in Xcode > Settings > Accounts.
+# The teams of the Apple IDs in Xcode > Settings > Apple Accounts.
 teams() {
-    for key in IDEProvisioningTeamByIdentifier IDEProvisioningTeams; do
-        defaults read com.apple.dt.Xcode "$key" 2>/dev/null |
-            sed -n 's/.*teamID = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p'
-    done | awk '!seen[$0]++'
+    {
+        # What Xcode keeps about them, under whichever name this Xcode uses.
+        { defaults read com.apple.dt.Xcode 2>/dev/null || true; } |
+            sed -n 's/.*[Tt]eam[Ii][Dd]"* = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p'
+        # The team of each signing certificate Xcode made: its OU.
+        { security find-certificate -a -c "Apple Development" -p 2>/dev/null || true; } |
+            /usr/bin/python3 -c '
+import re, subprocess, sys
+for pem in re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", sys.stdin.read(), re.S):
+    subject = subprocess.run(["openssl", "x509", "-noout", "-subject"], input=pem,
+                             capture_output=True, text=True).stdout
+    found = re.search(r"OU\s*=\s*([A-Z0-9]{10})\b", subject)
+    if found:
+        print(found.group(1))
+'
+    } | awk '!seen[$0]++'
 }
 team=${ANVIL_TEAM:-$(teams | sed -n 1p)}
-[ -n "$team" ] || stop "Add your Apple ID in Xcode > Settings > Accounts (a free one will do), then run
-  this again. Or set ANVIL_TEAM to your team ID."
+[ -n "$team" ] || stop "No Apple team found. In Xcode > Settings > Apple Accounts (Accounts in older
+  Xcode), add your Apple ID if it isn't there (a free one will do). Then select it, click
+  Manage Certificates, click + and choose Apple Development, and run this again.
+  Or set ANVIL_TEAM to your team ID."
 others=$(teams | grep -vx "$team" | tr '\n' ' ' || true)
 echo "Team $team${others:+ (also: $others- set ANVIL_TEAM to use another)}"
 # Unique to your team: another team may have registered dev.anvil.Anvil.
@@ -101,6 +139,11 @@ if ! build; then
         echo "Anvil will then pick smaller models."
         build CODE_SIGN_ENTITLEMENTS= ||
             { tail -30 ios/build/xcodebuild.log; stop "The build failed: all of it is in ios/build/xcodebuild.log"; }
+    elif grep -qi "is not installed\|downloadPlatform" ios/build/xcodebuild.log; then
+        grep -i "is not installed" ios/build/xcodebuild.log | head -3 || true
+        stop "Xcode needs its iOS platform (several GB). Run:
+  xcodebuild -downloadPlatform iOS
+  or choose it in Xcode > Settings > Components, then run this again."
     else
         grep -E "error:|warning: .*(sign|provision)" ios/build/xcodebuild.log | head -20 || true
         tail -15 ios/build/xcodebuild.log
@@ -111,7 +154,15 @@ app=ios/build/Build/Products/Release-iphoneos/Anvil.app
 [ -d "$app" ] || stop "The build made no app: see ios/build/xcodebuild.log"
 
 say "Installing it on $name"
-xcrun devicectl device install app --device "$udid" "$app"
+if ! xcrun devicectl device install app --device "$udid" "$app" 2>&1 | tee ios/build/install.log; then
+    if grep -q "maximum number of installed apps" ios/build/install.log; then
+        stop "A free Apple ID can have only 3 apps of yours on a phone at once, and $name
+  has 3 already: they're listed above. Delete one you no longer need from the phone,
+  then run this again (the build is kept, so it's quick). A paid Apple Developer
+  account has no such limit."
+    fi
+    stop "Installing failed: what Xcode said is above, and in ios/build/install.log."
+fi
 
 say "Opening it"
 if ! xcrun devicectl device process launch --device "$udid" "$bundle"; then

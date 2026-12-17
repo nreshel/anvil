@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Anvil
 
@@ -39,6 +40,180 @@ final class AnvilTests: XCTestCase {
         }
     }
 
+    func testMarkdownIsReadInBlocks() {
+        let text = "# Title\n\nSome **bold** text\nmore.\n\n- one\n  - two\n3. three\n\n"
+            + "```swift\nlet x = 1\n```\n> quoted\n| a | b |\n|---|---|\n---\n```py\nopen"
+        XCTAssertEqual(Markdown.blocks(in: text), [
+            .heading(1, "Title"),
+            .paragraph("Some **bold** text\nmore."),
+            .item("•", "one", 0),
+            .item("•", "two", 1),
+            .item("3.", "three", 0),
+            .code("swift", "let x = 1"),
+            .quote("quoted"),
+            .table("| a | b |\n|---|---|"),
+            .rule,
+            // Still being written.
+            .code("py", "open"),
+        ])
+    }
+
+    @MainActor
+    func testAChatIsKeptAndReadBack() throws {
+        var answer = ChatSession.Line(role: .assistant, text: "Hi")
+        answer.thinking = "Be friendly."
+        answer.note = "3 tokens"
+        let project = UUID()
+        answer.project = project
+        answer.changes = [ChatSession.Changed(path: "a.txt", before: "a\n"), ChatSession.Changed(path: "new.txt")]
+        answer.outcome = "done"
+        answer.cards = [ChatSession.Step(said: "Read a.txt")]
+        let chat = SavedChat(
+            id: UUID(), title: "Greeting", updated: Date(),
+            lines: [ChatSession.Line(role: .user, text: "Hello"), answer]
+        )
+        let back = try JSONDecoder().decode(SavedChat.self, from: JSONEncoder().encode(chat))
+        XCTAssertEqual(back.title, "Greeting")
+        XCTAssertEqual(back.lines.map(\.text), ["Hello", "Hi"])
+        XCTAssertEqual(back.lines.map(\.role), [.user, .assistant])
+        XCTAssertEqual(back.lines[1].thinking, "Be friendly.")
+        XCTAssertEqual(back.lines[1].note, "3 tokens")
+        XCTAssertEqual(back.lines[1].project, project)
+        XCTAssertEqual(back.lines[1].changes, answer.changes)
+        XCTAssertEqual(back.lines[1].cards, answer.cards)
+        XCTAssertEqual(ChatSession.status(of: back.lines), .readyToReview)
+        XCTAssertNil(back.lines[0].project)
+        XCTAssertEqual(ChatSession.title(of: "First line\nsecond"), "First line")
+        XCTAssertEqual(ChatSession.title(of: String(repeating: "a", count: 60)).count, 48)
+    }
+
+    /// `@` pins a file, as on a computer: names that start with what you
+    /// typed come first.
+    @MainActor
+    func testAFileIsPinnedWithAt() throws {
+        XCTAssertEqual(ChatSession.mention(in: "fix @src/li"), "src/li")
+        XCTAssertNil(ChatSession.mention(in: "fix @src/lib.rs "))
+        XCTAssertNil(ChatSession.mention(in: "mail me@"))
+        XCTAssertNil(ChatSession.mention(in: "fix @"))
+        let files = ["tests/domain.rs", "src/main.rs", "src/lib.rs"]
+        XCTAssertEqual(ChatSession.suggest(files, "MA"), ["src/main.rs", "tests/domain.rs"])
+        XCTAssertEqual(ChatSession.suggest(files, "rs", most: 1).count, 1)
+        XCTAssertEqual(ChatSession.complete("fix @li", with: "src/lib.rs"), "fix @src/lib.rs ")
+
+        let project = try folder()
+        try FileManager.default.createDirectory(
+            at: project.appendingPathComponent("src/node_modules", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        try "x".write(to: project.appendingPathComponent("src/a.rs"), atomically: true, encoding: .utf8)
+        try "x".write(to: project.appendingPathComponent("src/node_modules/b.js"), atomically: true, encoding: .utf8)
+        try "x".write(to: project.appendingPathComponent(".hidden"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(ChatSession.walk(project), ["src/a.rs"])
+    }
+
+    /// A plugin's tool you always allow doesn't ask again; others do.
+    @MainActor
+    func testAToolYouAlwaysAllowDoesNotAsk() {
+        let chat = ChatSession()
+        let before = chat.alwaysAllowed
+        defer { chat.alwaysAllowed = before }
+        let detail = "Ask question from deepwiki\n\n{\"repoName\": \"emilk/egui\"}"
+        XCTAssertFalse(ChatSession.allowed(ChatSession.toolQuestion, detail))
+        chat.alwaysAllowed = [ChatSession.tool(of: detail)]
+        XCTAssertEqual(chat.alwaysAllowed, ["Ask question from deepwiki"])
+        XCTAssertTrue(ChatSession.allowed(ChatSession.toolQuestion, detail))
+        XCTAssertFalse(ChatSession.allowed("Remember this about you?", detail))
+        XCTAssertFalse(ChatSession.allowed(ChatSession.toolQuestion, "Read wiki from deepwiki"))
+    }
+
+    /// A model file of yours comes into Anvil's models; anything else doesn't.
+    func testAModelFileOfYoursIsCopiedIn() throws {
+        let (from, models) = (try folder(), try folder())
+        let file = from.appendingPathComponent("mine-Q4_K_M.gguf")
+        try Data("GGUF".utf8).write(to: file)
+        try Library.copy([file], into: models)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: models.appendingPathComponent(file.lastPathComponent).path))
+        // Again: it's there already.
+        try Library.copy([file], into: models)
+        let notes = from.appendingPathComponent("notes.txt")
+        try Data("hi".utf8).write(to: notes)
+        XCTAssertThrowsError(try Library.copy([notes], into: models))
+    }
+
+    /// Review undoes one part of a change and keeps the rest.
+    func testAChangeIsUndonePartByPart() {
+        let before = (1...20).map { "line \($0)\n" }.joined()
+        let after = before.replacingOccurrences(of: "line 2\n", with: "line two\n")
+            .replacingOccurrences(of: "line 18\n", with: "")
+        let hunks = diff(before: before, after: after)
+        XCTAssertEqual(hunks.count, 2)
+        XCTAssertTrue(hunks[0].lines.contains { $0.kind == .added && $0.text == "line two" })
+        XCTAssertEqual(
+            merge(before: before, after: after, kept: [false, true]),
+            before.replacingOccurrences(of: "line 18\n", with: "")
+        )
+        XCTAssertEqual(merge(before: before, after: after, kept: [false, false]), before)
+    }
+
+    /// A project of Anvil's own is a folder in Documents, found again by name.
+    func testANewProjectIsAFolder() throws {
+        let name = "Test \(UUID().uuidString)"
+        let project = try Project.new(named: name)
+        let url = try XCTUnwrap(project.open())
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertTrue(FilesView.isFolder(url))
+        XCTAssertEqual(url.lastPathComponent, name)
+        XCTAssertThrowsError(try Project.new(named: name))
+        XCTAssertThrowsError(try Project.new(named: " "))
+        let back = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(back.open(), url)
+    }
+
+    /// A file is kept only when its size and checksum are right. With an
+    /// ordinary session: the simulator gives tests no background downloads
+    /// ("remote session is unavailable").
+    func testADownloadIsKeptOnlyWhenWhole() async throws {
+        let folder = try folder()
+        let url = try XCTUnwrap(URL(string: listUrl()))
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let whole = ModelFile(
+            name: "whole.json", url: url.absoluteString, bytes: UInt64(data.count), sha256: sha256
+        )
+        let damaged = ModelFile(
+            name: "damaged.json", url: url.absoluteString, bytes: UInt64(data.count),
+            sha256: String(repeating: "0", count: 64)
+        )
+
+        final class Ends: @unchecked Sendable {
+            let lock = NSLock()
+            var ends: [String: Error?] = [:]
+        }
+        let ends = Ends()
+        let ended = expectation(description: "Both downloads end")
+        ended.expectedFulfillmentCount = 2
+        let downloader = Downloader(identifier: nil, folder: folder)
+        downloader.listen { event in
+            if case .finished(let name, let failure) = event {
+                ends.lock.withLock { ends.ends[name] = failure }
+                ended.fulfill()
+            }
+        }
+        downloader.download(whole)
+        downloader.download(damaged)
+        await fulfillment(of: [ended], timeout: 180)
+
+        let heard = ends.lock.withLock { ends.ends }
+        XCTAssertNil(try XCTUnwrap(heard["whole.json"]))
+        guard case .damaged? = try XCTUnwrap(heard["damaged.json"]) as? Downloader.Failure else {
+            return XCTFail("Not refused as damaged: \(String(describing: heard["damaged.json"]))")
+        }
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("whole.json")), data)
+        for left in ["damaged.json", "damaged.json.checking", "whole.json.checking"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(left).path), left)
+        }
+    }
+
     /// With a real model: CI downloads SmolLM2 135M and passes its path as
     /// TEST_RUNNER_ANVIL_TEST_MODEL.
     func testAModelReplies() throws {
@@ -51,11 +226,15 @@ final class AnvilTests: XCTestCase {
             var said = ""
             func text(piece: String) { said += piece }
             func thinking(piece: String) {}
+            func card(index: UInt32, card: Card) {}
+            func ask(question: String, detail: String) -> Bool { false }
         }
         let heard = Heard()
         let reply = try model.reply(
             conversation: [ChatMessage(role: .user, text: "What is the capital of France?")],
-            options: ReplyOptions(maxTokens: 32, temperature: 0),
+            options: ReplyOptions(
+                maxTokens: 32, temperature: 0, thinking: nil, web: nil, memory: nil, attachments: []
+            ),
             listener: heard,
             stop: Stop()
         )
@@ -64,5 +243,57 @@ final class AnvilTests: XCTestCase {
         print("Reply on the simulator: \(reply.text)")
         print("\(reply.promptTokens ?? 0) tokens read, the first token after "
             + "\(reply.secondsToFirstToken ?? 0) s, \(reply.tokensPerSecond ?? 0) tokens/s")
+
+        // As the app asks: the everyday assistant, with what it knows about
+        // you and a file you attached.
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try setMemoryText(folder: home.path, text: "- Lives in Delft.\n")
+        XCTAssertEqual(memoryText(folder: home.path), "- Lives in Delft.\n")
+        let assisted = Heard()
+        let answer = try model.reply(
+            conversation: [
+                ChatMessage(role: .system, text: "Answer briefly."),
+                ChatMessage(role: .user, text: "What does my note say?"),
+            ],
+            options: ReplyOptions(
+                maxTokens: 48, temperature: 0, thinking: nil, web: nil, memory: home.path,
+                attachments: [Attachment(name: "note.txt", text: "The meeting is at 3 pm.")]
+            ),
+            listener: assisted,
+            stop: Stop()
+        )
+        XCTAssertFalse(answer.text.isEmpty)
+        XCTAssertEqual(assisted.said, answer.text)
+        print("The assistant on the simulator: \(answer.text)")
+
+        // Ask, as Developer mode does: it reads the project and changes nothing.
+        let project = try folder()
+        let code = "def greet(name):\n    return 'Hello ' + name\n"
+        try code.write(to: project.appendingPathComponent("greet.py"), atomically: true, encoding: .utf8)
+        final class Steps: WorkListener, @unchecked Sendable {
+            var steps: [String] = []
+            func text(piece: String) {}
+            func thinking(piece: String) {}
+            func card(index: UInt32, card: Card) {
+                let said = "\(card.verb) \(card.rest)"
+                if Int(index) < steps.count {
+                    steps[Int(index)] = said
+                } else {
+                    steps.append(said)
+                }
+            }
+            func ask(question: String, detail: String) -> Bool { false }
+            func answer(question: String) -> String { "" }
+        }
+        let steps = Steps()
+        let work = try model.work(
+            folder: project.path, task: "What does greet.py say?", conversation: [],
+            options: WorkOptions(thinking: nil, web: nil, edits: false, attachments: []),
+            listener: steps, stop: Stop()
+        )
+        XCTAssertTrue(work.changes.isEmpty)
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("greet.py"), encoding: .utf8), code)
+        print("Ask on the simulator: \(steps.steps) \(work.summary)")
     }
 }

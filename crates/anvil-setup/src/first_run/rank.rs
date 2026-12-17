@@ -65,6 +65,8 @@ pub struct Outlook {
     pub place: Place,
     /// Tokens of a reply per second, about.
     pub speed: f64,
+    /// `speed` is what this model did here (`record_speed`), not an estimate.
+    pub measured: bool,
     /// How to run it.
     pub setting: Setting,
     score: f64,
@@ -384,11 +386,24 @@ impl Assessment {
 
     /// The best way to run a model here. Its score is what that costs.
     pub(super) fn plan(&self, bytes: u64, shape: Option<&Shape>, purpose: Purpose) -> Outlook {
+        self.plan_at(bytes, shape, purpose, self.correction)
+    }
+
+    /// The same, with the estimated speed multiplied by `correction`.
+    fn plan_at(
+        &self,
+        bytes: u64,
+        shape: Option<&Shape>,
+        purpose: Purpose,
+        correction: f64,
+    ) -> Outlook {
         let outlook = |setting: Setting| {
             let (place, speed) = self.speed(bytes, shape, setting);
+            let speed = speed * correction;
             Outlook {
                 place,
                 speed,
+                measured: false,
                 setting,
                 score: pace(speed, purpose)
                     - setting.loss(purpose)
@@ -454,8 +469,47 @@ impl Assessment {
         })
     }
 
+    /// What this model usually did here, if it ran here.
+    fn measured_speed(&self, model: &Local) -> Option<f64> {
+        let file = model.path.file_name()?.to_str()?;
+        self.measured.get(file).copied()
+    }
+
+    /// Corrects the estimates with what models did here (`speeds`): each
+    /// model that ran here by its own speed, and every other by how far off
+    /// the estimates were for those.
+    pub(super) fn calibrate(&mut self) {
+        self.measured = speeds::measured(&self.root);
+        let ratios = self
+            .local
+            .iter()
+            .filter_map(|model| {
+                let speed = self.measured_speed(model)?;
+                let shape = model.about.shape.as_ref();
+                let estimate = self.plan_at(model.bytes, shape, Purpose::Chat, 1.0).speed;
+                Some(speed / estimate)
+            })
+            .collect();
+        self.correction = speeds::correction(ratios);
+    }
+
     pub fn outlook(&self, candidate: &Candidate, purpose: Purpose) -> Outlook {
-        let plan = self.plan(candidate.bytes(), candidate.shape(), purpose);
+        let (bytes, shape) = (candidate.bytes(), candidate.shape());
+        let measured = match candidate {
+            Candidate::Existing(model) => self.measured_speed(model),
+            Candidate::Download(_) => None,
+        };
+        let plan = match measured {
+            Some(speed) => {
+                let estimate = self.plan_at(bytes, shape, purpose, 1.0).speed;
+                Outlook {
+                    speed,
+                    measured: true,
+                    ..self.plan_at(bytes, shape, purpose, speed / estimate)
+                }
+            }
+            None => self.plan(bytes, shape, purpose),
+        };
         let quality = match candidate {
             Candidate::Existing(model) => {
                 HERE + self.known(model, purpose).unwrap_or(UNKNOWN)

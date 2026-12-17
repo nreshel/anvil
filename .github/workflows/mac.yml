@@ -37,7 +37,13 @@ jobs:
       # says everything that's wrong.
       - name: Run the tests
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --locked --no-fail-fast
+        # With a picture of each screen the interface tests go through, kept
+        # below: the README's are from these, model setup's only from a Mac.
+        env:
+          ANVIL_SCREENSHOTS: ${{ runner.temp }}/anvil/screenshots
+        run: |
+          mkdir -p "$ANVIL_SCREENSHOTS"
+          cargo test --workspace --locked --no-fail-fast
       - name: Check the code
         if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings

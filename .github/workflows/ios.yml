@@ -78,3 +78,24 @@ jobs:
           name: test-results
           path: ${{ runner.temp }}/tests.xcresult
           retention-days: 5
+
+  # The script you run to put the app on your iPhone, on a Mac with no iPhone
+  # and no Apple ID: everything up to where it needs them.
+  install-script:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run it until it needs an Apple ID, then an iPhone
+        run: |
+          set +e
+          # Each time it must stop there, and say what to do.
+          stops() {
+            "$@" ios/install-on-iphone.sh > "$RUNNER_TEMP/install.log" 2>&1
+            code=$?
+            cat "$RUNNER_TEMP/install.log"
+            [ "$code" -ne 0 ] && grep -q "$stop" "$RUNNER_TEMP/install.log" ||
+              { echo "::error::It didn't stop at: $stop"; exit 1; }
+          }
+          stop="No Apple team found" stops env
+          stop="No iPhone or iPad found" stops env ANVIL_TEAM=ABCDE12345
