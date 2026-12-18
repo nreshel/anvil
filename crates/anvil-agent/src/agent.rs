@@ -467,9 +467,20 @@ impl<B: Backend> Agent<B> {
         //    The map is not in the system prompt: there, it made the model
         //    claim results instead of running anything (LEARNING.md, M5).
         let map = self.repo_map(task, &mut counts).await;
-        // What the conversation may take: the schema with the extra tools is
-        // sent along with it.
-        let budget = self.settings.budget_tokens - tool_tokens;
+        // What the conversation may take: every request carries the schema of
+        // its reply too, in the system prompt or as tools. The action's is
+        // the largest, the extra tools in it; the plan's is smaller.
+        let schema = |error: StructuredError| AgentError::Schema(error.to_string());
+        let plan_form = Form::<Plan>::of_type().map_err(schema)?;
+        let action_form = self.extras.form().map_err(schema)?;
+        let mut schema_tokens = 0;
+        for instruction in [plan_form.instruction(), action_form.instruction()] {
+            let instruction = instruction.map_err(schema)?;
+            // It joins the system message: no message of its own.
+            schema_tokens = schema_tokens.max(counts.count(&self.backend, &instruction).await);
+        }
+        let reserved = schema_tokens.max(tool_tokens);
+        let budget = self.settings.budget_tokens.saturating_sub(reserved);
         let mut system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
         system.push_str(&self.extras.guidance());
         if !self.project.guidance.is_empty() {
@@ -515,16 +526,13 @@ impl<B: Backend> Agent<B> {
                 pinned: pins.paths,
                 system_tokens,
                 tool_tokens,
-                fixed_tokens: fixed_tokens + tool_tokens,
+                fixed_tokens: fixed_tokens + reserved,
                 budget_tokens: self.settings.budget_tokens,
                 exact: !history.estimated(),
             },
         );
 
         // 1. The plan.
-        let schema = |error: StructuredError| AgentError::Schema(error.to_string());
-        let plan_form = Form::<Plan>::of_type().map_err(schema)?;
-        let action_form = self.extras.form().map_err(schema)?;
         let plan = match self
             .ask(&plan_form, &mut history, Phase::Plan, events, cancel)
             .await?
@@ -987,7 +995,12 @@ impl<B: Backend> Agent<B> {
         let mut nudge: Option<String> = None;
         let mut problem = String::new();
         for attempt in 1..=tries {
-            let prompt = history.prompt(&self.backend).await;
+            // A request to try again goes after the history, made room for.
+            let again = nudge
+                .iter()
+                .map(|text| Message::user(text.clone()))
+                .collect();
+            let prompt = history.prompt_with(&self.backend, again).await;
             if let Some(done) = prompt.compaction {
                 send(
                     events,
@@ -999,12 +1012,8 @@ impl<B: Backend> Agent<B> {
                     },
                 );
             }
-            let mut messages = prompt.messages;
-            if let Some(text) = &nudge {
-                messages.push(Message::user(text.clone()));
-            }
             let request = ChatRequest {
-                messages,
+                messages: prompt.messages,
                 max_tokens: Some(self.settings.reply_max_tokens),
                 sampling: self
                     .settings
@@ -1096,11 +1105,12 @@ impl<B: Backend> Agent<B> {
         cancel: &CancellationToken,
     ) -> Option<(String, Option<String>)> {
         // The conversation of the last request, so the server reuses it.
-        let mut messages = history.prompt(&self.backend).await.messages;
-        messages.push(Message::assistant(done.to_string()));
-        messages.push(Message::user(prompt::ANSWER.to_string()));
+        let after = vec![
+            Message::assistant(done.to_string()),
+            Message::user(prompt::ANSWER.to_string()),
+        ];
         let request = ChatRequest {
-            messages,
+            messages: history.prompt_with(&self.backend, after).await.messages,
             max_tokens: Some(self.settings.reply_max_tokens),
             sampling: self
                 .settings

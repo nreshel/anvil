@@ -99,6 +99,20 @@ pub struct Form<'a, T> {
     read: Reader<'a, T>,
 }
 
+impl<T> Form<'_, T> {
+    /// What [`Strategy::Schema`] adds to the system prompt: the whole schema.
+    /// It's part of every request, so a token budget has to make room for it.
+    /// With [`Strategy::Tools`] the tools carry the same schema.
+    pub fn instruction(&self) -> Result<String, StructuredError> {
+        let compact = serde_json::to_string(&self.schema)
+            .map_err(|err| StructuredError::Schema(err.to_string()))?;
+        Ok(format!(
+            "Reply with one JSON object that matches this JSON schema, \
+             and nothing else:\n{compact}"
+        ))
+    }
+}
+
 impl<'a, T> Form<'a, T> {
     /// `read` gets the reply's JSON. Its error is shown to the model.
     pub fn new(
@@ -166,15 +180,7 @@ pub async fn chat_form<T, B: Backend>(
     let mut request = request.clone();
     let tag = match strategy {
         Strategy::Schema => {
-            let compact = serde_json::to_string(&schema)
-                .map_err(|err| StructuredError::Schema(err.to_string()))?;
-            add_to_system_prompt(
-                &mut request.messages,
-                &format!(
-                    "Reply with one JSON object that matches this JSON schema, \
-                     and nothing else:\n{compact}"
-                ),
-            );
+            add_to_system_prompt(&mut request.messages, &form.instruction()?);
             request.output = Output::Json { name, schema };
             None
         }

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anvil_context::MESSAGE_OVERHEAD;
 use anvil_llm::{
     Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, LlmError, Sampling, Stats,
     Strategy, StreamEvent, ToolCallReply,
@@ -326,6 +327,56 @@ async fn old_steps_are_folded_when_the_budget_runs_out() {
     // The last two steps are still whole.
     assert!(all.contains(r#""path": "f.txt""#), "{all}");
     assert!(all.contains(r#""path": "e.txt""#), "{all}");
+}
+
+/// Every request carries its reply's schema in the system prompt
+/// (`Strategy::Schema`), and a request to try again goes after the history:
+/// the budget makes room for both, so a request as the model gets it stays
+/// within the budget. On a phone, going over failed the
+/// whole task: the context ended there.
+#[tokio::test]
+async fn a_request_fits_the_budget_with_its_schema() {
+    let mut replies = vec![says(PLAN)];
+    for name in ["b", "c", "d", "e", "f"] {
+        let json = format!(r#"{{"tool": "read_file", "path": "{name}.txt"}}"#);
+        replies.push(says(&json));
+    }
+    // Cut off: the next request asks again, after the history.
+    let mut cut = says(r#"{"tool": "read_file", "path": "#);
+    cut.finish = FinishReason::Length;
+    replies.insert(4, cut);
+    replies.push(says(DONE));
+    let (roomy, _project) = play(settings(), replies.clone(), Answers::default()).await;
+    let tight = Settings {
+        budget_tokens: roomy.fixed_tokens + 200,
+        ..settings()
+    };
+    let budget = tight.budget_tokens;
+    let (run, _project) = play(tight, replies, Answers::default()).await;
+    assert!(
+        matches!(run.outcome, Outcome::Finished { .. }),
+        "{:?}",
+        run.outcome
+    );
+    assert!(
+        run.requests[0].messages[0]
+            .content
+            .contains("matches this JSON schema"),
+        "the schema is in the system prompt"
+    );
+    let again = run.requests.iter().filter(|request| {
+        let last = &request.messages.last().unwrap().content;
+        last.starts_with("Your last reply could not be used")
+    });
+    assert_eq!(again.count(), 1);
+    for (index, request) in run.requests.iter().enumerate() {
+        let tokens: usize = request
+            .messages
+            .iter()
+            .map(|message| anvil_llm::estimate_tokens(&message.content) + MESSAGE_OVERHEAD)
+            .sum();
+        assert!(tokens <= budget, "request {index}: {tokens} > {budget}");
+    }
 }
 
 #[tokio::test]

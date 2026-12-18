@@ -1652,6 +1652,41 @@ mod tests {
         }
     }
 
+    /// As the iPhone's test asks, on a small context: however many files the
+    /// model reads, the conversation stays within it. Asked a few times, as a
+    /// model takes other steps each time.
+    #[test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    fn asking_about_a_project_stays_within_a_small_context() {
+        let path = std::env::var("ANVIL_TEST_MODEL").unwrap();
+        let tries = std::env::var("ANVIL_TEST_TRIES").map_or(5, |n| n.parse().unwrap());
+        let settings = LoadSettings {
+            context: 2048,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let code = "def greet(name):\n    return 'Hello ' + name\n";
+        std::fs::write(project.path().join("greet.py"), code).unwrap();
+        for _ in 0..tries {
+            let steps = Arc::new(Steps::default());
+            let work = model.work(
+                project.path().to_string_lossy().into(),
+                "What does greet.py say?".into(),
+                Vec::new(),
+                WorkOptions::default(),
+                Box::new(Arc::clone(&steps)),
+                Stop::new(),
+            );
+            eprintln!("steps: {:#?}\n{work:#?}", steps.1.lines());
+            let work = work.unwrap();
+            assert!(work.changes.is_empty());
+            assert!(!work.summary.is_empty());
+        }
+        let now = std::fs::read_to_string(project.path().join("greet.py")).unwrap();
+        assert_eq!(now, code);
+    }
+
     #[test]
     #[ignore = "needs ANVIL_TEST_MODEL"]
     fn a_model_replies_as_the_app_asks() {
