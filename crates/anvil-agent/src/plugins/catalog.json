@@ -78,16 +78,16 @@
     {
       "id": "github",
       "name": "GitHub",
-      "about": "Issues and pull requests in your repositories: find them, read them, comment and open new ones.",
+      "about": "Your repositories on GitHub: read and change code on a branch, open and review pull requests, work with issues and projects.",
       "keys": [
         {
           "name": "GITHUB_TOKEN",
           "label": "Personal access token",
           "link": "https://github.com/settings/personal-access-tokens/new",
-          "how": "Make a fine-grained token: pick the repositories, and give it Issues and Pull requests access (read only, or read and write)."
+          "how": "Make a fine-grained token: pick the repositories, and give it Contents, Issues and Pull requests access (read and write to change things, read only to look). For projects, add Projects too."
         }
       ],
-      "note": "Only its issue and pull request tools are on, to keep the list short.",
+      "note": "Its code, issue, pull request and project tools are on. Switch off any you don't want in the plugin's tools.",
       "example": "What are the newest open issues in rust-lang/rustlings?",
       "page": "https://github.com/github/github-mcp-server",
       "server": {
@@ -95,7 +95,7 @@
         "url": "https://api.githubcopilot.com/mcp/",
         "headers": {
           "Authorization": "Bearer ${GITHUB_TOKEN}",
-          "X-MCP-Toolsets": "issues,pull_requests"
+          "X-MCP-Toolsets": "repos,issues,pull_requests,projects"
         }
       }
     },
