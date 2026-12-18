@@ -442,18 +442,31 @@ final class ChatSession {
         asked?.answer(text)
     }
 
-    /// `always`: a plugin's tool doesn't ask again, as on a computer.
+    /// `always`: a plugin's tool doesn't ask again, as on a computer; nor
+    /// does remembering.
     func answer(_ yes: Bool, always: Bool = false) {
         let asked = question
         question = nil
         if always, let asked {
-            alwaysAllowed = Array(Set(alwaysAllowed + [Self.tool(of: asked.detail)])).sorted()
+            if asked.title == Self.rememberQuestion {
+                remembersFreely = true
+            } else {
+                alwaysAllowed = Array(Set(alwaysAllowed + [Self.tool(of: asked.detail)])).sorted()
+            }
         }
         asked?.answer(yes)
     }
 
     /// What a plugin's tool asks.
     nonisolated static let toolQuestion = "Use this tool?"
+    /// What remembering asks.
+    nonisolated static let rememberQuestion = "Remember this about you?"
+    private nonisolated static let remembersFreelyKey = "memory.without asking"
+
+    /// Anvil adds to what it knows about you without asking.
+    var remembersFreely = UserDefaults.standard.bool(forKey: "memory.without asking") {
+        didSet { UserDefaults.standard.set(remembersFreely, forKey: Self.remembersFreelyKey) }
+    }
 
     /// Plugin tools you said to always allow, as "Ask question from deepwiki".
     var alwaysAllowed = UserDefaults.standard.stringArray(forKey: "plugins.always") ?? [] {
@@ -468,7 +481,10 @@ final class ChatSession {
     /// A plugin's tool you always allow: it doesn't ask. Read on the thread
     /// that asks.
     nonisolated static func allowed(_ title: String, _ detail: String) -> Bool {
-        title == toolQuestion
+        if title == rememberQuestion {
+            return UserDefaults.standard.bool(forKey: remembersFreelyKey)
+        }
+        return title == toolQuestion
             && (UserDefaults.standard.stringArray(forKey: "plugins.always") ?? []).contains(tool(of: detail))
     }
 
