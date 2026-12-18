@@ -13,7 +13,7 @@ anvil-context.workspace = true
 anvil-github.workspace = true
 anvil-llm.workspace = true
 # Remote mode: your phone uses Anvil on this computer.
-anvil-remote.workspace = true
+anvil-remote = { workspace = true, features = ["server"] }
 # Its pairing QR code.
 qrcode.workspace = true
 serde_json.workspace = true

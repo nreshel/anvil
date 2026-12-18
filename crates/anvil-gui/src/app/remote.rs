@@ -770,7 +770,7 @@ impl App {
             });
         }
         let help = format!(
-            "On your phone: Settings, Your computer. It finds this one at home or over Tailscale (port {}).",
+            "Then your phone finds this computer at home, or anywhere over Tailscale (port {}).",
             server.port()
         );
         let mut pair = false;
@@ -851,8 +851,8 @@ impl App {
                         "{} is paired. It can use Anvil here while this switch is on in Settings.",
                         phone.name
                     ),
-                    None => "On your phone, open Anvil: Settings, Your computer, Pair, and scan \
-                             this. It works once, for ten minutes."
+                    None => "Scan this with your iPhone's camera, or in Anvil on your phone: Your \
+                             computer, Pair. It works once, for ten minutes."
                         .to_string(),
                 };
                 ui.add(Label::new(RichText::new(words).size(13.0).color(t.text_2)).wrap());

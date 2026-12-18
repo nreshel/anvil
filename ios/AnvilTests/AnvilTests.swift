@@ -40,6 +40,43 @@ final class AnvilTests: XCTestCase {
         }
     }
 
+    func testAPairingLinkNamesItsComputer() throws {
+        let link = "anvil://pair?v=1&name=Rod%27s%20Mac&port=47823&hosts=192.168.1.20,100.88.1.2&fp="
+            + String(repeating: "ab", count: 32) + "&code=c0de"
+        XCTAssertEqual(try remoteLinkName(link: link), "Rod's Mac")
+        XCTAssertThrowsError(try remoteLinkName(link: "https://example.com")) { error in
+            XCTAssertFalse(message(error).isEmpty)
+        }
+    }
+
+    func testAComputerThatIsntThereSaysSo() throws {
+        let computer = RemoteComputer(
+            name: "Nowhere", hosts: ["127.0.0.1"], port: 9, fingerprint: String(repeating: "ab", count: 32), key: "key"
+        )
+        let remote = try Remote(computer: computer)
+        XCTAssertThrowsError(try remote.chats()) { error in
+            XCTAssertTrue(message(error).contains("Nowhere"), message(error))
+        }
+    }
+
+    @MainActor
+    func testTheComputersTurnsReadAsThisPhonesThread() {
+        let step = Card(tool: "run_command", verb: "Ran", rest: "`cargo test`", meta: "", detail: "ok", state: .done)
+        let turns = [
+            RemoteTurn(you: "Fix it", text: "Fixed.", thinking: "", steps: [step], outcome: "done", note: "Done."),
+            RemoteTurn(you: "And test it", text: "", thinking: "Let me", steps: [], outcome: nil, note: nil),
+        ]
+        let lines = ComputerSession.lines(turns, chat: 7)
+        XCTAssertEqual(lines.map(\.role), [.user, .assistant, .user, .assistant])
+        XCTAssertEqual(lines[1].cards.first?.verb, "Ran")
+        XCTAssertEqual(lines[1].outcome, "done")
+        XCTAssertNotNil(lines[1].project, "work ends with a line across")
+        XCTAssertNil(lines[3].project)
+        // The same ids each time: the thread doesn't jump as news comes.
+        XCTAssertEqual(lines.map(\.id), ComputerSession.lines(turns, chat: 7).map(\.id))
+        XCTAssertEqual(Set(lines.map(\.id)).count, 4)
+    }
+
     func testMarkdownIsReadInBlocks() {
         let text = "# Title\n\nSome **bold** text\nmore.\n\n- one\n  - two\n3. three\n\n"
             + "```swift\nlet x = 1\n```\n> quoted\n| a | b |\n|---|---|\n---\n```py\nopen"

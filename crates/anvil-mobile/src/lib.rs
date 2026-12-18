@@ -35,6 +35,7 @@ uniffi::setup_scaffolding!();
 mod cards;
 mod github;
 mod plugins;
+mod remote;
 mod review;
 use cards::Cards;
 pub use cards::{Card, CardState};

@@ -156,7 +156,7 @@ anvil-setup = { path = "crates/anvil-setup" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-mcp = { path = "crates/anvil-mcp" }
 anvil-github = { path = "crates/anvil-github" }
-anvil-remote = { path = "crates/anvil-remote" }
+anvil-remote = { path = "crates/anvil-remote", default-features = false }
 anvil-tools = { path = "crates/anvil-tools" }
 
 # Lints every crate opts into with `[lints] workspace = true`.

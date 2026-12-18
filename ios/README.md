@@ -13,6 +13,7 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
 | `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop`, and the plugins (`plugins`, `installPlugins`, `makePlugin`, `suggestedServers`, `addServer`, `connectServer`, `removePlugin`) |
+| `crates/anvil-remote` without its `server` feature | Remote mode's client: pairing from the QR code, then the computer's chats over HTTPS, with its certificate pinned |
 | `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
 
 What the app does, as Anvil does on a computer:
@@ -51,6 +52,14 @@ What the app does, as Anvil does on a computer:
   a phone: run commands. iOS lets no app start programs, so the model is told so, and a command
   it asks for anyway is refused. The same goes for git, the terminal, checks after each edit
   and plugins that start a program.
+
+- **Your computer** (remote mode): on the Models screen or in Settings, *Pair…*, and scan the
+  QR code Anvil shows on the computer (Settings → Your phone), or paste its link. Scanning it
+  with the Camera app opens Anvil too (`anvil://pair`). Then the computer's models and projects
+  are a tap away: the chats run there, in its sandbox, with its commands, checks and plugins.
+  They're in its window too. Its approvals come to the phone (Run, Always, Deny) and you can
+  answer them on either device. The changes are reviewed on the computer. It works on the same
+  network, or over Tailscale. The pairing key stays in the keychain.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
@@ -111,4 +120,5 @@ that touches the app or the crates it uses.
   which iOS doesn't allow: remote mode is for those. Nor the desktop's Auto model (an everyday
   and a coding model, one per task): a phone holds one model at a time.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
-- Remote mode: using the models on your computer from the phone.
+- Reviewing remote mode's changes on the phone: they're listed, and kept or undone on the
+  computer.

@@ -72,6 +72,16 @@ open, and nothing can be sent back. The iPhone app has both, under Projects.
 On an iPhone or iPad, Anvil runs a small model in the app itself, chosen for the device by
 the same tuner. It's early: build it with Xcode as [ios/README.md](ios/README.md) says.
 
+The phone can also use Anvil on your computer, with its bigger models, projects and
+Developer mode. In **Settings → Your phone**, switch on **Use Anvil from your phone** and
+choose **Show QR code…**. Scan the code with the iPhone's camera, or in the app under
+**Your computer → Pair…**. The phone's chats run on the computer as its own: they're in the
+window's list and use the same sandbox, and they ask the same approvals, which you can answer
+on either device. The phone reaches the computer on the same network, or anywhere over
+[Tailscale](https://tailscale.com). The connection is HTTPS. Each phone checks the computer's
+certificate (its fingerprint was in the QR code) and has a key of its own, which
+**Forget** takes back. Anvil answers phones only while it's open. Hidden in the Dock is fine.
+
 ## Set up a model
 
 On a computer without a model, Anvil opens **Set up a local model** when it starts. It's
@@ -682,6 +692,7 @@ crates/anvil-setup     anvil.toml to settings, what each model offers, and which
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model
 crates/anvil-gui       the `anvil-gui` window (egui): chats, review and apply, files and editor
+crates/anvil-remote    remote mode: the computer's HTTPS server for phones, pairing, and the phone's client
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test, make the model list
 evals/                 the eval tasks, and the results of each `anvil eval`

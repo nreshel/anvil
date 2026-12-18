@@ -142,6 +142,9 @@ Done, in [ios/](../ios/README.md):
 8. **Developer mode**: projects (Files, iCloud Drive or Anvil's own folder), a file browser and
    editor, Ask and Agent with the desktop's agent, and a review of Agent's changes with undo by
    part, file or all. Commands can't run: iOS lets no app start programs.
+9. **Remote mode** (`anvil-remote`): the phone uses Anvil on your computer over the local
+   network or Tailscale: its bigger models, projects and Developer mode. Pair with a QR code;
+   the chats run as the window's own, with the same approvals, answered on either device.
 
 Next:
 
@@ -149,7 +152,6 @@ Next:
 | --- | --- | --- |
 | Run it on real iPhones | Measure what the in-app engine really takes on 6, 8 and 12 GB phones and correct the tuner's phone overhead, then set the speed efficiency from measured tokens/s | S |
 | Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
-| **Remote mode** | The phone uses Anvil on your own computer over the local network or Tailscale: its bigger models and Developer mode. Pair with a QR code, use the same approvals | M |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
 | Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
 
@@ -186,7 +188,7 @@ Next:
 
 1. Tuning panel + threads + model manager + live meter (small things that make the new tuning visible).
 2. Diagnostics after edits + project rules file + prompt caching (developer mode quality).
-3. Real-iPhone measurements, then remote mode for phones.
+3. Real-iPhone measurements.
 4. Vision + your documents.
 5. Android on the same mobile library.
 6. Voice, organization and learning on top of the mobile apps.

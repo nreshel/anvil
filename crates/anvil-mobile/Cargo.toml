@@ -20,6 +20,8 @@ anvil-llm.workspace = true
 anvil-tools.workspace = true
 # Plugins' tool servers on the web, which the phone can reach.
 anvil-mcp.workspace = true
+# Remote mode: Anvil on your computer. Only its client.
+anvil-remote.workspace = true
 serde_json.workspace = true
 # Only the model list and the tuner: no llama-server, no agent.
 anvil-setup = { path = "../anvil-setup", default-features = false }
