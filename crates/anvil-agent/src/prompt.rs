@@ -145,7 +145,10 @@ pub const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you
      use add_plugin and write the whole skill yourself, as orders to yourself (\"Ask the user \
      ...\"), not as a text about the plugin. Never make it as a file in the project: Anvil doesn't \
      look there. If the project has the skill as a file already, read that and pass on what it \
-     says. A plugin for another program is ordinary work in the project.";
+     says. A plugin for another program is ordinary work in the project. A plugin for Anvil is \
+     only ever a skill: words, no code. If the user describes one as a feature with screens, \
+     storage or code, write the skill that makes you act that way, and don't ask for a \
+     repository or files.";
 /// The same, in a task that may not change anything.
 pub const NO_PLUGIN: &str = "\n- You can't add a plugin to Anvil in this mode. If the user wants that, \
      tell them to choose Agent or Auto below the message box and ask again.";

@@ -69,6 +69,16 @@ struct Project: Codable, Hashable, Identifiable {
         return Project(name: name, own: name)
     }
 
+    /// Where Ask and Agent work until you open a project, as other agent
+    /// apps give you a workspace of their own: one of Anvil's, "Scratch",
+    /// made the first time.
+    static func scratch() throws -> Project {
+        let name = "Scratch"
+        let url = own.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return recent.first { $0.own == name } ?? Project(name: name, own: name)
+    }
+
     /// The projects you opened, the latest first.
     static var recent: [Project] {
         get {
@@ -88,6 +98,9 @@ struct ProjectsView: View {
     @State private var recent = Project.recent
     @State private var picking = false
     @State private var naming = false
+    @State private var fromGitHub = false
+    /// From GitHub, to open once its sheet has gone.
+    @State private var brought: Project?
     @State private var name = ""
     @State private var problem: String?
 
@@ -108,6 +121,13 @@ struct ProjectsView: View {
                         } label: {
                             Label(project.name, systemImage: "folder.fill")
                         }
+                        if githubOrigin(folder: folder.path) != nil {
+                            NavigationLink {
+                                GitHubSendView(folder: folder)
+                            } label: {
+                                Label("Send to GitHub", systemImage: "arrow.up.circle")
+                            }
+                        }
                         Button("Close the project", systemImage: "xmark.circle", role: .destructive) {
                             chat.closeProject()
                         }
@@ -117,13 +137,14 @@ struct ProjectsView: View {
                 }
                 Section {
                     Button("Open a folder…", systemImage: "folder.badge.plus") { picking = true }
+                    Button("Open from GitHub…", systemImage: "arrow.down.circle") { fromGitHub = true }
                     Button("New project", systemImage: "plus") {
                         name = ""
                         naming = true
                     }
                 } footer: {
-                    Text("A folder in Files, iCloud Drive say, or a new one in Anvil's own: "
-                        + "Files, On My iPhone, Anvil, Projects.")
+                    Text("A folder in Files, iCloud Drive say, a repository on GitHub, or a new one "
+                        + "in Anvil's own: Files, On My iPhone, Anvil, Projects.")
                 }
                 .listRowBackground(Anvil.surface)
                 if !recent.isEmpty {
@@ -159,6 +180,14 @@ struct ProjectsView: View {
                 } catch {
                     problem = error.localizedDescription
                 }
+            }
+            .sheet(isPresented: $fromGitHub, onDismiss: {
+                if let project = brought {
+                    brought = nil
+                    open(project)
+                }
+            }) {
+                GitHubOpenView { project in brought = project }
             }
             .alert("New project", isPresented: $naming) {
                 TextField("Name", text: $name)

@@ -140,6 +140,72 @@ final class AnvilTests: XCTestCase {
         XCTAssertThrowsError(try Library.copy([notes], into: models))
     }
 
+    /// The model you used last is kept by where it is in the models folder,
+    /// whose own path changes when the app is installed again.
+    func testTheLastModelIsFoundAgainAfterAReinstall() throws {
+        let models = try folder()
+        let file = models.appendingPathComponent("ling-3.0-tiny-IQ4_XS.gguf")
+        try Data("GGUF".utf8).write(to: file)
+        XCTAssertEqual(Library.file(of: file.path, in: models), "ling-3.0-tiny-IQ4_XS.gguf")
+        let big = models.appendingPathComponent("big")
+        try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
+        let part = big.appendingPathComponent("part-00001-of-00002.gguf")
+        try Data("GGUF".utf8).write(to: part)
+        XCTAssertEqual(Library.file(of: part.path, in: models), "big/part-00001-of-00002.gguf")
+        // Kept somewhere else: by its name.
+        XCTAssertEqual(Library.file(of: "/elsewhere/old.gguf", in: models), "old.gguf")
+
+        let settings = LoadSettings(context: 8192, cacheBits: 8)
+        let last = LastModel(file: "big/part-00001-of-00002.gguf", name: "Big", settings: settings)
+        let read = try JSONDecoder().decode(LastModel.self, from: JSONEncoder().encode(last))
+        XCTAssertEqual(read, last)
+        XCTAssertEqual(read.settings.context, 8192)
+        XCTAssertEqual(read.settings.cacheBits, 8)
+    }
+
+    /// What the keyboard hands back of a sent message is cleared; what you
+    /// type next isn't.
+    func testTextLeftInTheBoxAfterSendingIsCleared() {
+        let sent = "Search the internet for the weather in Toronto"
+        XCTAssertTrue(ChatView.leftOver(sent, after: sent))
+        XCTAssertTrue(ChatView.leftOver("Toronto", after: sent))
+        XCTAssertFalse(ChatView.leftOver("", after: sent))
+        XCTAssertFalse(ChatView.leftOver("And Ottawa?", after: sent))
+    }
+
+    /// The thinking slider names its stops as the desktop does.
+    func testThinkingLevelsAreNamedAsOnAComputer() {
+        XCTAssertEqual(["off", "low", "xhigh", "max"].map(ThinkingSlider.title), ["Off", "Low", "Extra high", "Max"])
+        XCTAssertEqual(ThinkingSlider.alignment(0, of: 3), .leading)
+        XCTAssertEqual(ThinkingSlider.alignment(2, of: 3), .trailing)
+    }
+
+    /// Ask and Agent have a folder to work in before you open a project.
+    func testThereIsAlwaysAScratchFolder() throws {
+        let scratch = try Project.scratch()
+        XCTAssertEqual(scratch.own, "Scratch")
+        XCTAssertNotNil(scratch.open())
+        // Again: the same folder, still there.
+        XCTAssertEqual(try Project.scratch().open(), scratch.open())
+    }
+
+    /// A repository's address names its folder, beside the projects there are.
+    func testARepositoryFromGitHubGetsAFolderOfItsOwn() throws {
+        XCTAssertEqual(try githubName(address: "https://github.com/nreshel/anvil.git"), "anvil")
+        XCTAssertThrowsError(try githubName(address: "anvil")) { error in
+            XCTAssertFalse(message(error).isEmpty)
+        }
+        let projects = try folder()
+        XCTAssertEqual(GitHubOpenView.freeName("anvil", in: projects), "anvil")
+        try FileManager.default.createDirectory(
+            at: projects.appendingPathComponent("anvil"), withIntermediateDirectories: true
+        )
+        XCTAssertEqual(GitHubOpenView.freeName("anvil", in: projects), "anvil 2")
+        // A folder that isn't from GitHub has nothing to send.
+        XCTAssertNil(githubOrigin(folder: projects.path))
+        XCTAssertTrue(githubBranchFor(title: "Fix the typo").hasPrefix("anvil/"))
+    }
+
     /// Review undoes one part of a change and keeps the rest.
     func testAChangeIsUndonePartByPart() {
         let before = (1...20).map { "line \($0)\n" }.joined()

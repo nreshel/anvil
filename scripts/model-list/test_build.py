@@ -344,6 +344,12 @@ class Choices(unittest.TestCase):
         chosen = {repo["id"] for _, repo in build.candidates(labs, repos)}
         self.assertEqual(chosen, {"unsloth/gemma-4-12b-it-GGUF", "bartowski/Qwen_Qwen3.8-27B-GGUF"})
 
+    def test_a_model_too_small_to_work_isnt_offered(self):
+        model = model_id("ibm-granite/granite-4.0-350m", safetensors={"total": 352_000_000})
+        repo = {"id": "unsloth/granite-4.0-350m-GGUF", "sha": "a" * 40}
+        scores = {"chat": {build.same_name(model["id"]): (1133, [], False)}}
+        self.assertEqual(build.describe(model, repo, scores, {"granite"}), (None, "too small to do what Anvil asks"))
+
     def test_a_model_for_embeddings_or_images_isnt_offered(self):
         labs = {"allenai/specter3": model_id("allenai/specter3", pipeline_tag="feature-extraction")}
         repos = [gguf("unsloth/specter3-GGUF", "allenai/specter3")]

@@ -3,6 +3,7 @@
 //! line to it when you tell it something worth keeping, once you say yes.
 //! You can read and change all of it in Settings.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,22 @@ impl Memory {
     /// it's empty, too long, there already, looks like a secret, or there's
     /// no room. Returns the fact as it was added.
     pub fn add(&self, fact: &str) -> Result<String, String> {
+        let fact = self.check(fact)?;
+        let text = self.read();
+        let mut new = text.trim_end().to_string();
+        if !new.is_empty() {
+            new.push('\n');
+        }
+        new.push_str(&format!("- {fact}\n"));
+        self.write(&new)
+            .map_err(|error| format!("It couldn't be saved: {error}"))?;
+        Ok(fact)
+    }
+
+    /// Whether `fact` can be added, before you're asked: the fact as it would
+    /// be, or why not. Something already known, in other words too, isn't
+    /// added again.
+    pub fn check(&self, fact: &str) -> Result<String, String> {
         let fact = fact.split_whitespace().collect::<Vec<_>>().join(" ");
         let fact = fact.trim_start_matches(['-', '*', ' ']).to_string();
         if fact.is_empty() {
@@ -82,10 +99,12 @@ impl Memory {
         let text = self.read();
         let same = |line: &str| {
             let line = line.trim().trim_start_matches(['-', '*', ' ']);
-            line.eq_ignore_ascii_case(&fact)
+            !line.is_empty() && (line.eq_ignore_ascii_case(&fact) || alike(line, &fact))
         };
         if text.lines().any(same) {
-            return Err("That's remembered already.".into());
+            return Err(
+                "That's remembered already: don't save it again. Answer the user's message.".into(),
+            );
         }
         if text.chars().count() + fact.chars().count() + 3 > MOST {
             return Err(
@@ -94,15 +113,28 @@ impl Memory {
                     .into(),
             );
         }
-        let mut new = text.trim_end().to_string();
-        if !new.is_empty() {
-            new.push('\n');
-        }
-        new.push_str(&format!("- {fact}\n"));
-        self.write(&new)
-            .map_err(|error| format!("It couldn't be saved: {error}"))?;
         Ok(fact)
     }
+}
+
+/// Two facts that say the same in other words: "The user is anxious and
+/// can't sleep" and "You're anxious, and can't sleep." Most of their words
+/// are the same.
+fn alike(a: &str, b: &str) -> bool {
+    const SAY_NOTHING: &[&str] = &[
+        "the", "user", "users", "user's", "you", "you're", "your", "they", "they're", "their",
+        "and", "are", "is", "has", "have", "with", "that", "this", "for", "was", "who", "of",
+    ];
+    let words = |text: &str| -> BTreeSet<String> {
+        text.to_lowercase()
+            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .filter(|word| word.chars().count() > 1 && !SAY_NOTHING.contains(word))
+            .map(str::to_string)
+            .collect()
+    };
+    let (a, b) = (words(a), words(b));
+    let (shared, all) = (a.intersection(&b).count(), a.union(&b).count());
+    all > 0 && shared * 10 >= all * 7
 }
 
 /// A password, or a long number such as a card's or an account's.
@@ -159,6 +191,21 @@ mod tests {
         // A date or a phone's short number is fine.
         assert!(memory.add("Born on 1990-04-12.").is_ok());
         assert!(memory.add(&"long ".repeat(50)).is_err());
+    }
+
+    #[test]
+    fn the_same_in_other_words_is_known_already() {
+        let home = tempfile::tempdir().unwrap();
+        let memory = Memory::at(home.path());
+        memory
+            .add("The user is anxious, overwhelmed, and struggling with sleep due to acid reflux.")
+            .unwrap();
+        let again = "You're anxious, overwhelmed, and struggling with sleep due to acid reflux.";
+        assert!(memory.check(again).unwrap_err().contains("already"));
+        // Something else about the same things is new.
+        assert!(memory.check("Their sister is called Dana.").is_ok());
+        assert!(memory.check("Sleeps better with the window open.").is_ok());
+        assert_eq!(memory.read().lines().count(), 1);
     }
 
     #[test]

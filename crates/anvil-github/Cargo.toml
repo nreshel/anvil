@@ -1,0 +1,23 @@
+[package]
+name = "anvil-github"
+description = "Open from GitHub: a repository's files as a project, and what changed back as a pull request"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# GitHub's API: no git program, so it works on a phone too.
+reqwest = { workspace = true, features = ["rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+base64.workspace = true
+sha2.workspace = true
+tar.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
+
+[lints]
+workspace = true

@@ -14,6 +14,8 @@ crate-type = ["lib", "staticlib", "cdylib"]
 # Web search in a chat, the way the desktop's Chat mode does it.
 anvil-agent.workspace = true
 anvil-engine.workspace = true
+# A project from a GitHub repository, and a pull request back.
+anvil-github.workspace = true
 anvil-llm.workspace = true
 anvil-tools.workspace = true
 # Plugins' tool servers on the web, which the phone can reach.
