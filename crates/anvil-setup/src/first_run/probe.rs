@@ -617,6 +617,10 @@ pub async fn configure(
                     }
                 }
                 let path = save(&scan.root, &config)?;
+                // It passed after all: setup may choose it again.
+                if let Some(file) = candidate.file_name() {
+                    let _ = failures::clear(&scan.root, file, purpose);
+                }
                 let speed = stats
                     .tokens_per_second
                     .map(|s| format!(" · {s:.1} tokens/s{compared}"))
@@ -650,6 +654,11 @@ pub async fn configure(
     } else {
         ""
     };
+    // Setup won't choose it by itself again, here, with this llama.cpp. A
+    // note it couldn't keep changes nothing.
+    if let Some(failed) = scan.failure(candidate, purpose) {
+        let _ = failures::record(&scan.root, failed);
+    }
     Err(ModelFailed {
         failure,
         runtime_hint,

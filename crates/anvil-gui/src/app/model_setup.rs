@@ -20,7 +20,7 @@ enum Event {
     Finished(Result<Box<Verified>, String>),
     /// The model was tested and didn't pass (`ModelFailed`): another may.
     Failed {
-        file: Option<String>,
+        candidate: Box<Candidate>,
         message: String,
     },
 }
@@ -45,9 +45,6 @@ pub(super) struct Setup {
     freeing: Option<Vec<(OpenApp, bool)>>,
     /// Go there after the rescan.
     free_next: bool,
-    /// The files of models that failed their check here, for each purpose.
-    /// Setup doesn't choose them again.
-    failed: Vec<(Purpose, String)>,
 }
 
 impl Drop for Setup {
@@ -261,7 +258,6 @@ impl App {
             downloaded: None,
             freeing: None,
             free_next: false,
-            failed: Vec::new(),
         });
     }
 
@@ -322,10 +318,11 @@ impl App {
                         Err(error) => setup.error = Some(error),
                     }
                 }
-                Event::Failed { file, message } => {
+                Event::Failed { candidate, message } => {
                     setup.working = false;
-                    if let Some(file) = file {
-                        setup.failed.push((setup.purpose, file));
+                    // Setup saved it for the next scan; this one is still open.
+                    if let Some(scan) = &mut setup.scan {
+                        Arc::make_mut(scan).note_failed(&candidate, setup.purpose);
                     }
                     setup.error = Some(setup.move_on(message));
                 }
@@ -413,7 +410,7 @@ impl App {
                     match first_run::configure(&scan, &candidate, purpose, &token, report).await {
                         Ok(verified) => Event::Finished(Ok(Box::new(verified))),
                         Err(error) if error.is::<first_run::ModelFailed>() => Event::Failed {
-                            file: candidate.file_name().map(str::to_owned),
+                            candidate: Box::new(candidate),
                             message: format!("{error:#}"),
                         },
                         Err(error) => Event::Finished(Err(format!("{error:#}"))),
@@ -435,7 +432,6 @@ impl App {
             if let Some(again) = &mut self.model_setup {
                 again.purpose = setup.purpose;
                 again.downloaded = setup.downloaded.take();
-                again.failed = std::mem::take(&mut setup.failed);
             }
         } else if action == Some(Choice::Free) && setup.downloaded.is_some() {
             // The list doesn't have the downloaded file yet.
@@ -444,7 +440,6 @@ impl App {
                 again.purpose = setup.purpose;
                 again.downloaded = setup.downloaded.take();
                 again.free_next = true;
-                again.failed = std::mem::take(&mut setup.failed);
             }
         } else {
             self.model_setup = Some(setup);
@@ -481,20 +476,11 @@ impl Setup {
             scan.unfinished(candidate)
                 && matches!(scan.obstacle(candidate), None | Some(Obstacle::Memory(_)))
         };
-        let fresh = |candidate: &Candidate| !self.failed(candidate);
+        let fresh = |candidate: &Candidate| !scan.failed(candidate, self.purpose);
         let first = |good: &dyn Fn(&Candidate) -> bool| self.choices.iter().position(good);
         self.selected = first(&|c| go_on(c) && fresh(c))
             .or_else(|| first(&fresh))
             .unwrap_or(0);
-    }
-
-    /// True if the model failed its check here, for this purpose.
-    fn failed(&self, candidate: &Candidate) -> bool {
-        candidate.file_name().is_some_and(|file| {
-            let same =
-                |(purpose, failed): &(Purpose, String)| *purpose == self.purpose && failed == file;
-            self.failed.iter().any(same)
-        })
     }
 
     /// After a model failed its check: selects the next one that runs now,
@@ -503,7 +489,7 @@ impl Setup {
         let Some(scan) = self.scan.clone() else {
             return failure;
         };
-        let runs = |c: &Candidate| !self.failed(c) && scan.problem(c).is_none();
+        let runs = |c: &Candidate| !scan.failed(c, self.purpose) && scan.problem(c).is_none();
         let Some(next) = self.choices.iter().position(runs) else {
             return failure;
         };
@@ -842,7 +828,11 @@ impl Setup {
                 let choices: Vec<_> = choices
                     .map(|(i, candidate)| (i, candidate, scan.obstacle(candidate)))
                     .collect();
-                let failed: Vec<_> = self.choices.iter().map(|c| self.failed(c)).collect();
+                let failed: Vec<_> = self
+                    .choices
+                    .iter()
+                    .map(|c| scan.failed(c, self.purpose))
+                    .collect();
                 // Not in the order of the list: a file you chose comes last there.
                 for group in Group::ALL {
                     let members = choices
@@ -881,7 +871,7 @@ impl Setup {
             if let Some((kinds, explained)) = kinds(candidate) {
                 ui.weak(kinds).on_hover_text(explained);
             }
-            if self.failed(candidate) {
+            if scan.failed(candidate, self.purpose) {
                 ui.label("It failed its check here. Testing it again may go the same way.");
             } else if scan.unfinished(candidate) {
                 ui.label("You downloaded this model. It still has to pass its test.");
@@ -1153,7 +1143,7 @@ mod tests {
         let setup = h.state_mut().model_setup.as_mut().unwrap();
         setup.working = true;
         let failed = Event::Failed {
-            file: Some(file.clone()),
+            candidate: Box::new(first.clone()),
             message: failure.into(),
         };
         setup.tx.send(failed).unwrap();
@@ -1197,22 +1187,19 @@ mod tests {
         frames(&mut h, 2);
 
         // Only for what it failed: coding is another check.
+        assert!(scan.failed(&first, Purpose::Chat));
+        assert!(!scan.failed(&first, Purpose::Coding));
+        // Choosing again, as a later start of Anvil does with what setup saved,
+        // passes it by.
         let setup = h.state_mut().model_setup.as_mut().unwrap();
         setup.purpose = Purpose::Coding;
         setup.choose_from(&scan);
-        assert!(!setup.choices.iter().any(|c| setup.failed(c)));
         setup.purpose = Purpose::Chat;
         setup.choose_from(&scan);
         assert_ne!(
             setup.choices[setup.selected].file_name(),
             Some(file.as_str())
         );
-
-        // A rescan remembers it.
-        h.get_by_label("Rescan computer").click();
-        frames(&mut h, 1);
-        let setup = h.state().model_setup.as_ref().unwrap();
-        assert_eq!(setup.failed, [(Purpose::Chat, file)]);
     }
 
     #[test]
