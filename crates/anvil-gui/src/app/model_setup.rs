@@ -18,6 +18,11 @@ enum Event {
     /// The file of a model that's here now, but not tested.
     Downloaded(PathBuf),
     Finished(Result<Box<Verified>, String>),
+    /// The model was tested and didn't pass (`ModelFailed`): another may.
+    Failed {
+        file: Option<String>,
+        message: String,
+    },
 }
 
 pub(super) struct Setup {
@@ -40,6 +45,9 @@ pub(super) struct Setup {
     freeing: Option<Vec<(OpenApp, bool)>>,
     /// Go there after the rescan.
     free_next: bool,
+    /// The files of models that failed their check here, for each purpose.
+    /// Setup doesn't choose them again.
+    failed: Vec<(Purpose, String)>,
 }
 
 impl Drop for Setup {
@@ -253,6 +261,7 @@ impl App {
             downloaded: None,
             freeing: None,
             free_next: false,
+            failed: Vec::new(),
         });
     }
 
@@ -312,6 +321,13 @@ impl App {
                         }
                         Err(error) => setup.error = Some(error),
                     }
+                }
+                Event::Failed { file, message } => {
+                    setup.working = false;
+                    if let Some(file) = file {
+                        setup.failed.push((setup.purpose, file));
+                    }
+                    setup.error = Some(setup.move_on(message));
                 }
             }
         }
@@ -394,9 +410,14 @@ impl App {
                         Err(error) => Event::Finished(Err(format!("{error:#}"))),
                     }
                 } else {
-                    let result =
-                        first_run::configure(&scan, &candidate, purpose, &token, report).await;
-                    Event::Finished(result.map(Box::new).map_err(|e| format!("{e:#}")))
+                    match first_run::configure(&scan, &candidate, purpose, &token, report).await {
+                        Ok(verified) => Event::Finished(Ok(Box::new(verified))),
+                        Err(error) if error.is::<first_run::ModelFailed>() => Event::Failed {
+                            file: candidate.file_name().map(str::to_owned),
+                            message: format!("{error:#}"),
+                        },
+                        Err(error) => Event::Finished(Err(format!("{error:#}"))),
+                    }
                 };
                 let _ = tx.send(finished);
                 ctx.request_repaint();
@@ -414,6 +435,7 @@ impl App {
             if let Some(again) = &mut self.model_setup {
                 again.purpose = setup.purpose;
                 again.downloaded = setup.downloaded.take();
+                again.failed = std::mem::take(&mut setup.failed);
             }
         } else if action == Some(Choice::Free) && setup.downloaded.is_some() {
             // The list doesn't have the downloaded file yet.
@@ -422,6 +444,7 @@ impl App {
                 again.purpose = setup.purpose;
                 again.downloaded = setup.downloaded.take();
                 again.free_next = true;
+                again.failed = std::mem::take(&mut setup.failed);
             }
         } else {
             self.model_setup = Some(setup);
@@ -458,7 +481,45 @@ impl Setup {
             scan.unfinished(candidate)
                 && matches!(scan.obstacle(candidate), None | Some(Obstacle::Memory(_)))
         };
-        self.selected = self.choices.iter().position(go_on).unwrap_or(0);
+        let fresh = |candidate: &Candidate| !self.failed(candidate);
+        let first = |good: &dyn Fn(&Candidate) -> bool| self.choices.iter().position(good);
+        self.selected = first(&|c| go_on(c) && fresh(c))
+            .or_else(|| first(&fresh))
+            .unwrap_or(0);
+    }
+
+    /// True if the model failed its check here, for this purpose.
+    fn failed(&self, candidate: &Candidate) -> bool {
+        candidate.file_name().is_some_and(|file| {
+            let same =
+                |(purpose, failed): &(Purpose, String)| *purpose == self.purpose && failed == file;
+            self.failed.iter().any(same)
+        })
+    }
+
+    /// After a model failed its check: selects the next one that runs now,
+    /// and says so beside why. Nothing starts until you choose it.
+    fn move_on(&mut self, failure: String) -> String {
+        let Some(scan) = self.scan.clone() else {
+            return failure;
+        };
+        let runs = |c: &Candidate| !self.failed(c) && scan.problem(c).is_none();
+        let Some(next) = self.choices.iter().position(runs) else {
+            return failure;
+        };
+        self.selected = next;
+        let candidate = &self.choices[next];
+        let bytes = scan.download_bytes(candidate);
+        let (what, button) = if bytes > 0 {
+            (format!("a {} download", size(bytes)), "Download and test")
+        } else {
+            ("already on this computer".into(), "Test model")
+        };
+        format!(
+            "{failure}\n\nThe next model that runs here is selected: {} ({what}). {button} \
+             tries it.",
+            candidate.name()
+        )
     }
 
     /// Shows the open apps, unless the model has the memory it needs.
@@ -781,6 +842,7 @@ impl Setup {
                 let choices: Vec<_> = choices
                     .map(|(i, candidate)| (i, candidate, scan.obstacle(candidate)))
                     .collect();
+                let failed: Vec<_> = self.choices.iter().map(|c| self.failed(c)).collect();
                 // Not in the order of the list: a file you chose comes last there.
                 for group in Group::ALL {
                     let members = choices
@@ -791,11 +853,15 @@ impl Setup {
                             ui.add_space(6.0);
                             widgets::section(ui, group.title());
                         }
+                        let note = if failed[i] {
+                            "Failed its check here".into()
+                        } else {
+                            note(candidate, obstacle)
+                        };
                         let label = format!(
-                            "{}  ·  {}  ·  {}",
+                            "{}  ·  {}  ·  {note}",
                             candidate.name(),
                             size(candidate.bytes()),
-                            note(candidate, obstacle)
                         );
                         if ui.selectable_value(&mut self.selected, i, label).changed() {
                             self.error = None;
@@ -815,7 +881,9 @@ impl Setup {
             if let Some((kinds, explained)) = kinds(candidate) {
                 ui.weak(kinds).on_hover_text(explained);
             }
-            if scan.unfinished(candidate) {
+            if self.failed(candidate) {
+                ui.label("It failed its check here. Testing it again may go the same way.");
+            } else if scan.unfinished(candidate) {
                 ui.label("You downloaded this model. It still has to pass its test.");
             }
             let rating = scan.rating(candidate, self.purpose);
@@ -1059,6 +1127,92 @@ mod tests {
         assert_ne!(setup.selected, 0);
         assert_eq!(setup.choices[setup.selected].name(), "mine");
         h.get_by_label_contains("You downloaded this model");
+    }
+
+    #[test]
+    fn after_a_model_fails_its_check_the_next_one_is_offered() {
+        let project = tempfile::tempdir().unwrap();
+        let mut h = demo(project.path());
+        // The list that comes with Anvil, on a laptop with room for several.
+        let mut scan = Assessment::scan(project.path().into(), None, false).unwrap();
+        (scan.ram, scan.available, scan.vram) = (18 * GIB, 8 * GIB, 0);
+        (scan.disk, scan.installed_runtime) = (200 * GIB, None);
+        scan.local.clear();
+        let ctx = h.ctx.clone();
+        h.state_mut().open_model_setup(&ctx);
+        let setup = h.state_mut().model_setup.as_mut().unwrap();
+        (setup.tx, setup.rx) = mpsc::channel();
+        setup.tx.send(Event::Scanned(Ok(Arc::new(scan)))).unwrap();
+        frames(&mut h, 4);
+        let setup = h.state().model_setup.as_ref().unwrap();
+        let first = setup.choices[setup.selected].clone();
+        let file = first.file_name().unwrap().to_owned();
+
+        let failure = "Model setup failed: The model did not answer a simple question \
+                       correctly. Try a smaller model or another model for this purpose.";
+        let setup = h.state_mut().model_setup.as_mut().unwrap();
+        setup.working = true;
+        let failed = Event::Failed {
+            file: Some(file.clone()),
+            message: failure.into(),
+        };
+        setup.tx.send(failed).unwrap();
+        frames(&mut h, 4);
+        picture(&mut h, "setup-next-model");
+        let setup = h.state().model_setup.as_ref().unwrap();
+        let next = &setup.choices[setup.selected];
+        let scan = setup.scan.clone().unwrap();
+        assert_ne!(next.file_name(), Some(file.as_str()));
+        assert!(scan.problem(next).is_none());
+        // Why, what comes next, and that it waits for you.
+        h.get_by_label_contains("did not answer a simple question correctly");
+        h.get_by_label_contains(&format!(
+            "The next model that runs here is selected: {}",
+            next.name()
+        ));
+        assert!(
+            !h.get_by_label("Download and test")
+                .accesskit_node()
+                .is_disabled()
+        );
+        assert!(!h.state().model_setup.as_ref().unwrap().working);
+
+        // In the list it's marked, and choosing it again says how it went.
+        let setup = h.state_mut().model_setup.as_mut().unwrap();
+        setup.selected = setup
+            .choices
+            .iter()
+            .position(|c| c.file_name() == Some(&file))
+            .unwrap();
+        frames(&mut h, 4);
+        h.get_by_label_contains("It failed its check here");
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model to set up")
+            .click();
+        frames(&mut h, 4);
+        let name = format!("{}  ·  ", first.name());
+        let row = h.get_by_label_contains(&name);
+        let row = row.accesskit_node().label().unwrap_or_default();
+        assert!(row.ends_with("Failed its check here"), "{row}");
+        h.key_press(egui::Key::Escape);
+        frames(&mut h, 2);
+
+        // Only for what it failed: coding is another check.
+        let setup = h.state_mut().model_setup.as_mut().unwrap();
+        setup.purpose = Purpose::Coding;
+        setup.choose_from(&scan);
+        assert!(!setup.choices.iter().any(|c| setup.failed(c)));
+        setup.purpose = Purpose::Chat;
+        setup.choose_from(&scan);
+        assert_ne!(
+            setup.choices[setup.selected].file_name(),
+            Some(file.as_str())
+        );
+
+        // A rescan remembers it.
+        h.get_by_label("Rescan computer").click();
+        frames(&mut h, 1);
+        let setup = h.state().model_setup.as_ref().unwrap();
+        assert_eq!(setup.failed, [(Purpose::Chat, file)]);
     }
 
     #[test]

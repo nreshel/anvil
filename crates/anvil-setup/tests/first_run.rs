@@ -1,13 +1,14 @@
 #![cfg(feature = "desktop")]
 
 use anvil_llm::CancellationToken;
-use anvil_setup::first_run::{Assessment, Candidate, Purpose, Verified, configure};
+use anvil_setup::first_run::{Assessment, Candidate, ModelFailed, Purpose, Verified, configure};
 use anyhow::{Context, Result};
 use std::path::Path;
 
 /// How many of the smallest models to try. The list changes every day, and a
 /// small model that's new on it may fail setup's own check: then the test is
-/// about setup, not about that model.
+/// about setup, not about that model. Anything else that goes wrong (the
+/// download, llama.cpp) fails the test at once.
 const TRIES: usize = 3;
 
 #[tokio::test]
@@ -35,10 +36,11 @@ async fn installs_tests_and_reuses_one_model_for_both_purposes() -> Result<()> {
                 assert!(saved.route.is_some());
                 return Ok(());
             }
-            Err(error) => {
+            Err(error) if error.is::<ModelFailed>() => {
                 println!("{} failed: {error:#}", model.name());
                 failures.push(format!("{}: {error:#}", model.name()));
             }
+            Err(error) => return Err(error),
         }
     }
     anyhow::bail!(

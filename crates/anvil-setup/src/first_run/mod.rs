@@ -28,7 +28,7 @@ pub use computer::{free_disk, has_model, home};
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};
 #[cfg(feature = "desktop")]
-pub use probe::{Verified, configure, download};
+pub use probe::{ModelFailed, Verified, configure, download};
 pub use rank::{Kv, Outlook, Place, Setting};
 use serde::Deserialize;
 pub use speeds::{FEWEST_TOKENS, record_speed};
@@ -243,6 +243,14 @@ impl Candidate {
     }
     pub fn existing(&self) -> bool {
         matches!(self, Self::Existing(_))
+    }
+    /// The name of its file (of a model in parts, the first): the same before
+    /// the download and after it.
+    pub fn file_name(&self) -> Option<&str> {
+        match self {
+            Self::Existing(m) => m.path.file_name()?.to_str(),
+            Self::Download(m) => m.files.first().map(|file| file.name.as_str()),
+        }
     }
     /// True for a mixture of experts: a token reads only a small part of it, so
     /// it's fast for its size.

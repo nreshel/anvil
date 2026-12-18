@@ -650,7 +650,22 @@ pub async fn configure(
     } else {
         ""
     };
-    anyhow::bail!(
-        "Model setup failed: {failure}. Try a smaller model or another model for this purpose.{runtime_hint}"
-    )
+    Err(ModelFailed {
+        failure,
+        runtime_hint,
+    }
+    .into())
+}
+
+/// The model was here, and no way of running it passed its check. That's the
+/// model's doing, or this computer's with it: another model may well pass. Not
+/// for a cancelled setup, a failed download or a slow drive (`SlowLoad`).
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Model setup failed: {failure}. Try a smaller model or another model for this purpose.\
+     {runtime_hint}"
+)]
+pub struct ModelFailed {
+    pub(super) failure: String,
+    pub(super) runtime_hint: &'static str,
 }

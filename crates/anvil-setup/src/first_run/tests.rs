@@ -389,6 +389,33 @@ fn a_model_that_is_here_wins_unless_a_download_is_clearly_better() {
 }
 
 #[test]
+fn a_model_has_one_file_name_before_and_after_its_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.list.models.retain(|model| model.name == "Middle 9B");
+    let download = scan.choices(Purpose::Coding).remove(0);
+    assert_eq!(download.file_name(), Some("Middle 9B-Q4_K_M.gguf"));
+    scan.local = vec![local(dir.path(), "Middle 9B-Q4_K_M", 5.4)];
+    let here = scan.choices(Purpose::Coding).remove(0);
+    assert!(here.existing());
+    assert_eq!(here.file_name(), download.file_name());
+}
+
+#[test]
+fn a_model_that_failed_its_check_says_so_as_before() {
+    let failed = anyhow::Error::from(probe::ModelFailed {
+        failure: "The model did not answer a simple question correctly".into(),
+        runtime_hint: "",
+    });
+    assert!(failed.is::<ModelFailed>());
+    assert_eq!(
+        failed.to_string(),
+        "Model setup failed: The model did not answer a simple question correctly. Try a \
+         smaller model or another model for this purpose."
+    );
+}
+
+#[test]
 fn the_estimate_matches_a_measured_computer() {
     let dir = tempfile::tempdir().unwrap();
     let mut scan = fixture(dir.path());
