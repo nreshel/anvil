@@ -695,6 +695,8 @@ fn the_tool_to_add_a_plugin_is_offered_when_one_is_wanted() {
         ""
     ));
     assert!(wants_a_plugin("I want a plugin that quizzes me", ""));
+    assert!(wants_a_plugin("Design a Grounded plugin that calms me down", ""));
+    assert!(wants_a_plugin("No, add it to Anvil as a bundle", ""));
 }
 
 /// The everyday assistant, with the clock plugin's tools or none.
