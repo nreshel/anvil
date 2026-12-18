@@ -14,7 +14,7 @@ final class AnvilTests: XCTestCase {
     func testAnIPhoneIsOfferedModelsThatFit() throws {
         let iphone = DeviceInfo(
             name: "iPhone", chip: "iPhone17,1", ram: 8 << 30, available: 6 << 30,
-            disk: 64 << 30, memorySpeed: 60e9
+            disk: 64 << 30, memorySpeed: 60e9, engine: "Anvil 0.1.0 (1)"
         )
         let found = try recommend(device: iphone, folder: try folder().path, list: nil, purpose: .chat)
         let best = try XCTUnwrap(found.models.first)
@@ -212,6 +212,28 @@ final class AnvilTests: XCTestCase {
         for left in ["damaged.json", "damaged.json.checking", "whole.json.checking"] {
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(left).path), left)
         }
+    }
+
+    /// Before you use a model, it answers a simple question, as setup has it
+    /// do on a computer. SmolLM2 135M is too small for the list, so it may
+    /// pass or fail: either way it finishes, and a check you stop says so.
+    func testAModelIsCheckedBeforeYouUseIt() throws {
+        guard let path = ProcessInfo.processInfo.environment["ANVIL_TEST_MODEL"] else {
+            throw XCTSkip("Set ANVIL_TEST_MODEL to a small GGUF model")
+        }
+        let model = try Model.load(path: path, settings: LoadSettings(context: 2048, cacheBits: 8))
+        let stopped = Stop()
+        stopped.stop()
+        let engine = Device.engine
+        XCTAssertEqual(
+            try model.check(purpose: .chat, instructions: "You are a helpful assistant.", engine: engine, stop: stopped),
+            .stopped
+        )
+        let checked = try model.check(
+            purpose: .chat, instructions: "You are a helpful assistant.", engine: engine, stop: Stop()
+        )
+        XCTAssertNotEqual(checked, .stopped)
+        print("The check on the simulator: \(checked)")
     }
 
     /// With a real model: CI downloads SmolLM2 135M and passes its path as

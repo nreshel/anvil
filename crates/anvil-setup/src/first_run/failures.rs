@@ -2,7 +2,6 @@
 //! runs of Anvil. Setup doesn't choose one of them again by itself, but you
 //! still can: one that passes later is taken off the list.
 
-#[cfg(feature = "desktop")]
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -13,7 +12,6 @@ use super::Purpose;
 /// Where they're kept, in Anvil's folder.
 const FILE: &str = "failed-checks.json";
 /// Only the latest are kept.
-#[cfg(feature = "desktop")]
 const KEPT: usize = 100;
 
 /// One model that failed, for one purpose.
@@ -43,7 +41,6 @@ pub(super) fn read(root: &Path) -> Vec<Failure> {
 }
 
 /// Notes that a model failed.
-#[cfg(feature = "desktop")]
 pub(super) fn record(root: &Path, failure: Failure) -> Result<()> {
     let mut failures = read(root);
     failures.retain(|old| *old != failure);
@@ -54,7 +51,6 @@ pub(super) fn record(root: &Path, failure: Failure) -> Result<()> {
 }
 
 /// Forgets that a model failed for `purpose`: it passed.
-#[cfg(feature = "desktop")]
 pub(super) fn clear(root: &Path, file: &str, purpose: Purpose) -> Result<()> {
     let mut failures = read(root);
     let before = failures.len();
@@ -65,7 +61,29 @@ pub(super) fn clear(root: &Path, file: &str, purpose: Purpose) -> Result<()> {
     write(root, failures)
 }
 
-#[cfg(feature = "desktop")]
+/// For a phone's app, which runs setup's check itself (`check`): notes how
+/// it went for the model file `file`, run by the app's llama.cpp, `engine`
+/// (`Device::engine`).
+pub fn note_check(
+    root: &Path,
+    file: &str,
+    purpose: Purpose,
+    engine: &str,
+    passed: bool,
+) -> Result<()> {
+    if passed {
+        return clear(root, file, purpose);
+    }
+    record(
+        root,
+        Failure {
+            file: file.to_owned(),
+            purpose,
+            runtime: engine.to_owned(),
+        },
+    )
+}
+
 fn write(root: &Path, failures: Vec<Failure>) -> Result<()> {
     fs::create_dir_all(root)?;
     let path = root.join(FILE);
@@ -78,7 +96,7 @@ fn write(root: &Path, failures: Vec<Failure>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

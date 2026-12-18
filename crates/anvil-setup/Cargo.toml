@@ -6,7 +6,10 @@ edition.workspace = true
 
 [dependencies]
 anvil-config.workspace = true
+# Setup's check of a model, on a computer and on a phone (`first_run::check`).
+anvil-agent.workspace = true
 anvil-llm.workspace = true
+anvil-tools.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -15,8 +18,6 @@ sha2.workspace = true
 tracing.workspace = true
 # The rest only for a computer, where llama-server runs beside Anvil: without
 # `desktop`, this crate is the model list and the tuner, for the phone app.
-anvil-agent = { workspace = true, optional = true }
-anvil-tools = { workspace = true, optional = true }
 # Finds a running llama-server, and how much RAM is free (per-task routing).
 sysinfo = { workspace = true, features = ["gpu", "disk"], optional = true }
 # Portable profile files and atomic installation.
@@ -30,8 +31,6 @@ tracing-subscriber = { workspace = true, optional = true }
 [features]
 default = ["desktop"]
 desktop = [
-    "dep:anvil-agent",
-    "dep:anvil-tools",
     "dep:sysinfo",
     "dep:toml",
     "dep:tempfile",

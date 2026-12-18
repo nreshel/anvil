@@ -71,6 +71,9 @@ pub struct DeviceInfo {
     pub disk: u64,
     /// Bytes per second it reads its memory, if known (`measure_memory_speed`).
     pub memory_speed: Option<f64>,
+    /// The app's version and build. Its llama.cpp comes with it, so a model
+    /// that failed `Model::check` may pass after an update.
+    pub engine: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -134,6 +137,9 @@ pub struct Recommendation {
     pub judges: Vec<String>,
     /// Why it can't run here, if it can't.
     pub problem: Option<String>,
+    /// It failed `Model::check` here for this purpose, with this app's
+    /// llama.cpp. Don't choose it by yourself: it can still be tried.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -197,6 +203,7 @@ pub fn recommend(
         available: device.available,
         disk: device.disk,
         memory_speed: device.memory_speed,
+        engine: device.engine,
     };
     let scan =
         Assessment::device(device, folder.into(), list.as_deref(), &runnable()).map_err(failed)?;
@@ -244,6 +251,7 @@ fn describe(
         points: rating.as_ref().map(|rating| rating.points),
         judges: rating.map(|rating| rating.judges).unwrap_or_default(),
         problem: scan.problem(candidate).map(str::to_owned),
+        failed: scan.failed(candidate, purpose),
     };
     match candidate {
         Candidate::Existing(model) => {
@@ -551,6 +559,22 @@ impl Stop {
     }
 }
 
+/// How `Model::check` went.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Checked {
+    Passed,
+    /// Why, to show. Noted, so `recommend` says so (`Recommendation::failed`).
+    Failed {
+        reason: String,
+    },
+    /// You stopped it: nothing is noted.
+    Stopped,
+}
+
+/// The longest a check may take. A phone writes slower than a computer, whose
+/// check gets 90 seconds.
+const CHECK_LIMIT: Duration = Duration::from_secs(180);
+
 /// A model in memory. Replies are written one at a time.
 #[derive(uniffi::Object)]
 pub struct Model {
@@ -719,7 +743,90 @@ impl Model {
     }
 }
 
+#[uniffi::export]
 impl Model {
+    /// Setup's check, as on a computer: for chat a simple question, asked
+    /// after your `instructions`; for coding a read and an edit with Anvil's
+    /// tools, in a folder of its own. How it went is noted for a model in the
+    /// app's folder, with the app's llama.cpp (`DeviceInfo::engine`), so
+    /// `recommend` knows. Takes seconds for chat, up to a few minutes for coding.
+    pub fn check(
+        &self,
+        purpose: Purpose,
+        instructions: String,
+        engine: String,
+        stop: Arc<Stop>,
+    ) -> Result<Checked, MobileError> {
+        // Thinking comes out of the reply's tokens: as little as it has.
+        let low = self.details().thinking.iter().any(|level| level == "low");
+        let sampling = Sampling {
+            reasoning_effort: low.then(|| "low".to_owned()),
+            ..Sampling::default()
+        };
+        const MAX_TOKENS: u32 = 1024;
+        let asking = first_run::check::Asking {
+            chat: ChatRequest {
+                messages: vec![Message::system(instructions)],
+                max_tokens: Some(MAX_TOKENS),
+                sampling: sampling.clone(),
+                ..ChatRequest::default()
+            },
+            sampling,
+            max_tokens: MAX_TOKENS,
+            strategy: Strategy::Schema,
+            tools: tool_settings(),
+        };
+        let folder = std::env::temp_dir().join(format!(
+            "anvil-check-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&folder).map_err(failed)?;
+        let cancel = &stop.token;
+        // The time limit needs the runtime's clock: made inside it.
+        let checked = runtime()?.block_on(async {
+            let check =
+                first_run::check::check(&self.engine, purpose.into(), asking, &folder, cancel);
+            tokio::time::timeout(CHECK_LIMIT, check).await
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+        if cancel.is_cancelled() {
+            return Ok(Checked::Stopped);
+        }
+        let checked = match checked {
+            Ok(Ok(stats)) => {
+                self.remember_speed(&stats);
+                Checked::Passed
+            }
+            Ok(Err(error)) => Checked::Failed {
+                reason: format!("{error:#}"),
+            },
+            Err(_) => Checked::Failed {
+                reason: format!(
+                    "The model didn't finish the check in {} minutes",
+                    CHECK_LIMIT.as_secs() / 60
+                ),
+            },
+        };
+        if let (Some(folder), Some(file)) = (self.folder(), self.path.file_name()) {
+            let passed = checked == Checked::Passed;
+            let file = file.to_string_lossy();
+            // A note it couldn't keep changes nothing.
+            let _ = first_run::note_check(&folder, &file, purpose.into(), &engine, passed);
+        }
+        Ok(checked)
+    }
+}
+
+impl Model {
+    /// The app's folder, if the model is in its `models`: those are the ones
+    /// `recommend` knows.
+    fn folder(&self) -> Option<PathBuf> {
+        let models = self.path.parent()?;
+        let folder = models.parent().filter(|_| models.ends_with("models"))?;
+        Some(folder.to_owned())
+    }
+
     /// The reply as the app sees it. None: stopped before it began.
     fn finished(&self, answered: Option<ChatResponse>) -> Reply {
         let Some(response) = answered else {
@@ -760,15 +867,12 @@ impl Model {
     /// model in the app's own folder (`models` in it): those are the ones
     /// `recommend` knows.
     fn remember_speed(&self, stats: &anvil_llm::Stats) {
-        let Some(models) = self.path.parent() else {
-            return;
-        };
-        let Some(folder) = models.parent().filter(|_| models.ends_with("models")) else {
+        let Some(folder) = self.folder() else {
             return;
         };
         if let (Some(tokens), Some(speed)) = (stats.generated_tokens, stats.tokens_per_second) {
             // A note it couldn't keep changes nothing.
-            let _ = first_run::record_speed(folder, &self.path, tokens, speed);
+            let _ = first_run::record_speed(&folder, &self.path, tokens, speed);
         }
     }
 }
@@ -1382,7 +1486,48 @@ mod tests {
             available: (available * GIB as f64) as u64,
             disk: 64 * GIB,
             memory_speed: Some(60e9),
+            engine: "Anvil 0.1.0 (1)".into(),
         }
+    }
+
+    /// ANVIL_TEST_MODEL: a small GGUF model. It may pass or fail: what's
+    /// tested is that `recommend` then says what the check said.
+    #[test]
+    #[ignore = "runs a model: set ANVIL_TEST_MODEL to a small GGUF file"]
+    fn how_a_check_went_is_noted_for_the_recommendations() {
+        let Some(model) = std::env::var_os("ANVIL_TEST_MODEL") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        let path = models.join(Path::new(&model).file_name().unwrap());
+        std::fs::copy(&model, &path).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let settings = LoadSettings {
+            context: 4096,
+            cache_bits: 8,
+        };
+        let loaded = Model::load(path.clone(), settings).unwrap();
+        let instructions = "You are Anvil, a helpful assistant. Answer clearly and briefly.";
+        let device = iphone(6.0);
+        let checked = loaded
+            .check(
+                Purpose::Chat,
+                instructions.into(),
+                device.engine.clone(),
+                Stop::new(),
+            )
+            .unwrap();
+        println!("{checked:?}");
+        assert_ne!(checked, Checked::Stopped);
+        let folder = dir.path().to_string_lossy().into_owned();
+        let found = recommend(device, folder.clone(), None, Purpose::Chat).unwrap();
+        let here = found.models.iter().find(|m| m.path == path).unwrap();
+        assert_eq!(here.failed, checked != Checked::Passed);
+        // Only for chat.
+        let found = recommend(iphone(6.0), folder, None, Purpose::Coding).unwrap();
+        assert!(!found.models.iter().find(|m| m.path == path).unwrap().failed);
     }
 
     #[test]

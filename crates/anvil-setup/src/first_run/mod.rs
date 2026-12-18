@@ -3,6 +3,7 @@
 //! On a computer, `Assessment::scan` finds out what it has, and llama-server runs
 //! the model (`install`, `probe`). A phone tells its own (`Assessment::device`),
 //! and its app runs the model itself: only the list and the tuner are shared.
+pub mod check;
 #[cfg(feature = "desktop")]
 mod computer;
 #[cfg(test)]
@@ -26,6 +27,7 @@ use anvil_config::{BackendKind, Config};
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "desktop")]
 pub use computer::{free_disk, has_model, home};
+pub use failures::note_check;
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};
 #[cfg(feature = "desktop")]
@@ -324,6 +326,8 @@ pub struct Assessment {
     correction: f64,
     /// The models that failed their check here (`failures`).
     failed: Vec<failures::Failure>,
+    /// A phone's llama.cpp, which is in its app (`Device::engine`).
+    engine: String,
     pub disk: u64,
     pub local: Vec<Local>,
     list: List,
@@ -353,6 +357,9 @@ pub struct Device {
     pub available: u64,
     /// Free space where models are kept.
     pub disk: u64,
+    /// The llama.cpp built into the app, such as its version and build: a
+    /// model that failed setup's check may pass with another (`failures`).
+    pub engine: String,
     /// How fast it reads its memory, in bytes per second, if the app knows.
     /// Otherwise measured.
     pub memory_speed: Option<f64>,
@@ -427,8 +434,8 @@ impl Assessment {
             ram_speed,
             measured: BTreeMap::new(),
             correction: 1.0,
-            // A phone's app runs no check of its own: there are none.
             failed: failures::read(&root),
+            engine: device.engine,
             disk: device.disk,
             local,
             list,
@@ -551,7 +558,7 @@ impl Assessment {
         match (self.selected_runtime(c), &self.runtime) {
             (Some(path), _) => path.display().to_string(),
             (None, Some(ours)) => ours.name.clone(),
-            (None, None) => String::new(),
+            (None, None) => self.engine.clone(),
         }
     }
     /// True if the model failed its check here for `purpose`, with the same

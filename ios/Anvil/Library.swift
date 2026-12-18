@@ -22,6 +22,12 @@ final class Library {
     var inFlight: [String: UInt64] = [:]
     /// The model being loaded.
     var loading: String?
+    /// The model being checked after it loaded, as setup does on a computer.
+    var checking: String?
+    /// What stops the check.
+    private var checkStop: Stop?
+    /// After a model failed its check: the path of the one to try next.
+    var next: String?
     /// Model files of yours on their way in, by name.
     var copying: String?
     let chat = ChatSession()
@@ -30,6 +36,8 @@ final class Library {
     var models: URL { Folders.models }
     private var list: URL { folder.appendingPathComponent("model-list.json") }
     private static let lastModel = "lastModel"
+    /// The models that passed their check: purpose, file and app version.
+    private static let passed = "passedChecks"
 
     init() {
         var models = Folders.models
@@ -54,7 +62,7 @@ final class Library {
         await retune()
         if let last = UserDefaults.standard.string(forKey: Self.lastModel),
            let model = recommendations.first(where: { $0.path == last && $0.onDevice }),
-           model.problem == nil {
+           model.problem == nil, !model.failed {
             await load(model)
         }
         await refreshList()
@@ -178,21 +186,89 @@ final class Library {
     }
 
     /// Loads a downloaded model, with the settings the tuner chose for it.
-    func load(_ model: Recommendation) async {
+    /// `checking`: first check it, as setup does on a computer, unless it
+    /// passed here before. One that fails isn't used, and the next one that
+    /// suits this device is named.
+    func load(_ model: Recommendation, checking: Bool = false) async {
         chat.unload()
         loading = model.name
         error = nil
-        defer { loading = nil }
+        next = nil
+        defer {
+            loading = nil
+            self.checking = nil
+            checkStop = nil
+        }
         let (path, settings) = (model.path, model.settings)
         do {
             let loaded = try await Task.detached(priority: .userInitiated) {
                 try Model.load(path: path, settings: settings)
             }.value
+            if checking && !passed(model) {
+                self.checking = model.name
+                let stop = Stop()
+                checkStop = stop
+                let (purpose, instructions) = (purpose, chat.instructions)
+                let engine = device?.engine ?? Device.engine
+                let checked = try await Task.detached(priority: .userInitiated) {
+                    try loaded.check(purpose: purpose, instructions: instructions, engine: engine, stop: stop)
+                }.value
+                switch checked {
+                case .passed:
+                    var list = UserDefaults.standard.stringArray(forKey: Self.passed) ?? []
+                    list.append(passKey(model))
+                    UserDefaults.standard.set(Array(list.suffix(100)), forKey: Self.passed)
+                case .failed(let reason):
+                    // The check noted it: the list now says so.
+                    await retune()
+                    moveOn(from: model, because: reason)
+                    return
+                case .stopped:
+                    return
+                }
+            }
             chat.use(loaded, named: model.name)
             UserDefaults.standard.set(model.path, forKey: Self.lastModel)
         } catch {
             self.error = message(error)
         }
+    }
+
+    /// Stops the check: the model isn't used.
+    func stopChecking() {
+        checkStop?.stop()
+    }
+
+    /// The model that suits this device best and hasn't failed its check:
+    /// the one to try after `next`, or the best fit.
+    var bestFit: String? {
+        next ?? recommendations.first { !$0.failed && $0.problem == nil }?.path
+    }
+
+    /// Says why `model` isn't used, and which one to try next. Nothing starts
+    /// until you choose it.
+    private func moveOn(from model: Recommendation, because reason: String) {
+        let next = recommendations.first { !$0.failed && $0.problem == nil && $0.path != model.path }
+        self.next = next?.path
+        var text = "\(model.name) didn't pass its check here: \(reason)."
+        if let next {
+            let how = next.onDevice ? "It's already here" : "It's a \(next.downloadBytes.bytes) download"
+            text += " Next to try: \(next.name). \(how)."
+        }
+        error = text
+    }
+
+    /// True if `model` passed its check here for this purpose, with this
+    /// version of Anvil, so it needn't be checked again.
+    private func passed(_ model: Recommendation) -> Bool {
+        let list = UserDefaults.standard.stringArray(forKey: Self.passed) ?? []
+        return !model.failed && list.contains(passKey(model))
+    }
+
+    private func passKey(_ model: Recommendation) -> String {
+        let file = URL(fileURLWithPath: model.path).lastPathComponent
+        let engine = device?.engine ?? Device.engine
+        return "\(purpose == .chat ? "chat" : "coding")|\(file)|\(engine)"
     }
 
     func delete(_ model: Recommendation) async {

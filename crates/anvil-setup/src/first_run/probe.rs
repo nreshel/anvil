@@ -5,12 +5,8 @@ use std::time::Duration;
 use super::*;
 use crate::models::{Host, Machine, free_ram};
 use crate::{Build, client_for, profile_strategy, sampling_for, tool_settings};
-use anvil_agent::Action;
 use anvil_config::{RouteConfig, StructuredOutput};
-use anvil_llm::{
-    CancellationToken, ChatRequest, LlmError, Message, Stats, StructuredError, chat_json,
-};
-use anvil_tools::{ToolCall, Toolbox};
+use anvil_llm::{CancellationToken, LlmError, Message, Stats, StructuredError};
 use sysinfo::System;
 
 pub struct Verified {
@@ -305,54 +301,17 @@ impl Drop for Server {
 async fn exercise(config: &Config, purpose: Purpose, cancel: &CancellationToken) -> Result<Stats> {
     let (_, profile) = config.profile(None)?;
     let client = client_for(profile)?;
-    if purpose == Purpose::Chat {
-        let request = crate::conversation_request(
-            profile,
-            config.agent.reply_max_tokens,
-            vec![Message::user(
-                "What color is the clear daytime sky on Earth? Answer in one word.",
-            )],
-        )?;
-        let reply = anvil_llm::Backend::chat(&client, &request, cancel, &mut |_| {}).await?;
-        ensure!(
-            reply.content.to_lowercase().contains("blue"),
-            "The model did not answer a simple question correctly"
-        );
-        return Ok(reply.stats);
-    }
-    let fixture = tempfile::tempdir()?;
-    let toolbox = Toolbox::new(fixture.path(), tool_settings(&config.tools, Build::Main))?;
-    let path = fixture.path().join("sum.py");
-    fs::write(&path, "def add(a, b):\n    return a - b\n")?;
-    let mut request = ChatRequest {
-        messages: vec![
-            Message::system("Use exactly one Anvil tool per reply."),
-            Message::user("Read sum.py using read_file so you can fix the addition bug."),
-        ],
+    // The question goes at its end.
+    let chat = crate::conversation_request(profile, config.agent.reply_max_tokens, Vec::new())?;
+    let asking = check::Asking {
+        chat,
         sampling: sampling_for(profile, None, None, None)?,
-        // Reasoning counts too, so a short limit would fail a good model.
-        max_tokens: Some(config.agent.reply_max_tokens),
-        ..Default::default()
+        max_tokens: config.agent.reply_max_tokens,
+        strategy: profile_strategy(profile),
+        tools: tool_settings(&config.tools, Build::Main),
     };
-    let strategy = profile_strategy(profile);
-    let read = chat_json::<Action, _>(&client, &request, strategy, cancel, &mut |_| {}).await?;
-    let Action::Tool(call @ ToolCall::ReadFile { .. }) = read.value else {
-        anyhow::bail!("Coding check: model did not choose read_file");
-    };
-    // A wrong path ends here: the toolbox stays inside the temporary project.
-    let output = toolbox.run(&call, cancel).await?;
-    request.messages.push(Message::assistant(read.json));
-    request.messages.push(Message::user(format!("Tool result:\n{}\nUse edit on sum.py to replace a - b with a + b. Preserve the rest of the file.",output.text)));
-    let edit = chat_json::<Action, _>(&client, &request, strategy, cancel, &mut |_| {}).await?;
-    let Action::Tool(call @ ToolCall::Edit { .. }) = edit.value else {
-        anyhow::bail!("Coding check: model did not choose edit");
-    };
-    toolbox.run(&call, cancel).await?;
-    ensure!(
-        fs::read_to_string(path)?.trim_end() == "def add(a, b):\n    return a + b",
-        "Coding check: edit did not pass the fixture check"
-    );
-    Ok(edit.response.stats)
+    let fixture = tempfile::tempdir()?;
+    check::check(&client, purpose, asking, fixture.path(), cancel).await
 }
 
 /// How fast it writes a longer reply, in tokens per second. The answers in

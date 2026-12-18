@@ -60,6 +60,7 @@ fn fixture(dir: &Path) -> Assessment {
         measured: BTreeMap::new(),
         correction: 1.0,
         failed: Vec::new(),
+        engine: String::new(),
         disk: 25 * GIB,
         installed_runtime: None,
         installed_is_current: true,
