@@ -334,6 +334,9 @@ final class AnvilTests: XCTestCase {
         print("The assistant on the simulator: \(answer.text)")
 
         // Ask, as Developer mode does: it reads the project and changes nothing.
+        // A 135M model takes different steps each time, and may read until the
+        // conversation outgrows the 2048-token context: old results are then
+        // left out, and it still ends with what it found, not an error.
         let project = try folder()
         let code = "def greet(name):\n    return 'Hello ' + name\n"
         try code.write(to: project.appendingPathComponent("greet.py"), atomically: true, encoding: .utf8)
@@ -358,8 +361,10 @@ final class AnvilTests: XCTestCase {
             options: WorkOptions(thinking: nil, web: nil, edits: false, attachments: []),
             listener: steps, stop: Stop()
         )
+        print("Ask on the simulator: \(work.finish) \(steps.steps) \(work.summary)")
+        XCTAssertNotEqual(work.finish, .stopped)
+        XCTAssertFalse(work.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         XCTAssertTrue(work.changes.isEmpty)
         XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("greet.py"), encoding: .utf8), code)
-        print("Ask on the simulator: \(steps.steps) \(work.summary)")
     }
 }

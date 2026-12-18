@@ -117,10 +117,11 @@ pub enum Pending {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Budget {
     pub system: usize,
-    /// Web search and the plugins' tools.
+    /// The tools' schema, sent with every step: Anvil's own, web search
+    /// and the plugins' tools.
     pub tools: usize,
     pub map: usize,
-    /// Pinned files and the task.
+    /// Pinned files, the earlier conversation and the task.
     pub files: usize,
     /// The steps so far (the latest prompt, less the fixed start).
     pub history: usize,
