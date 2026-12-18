@@ -1089,10 +1089,13 @@ async fn work<B: Backend + Sync>(
         ),
         Outcome::Stuck { reason } => (reason, Finish::Other),
     };
-    let summary = if told.text.trim().is_empty() {
-        summary
-    } else {
+    let summary = if !told.text.trim().is_empty() {
         told.text.trim().to_owned()
+    } else if summary.is_empty() && finish != Finish::Stopped {
+        // A done, or a question, with no words in it: still something to show.
+        "It ended without saying what it found.".to_owned()
+    } else {
+        summary
     };
     let stats = told.stats;
     // An edit that failed changed nothing.
@@ -1505,6 +1508,48 @@ mod tests {
         for change in &work.changes {
             let now = std::fs::read_to_string(project.path().join(&change.path)).ok();
             assert_ne!(now, change.before, "{change:?}");
+        }
+    }
+
+    /// Ask with a real model in a 2048-token context, as the iOS test does:
+    /// however many steps it takes, it ends with what it found, not with a
+    /// conversation too long for the model (seen with SmolLM2 135M).
+    #[test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    fn asking_in_a_small_context_ends_with_an_answer() {
+        let path = std::env::var("ANVIL_TEST_MODEL").unwrap();
+        let settings = LoadSettings {
+            context: 2048,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let runs = std::env::var("ANVIL_TEST_RUNS").map_or(1, |n| n.parse().unwrap());
+        for run in 1..=runs {
+            let project = tempfile::tempdir().unwrap();
+            std::fs::write(
+                project.path().join("greet.py"),
+                "def greet(name):\n    return 'Hello ' + name\n",
+            )
+            .unwrap();
+            let steps = Arc::new(Steps::default());
+            let work = model
+                .work(
+                    project.path().to_string_lossy().into(),
+                    "What does greet.py say?".into(),
+                    Vec::new(),
+                    WorkOptions::default(),
+                    Box::new(Arc::clone(&steps)),
+                    Stop::new(),
+                )
+                .unwrap_or_else(|error| panic!("run {run}: {error}"));
+            eprintln!(
+                "run {run}: {:?} {:#?}\n{}",
+                work.finish,
+                steps.1.lines(),
+                work.summary
+            );
+            assert!(work.changes.is_empty());
+            assert!(!work.summary.trim().is_empty(), "run {run}: no summary");
         }
     }
 
@@ -1951,6 +1996,75 @@ mod tests {
         // No plan, no steps: words.
         assert!(steps.1.lines().is_empty());
         assert!(script.0.lock().unwrap().is_empty());
+    }
+
+    /// A model that refuses a conversation longer than its context, as the
+    /// engine does ("the conversation is 2057 tokens, and the model was set
+    /// up for 2048"), counting it as the agent does when it can't count.
+    struct Small(u32, Script);
+
+    impl Backend for Small {
+        fn chat(
+            &self,
+            request: &ChatRequest,
+            cancel: &CancellationToken,
+            on: &mut (dyn FnMut(StreamEvent) + Send),
+        ) -> impl Future<Output = Result<ChatResponse, anvil_llm::LlmError>> + Send {
+            let size: usize = request
+                .messages
+                .iter()
+                // And 4 for each message's role markers, as the agent counts.
+                .map(|message| anvil_llm::estimate_tokens(&message.content) + 4)
+                .sum();
+            let reply = self.1.chat(request, cancel, on);
+            let room = self.0 as usize;
+            async move {
+                if size >= room {
+                    return Err(anvil_llm::LlmError::Server(format!(
+                        "the conversation is {size} tokens, and the model was set up for {room}"
+                    )));
+                }
+                reply.await
+            }
+        }
+    }
+
+    /// Ask in a 2048-token context, reading a long file again and again, as
+    /// SmolLM2 135M did in the iOS test: it ends with its answer.
+    #[test]
+    fn asking_in_a_small_context_stays_within_it() {
+        let script = Script(std::sync::Mutex::new(vec![
+            r#"{"steps": ["read", "answer"]}"#,
+            r#"{"tool": "read_file", "path": "long.py"}"#,
+            r#"{"tool": "read_file", "path": "long.py", "start_line": 2}"#,
+            r#"{"tool": "read_file", "path": "long.py", "start_line": 3}"#,
+            r#"{"tool": "read_file", "path": "long.py", "start_line": 4}"#,
+            r#"{"tool": "read_file", "path": "long.py", "start_line": 5}"#,
+            r#"{"tool": "done", "summary": "It greets."}"#,
+            "It says hello to everyone.",
+        ]));
+        let project = tempfile::tempdir().unwrap();
+        let long: String = (1..=120)
+            .map(|n| format!("def greet_{n}(name):\n    return 'Hello ' + name\n"))
+            .collect();
+        std::fs::write(project.path().join("long.py"), long).unwrap();
+        let steps = Arc::new(Steps::default());
+        let (work, _) = runtime()
+            .unwrap()
+            .block_on(work(
+                &Small(2048, script),
+                2048,
+                project.path(),
+                "What does long.py say?".into(),
+                &[],
+                &WorkOptions::default(),
+                &steps,
+                &CancellationToken::new(),
+            ))
+            .unwrap();
+        assert_eq!(work.finish, Finish::Done);
+        assert_eq!(work.summary, "It says hello to everyone.");
+        assert!(work.changes.is_empty());
     }
 
     #[test]

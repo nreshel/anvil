@@ -328,6 +328,137 @@ async fn old_steps_are_folded_when_the_budget_runs_out() {
     assert!(all.contains(r#""path": "e.txt""#), "{all}");
 }
 
+/// What a request takes of the context, counted as the agent counts it
+/// (the script can't count, so: estimates). The JSON schema `chat_form`
+/// adds to the system prompt is in it.
+fn size(request: &ChatRequest) -> usize {
+    let messages = request.messages.iter();
+    messages
+        .map(|message| {
+            anvil_llm::estimate_tokens(&message.content) + anvil_context::MESSAGE_OVERHEAD
+        })
+        .sum()
+}
+
+/// A small context, as on a phone, and a long file read again and again:
+/// every request fits the budget, the reply's schema and done's answer
+/// included, and the task ends with its answer instead of failing on a
+/// conversation the model can't take (seen with a 2048-token context).
+#[tokio::test]
+async fn a_long_task_stays_within_a_small_context() {
+    let long: String = (1..=100)
+        .map(|n| format!("line {n} of a long file, with words in it\n"))
+        .collect();
+    let files = [("long.txt", long.as_str())];
+    let mut replies = vec![says(PLAN)];
+    for (start, end) in [(1, 100), (1, 50), (51, 100), (2, 99)] {
+        let json = format!(
+            r#"{{"tool": "read_file", "path": "long.txt", "start_line": {start}, "end_line": {end}}}"#
+        );
+        replies.push(says(&json));
+    }
+    replies.push(says(READ_A));
+    replies.push(says(DONE));
+    replies.push(says("It says hello from a."));
+
+    // First with plenty of room, to learn how big the fixed start is.
+    let (roomy, _project) = play_task(
+        "what do the files say?",
+        &files,
+        answering(),
+        replies.clone(),
+        Answers::default(),
+    )
+    .await;
+    assert!(!roomy.log.iter().any(|line| line.starts_with("compacted")));
+
+    // Then with room for the fixed start and less than one whole result.
+    let budget = roomy.fixed_tokens + 400;
+    let tight = Settings {
+        budget_tokens: budget,
+        ..answering()
+    };
+    let (run, _project) = play_task(
+        "what do the files say?",
+        &files,
+        tight,
+        replies,
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(
+        run.outcome,
+        Outcome::Finished {
+            summary: "It says hello from a.".into()
+        },
+        "{:?}",
+        run.log
+    );
+    assert!(
+        run.log.iter().any(|line| line.starts_with("compacted")),
+        "{:?}",
+        run.log
+    );
+    assert_eq!(run.requests.len(), 8);
+    for (n, request) in run.requests.iter().enumerate() {
+        assert!(
+            size(request) <= budget,
+            "request {n}: {} of {budget}",
+            size(request)
+        );
+    }
+    // The newest result went too, rather than overflow: the model is told
+    // the step's short form.
+    let all: Vec<&str> = run.requests[6]
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert!(
+        all.join("\n").contains("Earlier steps, in short"),
+        "{all:?}"
+    );
+}
+
+/// A long chat before the task: only its latest part comes along, so the
+/// fixed start leaves room for the steps.
+#[tokio::test]
+async fn a_long_earlier_conversation_is_cut_to_fit() {
+    let conversation: String = (1..=300)
+        .map(|n| format!("User: question {n}\nAssistant: answer {n}\n"))
+        .collect();
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(vec![says(PLAN), says(DONE)]);
+    let settings = Settings {
+        budget_tokens: 4000,
+        repo_map_tokens: 0,
+        ..settings()
+    };
+    let agent = Agent::new(script, toolbox(project.path()), settings)
+        .with_context(conversation.trim_end().to_string(), String::new());
+    let run = listen(agent, "and now?", requests, Answers::default()).await;
+    assert!(
+        matches!(run.outcome, Outcome::Finished { .. }),
+        "{:?}",
+        run.outcome
+    );
+    // Half the budget: the steps have the other half.
+    assert!(run.fixed_tokens <= 2000, "{}", run.fixed_tokens);
+    let first = &run.requests[0].messages[1].content;
+    assert!(
+        first.starts_with("Earlier conversation, for context only (only its latest part"),
+        "{first}"
+    );
+    assert!(first.contains("Assistant: answer 300\n"), "{first}");
+    assert!(!first.contains("question 1\n"), "{first}");
+    // From the start of a line.
+    let kept = first.split_once(":\n").unwrap().1;
+    assert!(
+        kept.starts_with("User: ") || kept.starts_with("Assistant: "),
+        "{first}"
+    );
+}
+
 #[tokio::test]
 async fn plan_then_steps_until_done() {
     let (run, _project) = play(

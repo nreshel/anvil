@@ -128,6 +128,22 @@ impl<'a, T> Form<'a, T> {
     pub fn read(&self, json: &str) -> Result<T, String> {
         (self.read)(json)
     }
+
+    /// What asking for this form adds to the prompt, for counting it against
+    /// the context. [`Strategy::Schema`]: exactly the text [`chat_form`] adds
+    /// to the system prompt. [`Strategy::Tools`]: the schema, about what the
+    /// server's chat template shows of the tools.
+    pub fn instructions(&self, strategy: Strategy) -> Result<String, StructuredError> {
+        let compact = serde_json::to_string(&self.schema)
+            .map_err(|err| StructuredError::Schema(err.to_string()))?;
+        Ok(match strategy {
+            Strategy::Schema => format!(
+                "Reply with one JSON object that matches this JSON schema, \
+                 and nothing else:\n{compact}"
+            ),
+            Strategy::Tools => compact,
+        })
+    }
 }
 
 /// Sends `request` and returns the reply as a `T`, forced into `T`'s schema.
@@ -166,15 +182,7 @@ pub async fn chat_form<T, B: Backend>(
     let mut request = request.clone();
     let tag = match strategy {
         Strategy::Schema => {
-            let compact = serde_json::to_string(&schema)
-                .map_err(|err| StructuredError::Schema(err.to_string()))?;
-            add_to_system_prompt(
-                &mut request.messages,
-                &format!(
-                    "Reply with one JSON object that matches this JSON schema, \
-                     and nothing else:\n{compact}"
-                ),
-            );
+            add_to_system_prompt(&mut request.messages, &form.instructions(strategy)?);
             request.output = Output::Json { name, schema };
             None
         }
