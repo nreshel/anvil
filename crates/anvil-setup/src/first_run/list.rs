@@ -24,6 +24,10 @@ const PUBLISHERS: [&str; 3] = ["unsloth", "ggml-org", "bartowski"];
 const LARGEST_LIST: u64 = 2 << 20;
 const LARGEST_MODEL: u64 = 150 * GIB;
 const LARGEST_MTP: u64 = 8 * GIB;
+/// Smaller models can't do what Anvil asks: a 270 or 350 million parameter
+/// one doesn't say the sky is blue, nor call a tool. The job leaves them
+/// out as well; this is for lists from before it did.
+const LEAST_PARAMETERS: f64 = 0.5e9;
 /// How long a downloaded list is used before asking for the next one.
 #[cfg(feature = "desktop")]
 const FRESH: Duration = Duration::from_secs(12 * 60 * 60);
@@ -86,6 +90,9 @@ struct Entry {
     revision: String,
     license: String,
     architecture: String,
+    /// Not in the oldest lists.
+    #[serde(default)]
+    parameters: Option<f64>,
     #[serde(flatten)]
     shape: Shape,
     chat: Rating,
@@ -182,7 +189,10 @@ pub(super) fn parse(bytes: &[u8], runnable: &BTreeSet<String>) -> Result<List> {
         .into_iter()
         .filter_map(|entry| {
             let entry: Entry = serde_json::from_value(entry).ok()?;
-            runnable.contains(&entry.architecture).then_some(entry)
+            let big_enough = entry
+                .parameters
+                .is_none_or(|parameters| parameters >= LEAST_PARAMETERS);
+            (big_enough && runnable.contains(&entry.architecture)).then_some(entry)
         })
         .filter_map(checked)
         .collect();
@@ -374,6 +384,18 @@ mod tests {
                 model.name
             );
         }
+    }
+
+    #[test]
+    fn a_model_too_small_to_work_is_left_out() {
+        let sized = |parameters: Option<f64>| {
+            let mut entry = entry();
+            entry["parameters"] = json!(parameters);
+            entry
+        };
+        let found = list(json!([sized(Some(3.5e8)), sized(Some(6e8)), sized(None)])).unwrap();
+        assert_eq!(found.models.len(), 2);
+        assert!(list(json!([sized(Some(2.7e8))])).is_err());
     }
 
     #[test]
