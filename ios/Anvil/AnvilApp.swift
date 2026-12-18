@@ -19,9 +19,12 @@ struct AnvilApp: App {
                 .environment(library)
         }
         .onChange(of: phase) { _, phase in
-            // iOS lets no app use the GPU in the background: a reply stops there.
-            if phase == .background {
-                library.chat.stop()
+            // iOS lets no app use the GPU in the background: an answer pauses
+            // there, and goes on when you're back.
+            switch phase {
+            case .background: library.chat.pause()
+            case .active: library.chat.resume()
+            default: break
             }
         }
     }
