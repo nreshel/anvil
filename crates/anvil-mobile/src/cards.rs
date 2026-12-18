@@ -7,7 +7,7 @@
 //! the same on both.
 
 use anvil_agent::{AgentEvent, ServerNews, describe_call};
-use anvil_tools::{ExtraCall, MemoryCall, ToolCall, WebCall};
+use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, ToolCall, WebCall};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CardState {
@@ -42,6 +42,9 @@ pub struct Cards {
     pub all: Vec<Card>,
     /// Each card's verb while it runs: what it says again once you allow it.
     running: Vec<String>,
+    /// The card of a helper's call that waits for you: it has a card of its
+    /// own, as the helper's card goes on running.
+    for_helper: Option<usize>,
 }
 
 impl Cards {
@@ -85,7 +88,13 @@ impl Cards {
                         let (verb, rest) = verb_and_rest(&finished(call, output.summary.clone()));
                         let (rest, meta) = split_meta(&rest);
                         (card.verb, card.rest, card.meta) = (verb, rest, meta);
-                        card.detail = output.text.clone();
+                        // A helper's report goes under the steps it took.
+                        card.detail = match call {
+                            ToolCall::Delegate(_) if !card.detail.is_empty() => {
+                                format!("{}\n\n{}", card.detail, output.text)
+                            }
+                            _ => output.text.clone(),
+                        };
                         if let ToolCall::Edit {
                             search, replace, ..
                         } = call
@@ -103,6 +112,25 @@ impl Cards {
                         card.detail = error.to_string();
                     }
                 }
+                vec![index]
+            }
+            // The helper's steps, in its card as they're taken.
+            AgentEvent::Helper { step, .. } => {
+                let Some(index) = self.running() else {
+                    return Vec::new();
+                };
+                let card = &mut self.all[index];
+                if card.tool != "delegate" {
+                    return Vec::new();
+                }
+                if !card.detail.is_empty() {
+                    card.detail.push('\n');
+                }
+                card.detail.push_str(&format!("· {step}"));
+                card.meta = match card.detail.lines().count() {
+                    1 => "1 step".into(),
+                    n => format!("{n} steps"),
+                };
                 vec![index]
             }
             AgentEvent::SkillUsed { skill, plugin } => vec![self.push(Card {
@@ -139,7 +167,20 @@ impl Cards {
             return Vec::new();
         };
         let card = &mut self.all[index];
-        if yes {
+        if self.for_helper.take() == Some(index) {
+            // The helper goes on in its own card, and reports there.
+            card.state = if yes {
+                CardState::Done
+            } else {
+                CardState::Failed
+            };
+            card.verb = card
+                .verb
+                .replacen("Wants to", "Allowed to", usize::from(yes));
+            if !yes {
+                card.detail = "You said no.".into();
+            }
+        } else if yes {
             card.state = CardState::Running;
             card.verb.clone_from(&self.running[index]);
         } else {
@@ -231,6 +272,12 @@ impl Cards {
     fn waiting(&mut self, call: &ToolCall) -> Vec<usize> {
         // The assistant asks before a call it hasn't shown yet.
         let index = match self.running() {
+            // A helper asks: its card runs on, and the call gets one of its own.
+            Some(index) if self.all[index].tool == "delegate" && call.name() != "delegate" => {
+                let index = self.push(started(call));
+                self.for_helper = Some(index);
+                index
+            }
             Some(index) => index,
             None => self.push(started(call)),
         };
@@ -277,6 +324,13 @@ fn started(call: &ToolCall) -> Card {
         ToolCall::Extra(call) => used(call),
         ToolCall::Memory(MemoryCall::Remember { fact }) => code(fact),
         ToolCall::Web(WebCall::WebSearch { query }) => code(query),
+        ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
+            format!(
+                "the {} {}",
+                agent.as_deref().unwrap_or("helper"),
+                code(task)
+            )
+        }
         _ => rest.to_owned(),
     };
     Card {
@@ -301,6 +355,7 @@ fn started_verb(tool: &str) -> &'static str {
         "web_read" => "Opening",
         "add_plugin" => "Adding plugin",
         "remember" => "Remembering",
+        "delegate" => "Asking",
         _ => "Using",
     }
 }
@@ -319,6 +374,7 @@ fn failed_verb(call: &ToolCall) -> &'static str {
         ToolCall::Plugin(_) => "Couldn't add plugin",
         ToolCall::Memory(_) => "Couldn't remember",
         ToolCall::Extra(_) => "Couldn't use",
+        ToolCall::Delegate(_) => "Couldn't ask",
     }
 }
 
@@ -349,6 +405,11 @@ fn finished(call: &ToolCall, summary: String) -> String {
             let read = summary.trim_start_matches("Read ");
             let length = read.split_once(" of ").map_or(read, |(length, _)| length);
             format!("Read {}: {length}", code(page))
+        }
+        ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
+            let who = agent.as_deref().unwrap_or("helper");
+            let how = summary.trim_start_matches(&format!("The {who} "));
+            format!("Asked the {who} {}: {how}", code(task))
         }
         _ => summary,
     }
@@ -451,6 +512,65 @@ mod tests {
         );
         assert_eq!(cards.all[0].state, CardState::Done);
         assert_eq!(cards.all[0].detail, "1 fn main() {}");
+    }
+
+    fn ask_helper() -> ToolCall {
+        ToolCall::Delegate(DelegateCall::Delegate {
+            task: "fix the typo".into(),
+            agent: Some("fixer".into()),
+        })
+    }
+
+    #[test]
+    fn a_helper_works_in_one_card_and_asks_in_another() {
+        let mut cards = Cards::default();
+        cards.hear(&step(ask_helper()));
+        assert_eq!(
+            shown(&cards.all[0]),
+            ["Asking", "the fixer `fix the typo`", ""]
+        );
+        let helper = |step: &str| AgentEvent::Helper {
+            agent: "fixer".into(),
+            step: step.into(),
+        };
+        assert_eq!(cards.hear(&helper("read_file src/lib.rs")), [0]);
+        assert_eq!(cards.all[0].meta, "1 step");
+        // It wants a change: you're asked on a card of its own.
+        let edit = ToolCall::Edit {
+            path: "src/lib.rs".into(),
+            search: "teh".into(),
+            replace: "the".into(),
+        };
+        let (answer, _) = tokio::sync::oneshot::channel();
+        assert_eq!(
+            cards.hear(&AgentEvent::ApprovalNeeded { call: edit, answer }),
+            [1]
+        );
+        assert_eq!(cards.all[1].verb, "Wants to edit");
+        assert_eq!(cards.all[0].state, CardState::Running);
+        assert_eq!(cards.answered(true), [1]);
+        assert_eq!(cards.all[1].verb, "Allowed to edit");
+        assert_eq!(cards.all[1].state, CardState::Done);
+        assert_eq!(cards.hear(&helper("edit src/lib.rs")), [0]);
+        // Its report goes under its steps.
+        let output = ToolOutput {
+            summary: "The fixer reported back".into(),
+            text: "Report from the fixer:\nFixed line 3.".into(),
+            exit_code: None,
+        };
+        let result = AgentEvent::ToolResult {
+            call: ask_helper(),
+            result: Ok(output),
+        };
+        assert_eq!(cards.hear(&result), [0]);
+        assert_eq!(
+            shown(&cards.all[0]),
+            ["Asked", "the fixer `fix the typo`", "reported back"]
+        );
+        assert_eq!(
+            cards.all[0].detail,
+            "· read_file src/lib.rs\n· edit src/lib.rs\n\nReport from the fixer:\nFixed line 3."
+        );
     }
 
     #[test]

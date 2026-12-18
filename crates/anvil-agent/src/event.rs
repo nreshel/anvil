@@ -105,6 +105,10 @@ pub enum AgentEvent {
         call: ToolCall,
         answer: oneshot::Sender<bool>,
     },
+    /// A helper the model handed a job to (`delegate`) takes a step: `step`
+    /// in one line, as [`crate::describe_call`] puts it. Its report is the
+    /// delegate call's `ToolResult`.
+    Helper { agent: String, step: String },
     /// What a tool call did. An `Err` isn't the end: it goes back to the model.
     ToolResult {
         call: ToolCall,

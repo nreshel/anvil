@@ -11,7 +11,7 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -316,6 +316,10 @@ impl Thread {
                         ToolCall::Web(WebCall::WebSearch { query }) => {
                             format!("{} {}", call.name(), code(query))
                         }
+                        ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
+                            let who = agent.as_deref().unwrap_or("helper");
+                            format!("Asking the {who} {}", code(task))
+                        }
                         _ => describe_call(&call),
                     },
                     detail: String::new(),
@@ -379,6 +383,17 @@ impl Thread {
                 });
                 return Some(Pending::Approval(answer));
             }
+            // The helper's steps, in its card as they're taken.
+            AgentEvent::Helper { step, .. } => {
+                if let Some(card) = self.running_card()
+                    && card.tool == "delegate"
+                {
+                    if !card.detail.is_empty() {
+                        card.detail.push('\n');
+                    }
+                    card.detail.push_str(&format!("· {step}"));
+                }
+            }
             AgentEvent::ToolResult { call, result } => {
                 if let ToolCall::Edit { path, .. } = &call
                     && result.is_ok()
@@ -400,7 +415,13 @@ impl Thread {
                                 CardState::Failed
                             };
                             card.title = finished(&call, output.summary);
-                            card.detail = output.text;
+                            // A helper's report goes under the steps it took.
+                            card.detail = match &call {
+                                ToolCall::Delegate(_) if !card.detail.is_empty() => {
+                                    format!("{}\n\n{}", card.detail, output.text)
+                                }
+                                _ => output.text,
+                            };
                             if let ToolCall::Edit {
                                 search, replace, ..
                             } = &call
@@ -661,6 +682,11 @@ fn finished(call: &ToolCall, summary: String) -> String {
             let read = summary.trim_start_matches("Read ");
             let length = read.split_once(" of ").map_or(read, |(length, _)| length);
             format!("Read {}: {length}", code(page))
+        }
+        ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
+            let who = agent.as_deref().unwrap_or("helper");
+            let how = summary.trim_start_matches(&format!("The {who} "));
+            format!("Asked the {who} {}: {how}", code(task))
         }
         _ => summary,
     }

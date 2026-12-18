@@ -478,6 +478,30 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   is a tool call that opens to show its output (a failed one opens by itself). A card
   stands out when it needs you: allow a command once or always, answer a question, keep
   going past the step limit.
+- **Helpers:** in a project, Anvil can hand a job to a helper with the `delegate` tool. A
+  helper is another agent on the same model and folder. It starts with an empty context,
+  works on its own and reports back in a few lines, so the main run keeps only what it
+  found. The general helper is always there and needs no setup. It's read-only, takes at
+  most 12 steps and can't hand jobs on itself. Its card lists its steps as they happen,
+  then its report. Anything it needs from you, like allowing an edit, asks you the same
+  way the agent would. To add your own named helpers, put a Markdown file in
+  `.agents/agents/`, either in the project or in your home folder. The project's file
+  wins over yours when they have the same name:
+
+  ```markdown
+  ---
+  name: reviewer
+  description: Reviews a change for bugs and missing tests. Use after an edit.
+  edits: false
+  steps: 12
+  ---
+  You review code changes. Read the changed files and the code that calls them.
+  Report real bugs first, then missing tests.
+  ```
+
+  The agent sees each helper's name and description and picks one by name. Only
+  `description` is required. The name defaults to the file's name, `edits: true` lets
+  that helper change files (when the mode allows it), and `steps` sets its limit.
 - **Bottom:** the open model, load and close controls, tokens per second, the
   prompt-cache hit rate, the context budget and the GPU's memory.
 

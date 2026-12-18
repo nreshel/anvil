@@ -542,6 +542,7 @@ impl Printer {
                 eprintln!("   {dim}{plugin} ran `{command}`{problem}{reset}");
             }
             AgentEvent::Server(news) => eprintln!("{dim}{news}{reset}"),
+            AgentEvent::Helper { agent, step } => eprintln!("   {dim}{agent}: {step}{reset}"),
             AgentEvent::SkillUsed { skill, plugin } => {
                 eprintln!("{dim}Used the skill {skill} from {plugin}{reset}");
             }

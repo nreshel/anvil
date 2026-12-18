@@ -39,6 +39,7 @@ use crate::prompt;
 use crate::running::RunningServers;
 
 mod assistant;
+mod delegate;
 
 /// What may run without asking you (`[agent] approval`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +166,11 @@ pub struct Agent<B> {
     memory: Option<Memory>,
     /// For the assistant: how you want it to answer, in your words.
     instructions: String,
+    /// The model may hand jobs to helpers (`delegate`). Not a helper itself.
+    delegation: bool,
+    /// For a helper: who it is and how to report, at the end of its system
+    /// prompt. Empty for any other agent.
+    role: String,
 }
 
 /// What the verify command said.
@@ -212,7 +218,7 @@ enum Reply<T> {
     GaveUp(String),
 }
 
-impl<B: Backend> Agent<B> {
+impl<B: Backend + Clone + Send + Sync> Agent<B> {
     pub fn new(backend: B, toolbox: Toolbox, settings: Settings) -> Self {
         Self {
             backend,
@@ -234,7 +240,15 @@ impl<B: Backend> Agent<B> {
             skills: String::new(),
             memory: None,
             instructions: String::new(),
+            delegation: true,
+            role: String::new(),
         }
+    }
+
+    /// No helpers: the model does every job itself.
+    pub fn without_helpers(mut self) -> Self {
+        self.delegation = false;
+        self
     }
 
     /// Takes the plugins' servers from `kept` when they're waiting there,
@@ -392,6 +406,11 @@ impl<B: Backend> Agent<B> {
             .offer_plugins(self.store.take(), texts, !writable);
         if self.assistant {
             self.extras.offer_memory(self.memory.take());
+        } else if self.delegation {
+            // Yours, in the folder it works in and your home folder.
+            let root = self.toolbox.project().to_owned();
+            let found = tokio::task::spawn_blocking(move || crate::helpers::find(&root));
+            self.extras.offer_helpers(found.await.unwrap_or_default());
         }
         for text in [&asked, &self.conversation, &self.attachments] {
             self.extras.meet(text);
@@ -485,6 +504,8 @@ impl<B: Backend> Agent<B> {
             );
             system.push_str(&self.project.guidance);
         }
+        // A helper's last: what it's for, which your agent's file says.
+        system.push_str(&self.role);
         let system_tokens = counts.count(&self.backend, &system).await;
         let used = system_tokens + tool_tokens + map.tokens;
         let pins = self.pins(task, used, &mut counts, events, cancel).await;
@@ -1285,6 +1306,9 @@ impl<B: Backend> Agent<B> {
         if cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
+        if let ToolCall::Delegate(call) = call {
+            return self.delegate(call, events, cancel).await;
+        }
         let mut output = match self.extras.run(call, cancel).await {
             Some(result) => result?,
             None => self.toolbox.run(call, cancel).await?,
@@ -1357,6 +1381,8 @@ impl<B: Backend> Agent<B> {
             (_, ToolCall::ReadFile { .. } | ToolCall::Search { .. } | ToolCall::ListDir { .. }) => {
                 false
             }
+            // A helper asks for each change it makes, as this agent would.
+            (_, ToolCall::Delegate(_)) => false,
             // It changes what the model is told from now on, in other tasks too.
             (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
             (Approval::Full, _) => false,

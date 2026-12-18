@@ -81,7 +81,7 @@ pub fn project_files(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn read(path: &Path) -> Option<String> {
+pub(crate) fn read(path: &Path) -> Option<String> {
     if !path.is_file() || path.metadata().ok()?.len() > 1024 * 1024 {
         return None;
     }
@@ -105,7 +105,7 @@ fn repository(root: &Path) -> &Path {
 }
 
 /// The folders from the repository down to `root`.
-fn layers(root: &Path) -> Vec<&Path> {
+pub(crate) fn layers(root: &Path) -> Vec<&Path> {
     let repo = repository(root);
     let mut layers: Vec<_> = root
         .ancestors()
@@ -407,6 +407,7 @@ impl Project {
             Some(ToolCall::Web(WebCall::WebRead { .. })) => "WebFetch",
             Some(ToolCall::Plugin(_)) => "add_plugin",
             Some(ToolCall::Memory(_)) => "remember",
+            Some(ToolCall::Delegate(_)) => "Task",
             Some(ToolCall::Extra(call)) => {
                 extra = format!("mcp__{}", call.name);
                 &extra

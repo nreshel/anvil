@@ -20,7 +20,7 @@ pub(crate) const MOST: u32 = 4;
 /// Room a tool's result needs, in tokens.
 const RESULT: usize = 3000;
 
-impl<B: Backend> Agent<B> {
+impl<B: Backend + Clone + Send + Sync> Agent<B> {
     /// Answers `task`, with a tool or two first if the model wants them.
     pub(super) async fn assist(
         &self,

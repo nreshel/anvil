@@ -60,7 +60,7 @@ pub(crate) fn slug(name: &str) -> Option<String> {
 /// The head of a Markdown file (`key: value` lines between two `---`) and its
 /// body. Only the part of YAML that skills use: quotes, and a value that goes
 /// on over the next lines.
-pub(super) fn split(text: &str) -> (BTreeMap<String, String>, &str) {
+pub(crate) fn split(text: &str) -> (BTreeMap<String, String>, &str) {
     let mut head = BTreeMap::new();
     let Some(rest) = text.strip_prefix("---\n") else {
         return (head, text);

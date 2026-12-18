@@ -183,8 +183,12 @@ fn approved(call: &ToolCall, project: &Path) -> Result<bool> {
         ToolCall::ReadFile { .. } | ToolCall::ListDir { .. } | ToolCall::Search { .. } => {
             return Ok(true);
         }
-        // `act` runs the five tools only: there's no web and no plugin here.
-        ToolCall::Web(_) | ToolCall::Plugin(_) | ToolCall::Memory(_) | ToolCall::Extra(_) => {
+        // `act` runs the five tools only: there's no web, plugin or helper here.
+        ToolCall::Web(_)
+        | ToolCall::Plugin(_)
+        | ToolCall::Memory(_)
+        | ToolCall::Extra(_)
+        | ToolCall::Delegate(_) => {
             return Ok(false);
         }
     };

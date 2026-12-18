@@ -95,6 +95,8 @@ pub enum ToolCall {
     Memory(MemoryCall),
     #[serde(skip)]
     Extra(ExtraCall),
+    #[serde(skip)]
+    Delegate(DelegateCall),
 }
 
 /// `{"tool": "read_file", "path": "a.rs"}`, what reading it takes. Arguments
@@ -120,6 +122,7 @@ impl Serialize for ToolCall {
             Self::Plugin(call) => return call.serialize(serializer),
             Self::Memory(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
+            Self::Delegate(call) => return call.serialize(serializer),
         };
         let mut call = Map::new();
         call.insert("tool".into(), json!(self.name()));
@@ -172,6 +175,26 @@ pub enum PluginCall {
     },
 }
 
+/// Handing part of the task to a helper: another agent, with a context of
+/// its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DelegateCall {
+    /// Hand one job to a helper: another agent that starts with an empty
+    /// context, works on its own with the same tools, and reports back in a
+    /// few lines. Use it to look through many files, so that your own context
+    /// keeps only what it found.
+    Delegate {
+        /// The job, complete on its own: the helper sees nothing else of this
+        /// conversation. Say what to find or do, and what to report.
+        task: String,
+        /// Which helper: leave out for a general one, or name one of the
+        /// agents listed in your instructions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
+}
+
 /// What the everyday assistant knows about you, for later chats.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
@@ -215,6 +238,7 @@ impl ToolCall {
             Self::Plugin(PluginCall::AddPlugin { .. }) => "add_plugin",
             Self::Memory(MemoryCall::Remember { .. }) => "remember",
             Self::Extra(call) => &call.name,
+            Self::Delegate(DelegateCall::Delegate { .. }) => "delegate",
         }
     }
 
@@ -298,6 +322,7 @@ impl ToolCall {
             Self::Memory(MemoryCall::Remember { fact }) => require_text("fact", fact),
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
+            Self::Delegate(DelegateCall::Delegate { task, .. }) => require_text("task", task),
         }
     }
 }
