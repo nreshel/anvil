@@ -171,6 +171,14 @@ struct ChatView: View {
         }
     }
 
+    /// Whether `draft` is what the keyboard put back of the message just
+    /// sent, not something new you typed.
+    static func leftOver(_ draft: String, after sent: String) -> Bool {
+        let left = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sent = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !left.isEmpty && (left == sent || (left.count > 1 && sent.hasSuffix(left)))
+    }
+
     /// What you should know before the first search.
     static func webText(_ search: Search) -> String {
         "Before it answers, the model can look things up. Its search words and the pages it "
@@ -347,10 +355,19 @@ struct ChatView: View {
         } else {
             let ready = canSend
             Button {
-                chat.send(draft, files: files)
+                let sent = draft
                 draft = ""
+                chat.send(sent, files: files)
                 files = []
                 UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
+                // The keyboard may hand back what it was still finishing (a
+                // word it was correcting, dictation) after the box was
+                // cleared: the message is sent, so that goes too.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if Self.leftOver(draft, after: sent) {
+                        draft = ""
+                    }
+                }
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))

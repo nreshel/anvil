@@ -163,6 +163,16 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(read.settings.cacheBits, 8)
     }
 
+    /// What the keyboard hands back of a sent message is cleared; what you
+    /// type next isn't.
+    func testTextLeftInTheBoxAfterSendingIsCleared() {
+        let sent = "Search the internet for the weather in Toronto"
+        XCTAssertTrue(ChatView.leftOver(sent, after: sent))
+        XCTAssertTrue(ChatView.leftOver("Toronto", after: sent))
+        XCTAssertFalse(ChatView.leftOver("", after: sent))
+        XCTAssertFalse(ChatView.leftOver("And Ottawa?", after: sent))
+    }
+
     /// The thinking slider names its stops as the desktop does.
     func testThinkingLevelsAreNamedAsOnAComputer() {
         XCTAssertEqual(["off", "low", "xhigh", "max"].map(ThinkingSlider.title), ["Off", "Low", "Extra high", "Max"])
