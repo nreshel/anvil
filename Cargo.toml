@@ -96,6 +96,9 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 # Temporary folders that delete themselves: fixture repos in the tests, a plugin's
 # repository while you look at what's in it, the editor's half-written file.
 tempfile = "3.27.0"
+# A GitHub repository's files, as GitHub sends them: a .tar.gz (anvil-github).
+tar = "0.4"
+flate2 = "1.1"
 # Parses source code into syntax trees, fast and even with errors in the code: the
 # repo map's definitions and signatures (design rule 5). It's a C library; its build
 # script compiles it with the Visual Studio C compiler.
@@ -142,6 +145,7 @@ anvil-sandbox = { path = "crates/anvil-sandbox" }
 anvil-setup = { path = "crates/anvil-setup" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-mcp = { path = "crates/anvil-mcp" }
+anvil-github = { path = "crates/anvil-github" }
 anvil-tools = { path = "crates/anvil-tools" }
 
 # Lints every crate opts into with `[lints] workspace = true`.

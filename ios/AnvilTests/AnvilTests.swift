@@ -189,6 +189,23 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(try Project.scratch().open(), scratch.open())
     }
 
+    /// A repository's address names its folder, beside the projects there are.
+    func testARepositoryFromGitHubGetsAFolderOfItsOwn() throws {
+        XCTAssertEqual(try githubName(address: "https://github.com/nreshel/anvil.git"), "anvil")
+        XCTAssertThrowsError(try githubName(address: "anvil")) { error in
+            XCTAssertFalse(message(error).isEmpty)
+        }
+        let projects = try folder()
+        XCTAssertEqual(GitHubOpenView.freeName("anvil", in: projects), "anvil")
+        try FileManager.default.createDirectory(
+            at: projects.appendingPathComponent("anvil"), withIntermediateDirectories: true
+        )
+        XCTAssertEqual(GitHubOpenView.freeName("anvil", in: projects), "anvil 2")
+        // A folder that isn't from GitHub has nothing to send.
+        XCTAssertNil(githubOrigin(folder: projects.path))
+        XCTAssertTrue(githubBranchFor(title: "Fix the typo").hasPrefix("anvil/"))
+    }
+
     /// Review undoes one part of a change and keeps the rest.
     func testAChangeIsUndonePartByPart() {
         let before = (1...20).map { "line \($0)\n" }.joined()
