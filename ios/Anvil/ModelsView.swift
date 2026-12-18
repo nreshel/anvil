@@ -43,9 +43,23 @@ struct ModelsView: View {
                         .font(.inter(14))
                         .foregroundStyle(Anvil.bad)
                 }
-                SectionLabel(text: "Best for this \(device) first")
+                // Every model you have, whatever its rank: switching to
+                // another one keeps this one here.
+                let here = library.recommendations.filter(\.onDevice)
+                if !here.isEmpty {
+                    SectionLabel(text: "On this \(device)")
+                        .padding(.top, 4)
+                    ForEach(here, id: \.path) { model in
+                        ModelRow(model: model, best: model.path == library.bestFit)
+                    }
+                }
+                let others = library.recommendations.filter { !$0.onDevice }
+                SectionLabel(text: here.isEmpty ? "Best for this \(device) first" : "To download, best first")
                     .padding(.top, 4)
-                let shown = all ? library.recommendations : Array(library.recommendations.prefix(5))
+                // The best few, and any on its way in.
+                let shown = all ? others : others.enumerated().filter { index, model in
+                    index < 5 || library.progress(model) != nil
+                }.map(\.element)
                 ForEach(shown, id: \.path) { model in
                     ModelRow(model: model, best: model.path == library.bestFit)
                 }
@@ -60,8 +74,8 @@ struct ModelsView: View {
                     .padding(.vertical, 30)
                 }
                 HStack(spacing: 10) {
-                    if !all && library.recommendations.count > 5 {
-                        Button("Show all \(library.recommendations.count)") { all = true }
+                    if !all && others.count > 5 {
+                        Button("Show all \(others.count)") { all = true }
                             .buttonStyle(SecondaryButton())
                     }
                     Button("Use a GGUF file…", systemImage: "doc.badge.plus") { picking = true }

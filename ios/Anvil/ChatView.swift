@@ -474,6 +474,16 @@ struct ChatView: View {
             if let details = chat.details {
                 Text("Room for \(details.context) tokens")
             }
+            // The others on this device: one tap, and the chat goes on with it.
+            let others = library.recommendations.filter { $0.onDevice && $0.name != chat.name }
+            if !others.isEmpty {
+                Section("Switch to") {
+                    ForEach(others, id: \.path) { model in
+                        Button(model.name) { Task { await library.load(model, checking: true) } }
+                            .disabled(model.problem != nil || library.loading != nil)
+                    }
+                }
+            }
             Button("Choose another model", systemImage: "arrow.left.arrow.right") { library.unload() }
         } label: {
             HStack(spacing: 5) {
