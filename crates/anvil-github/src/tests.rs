@@ -333,17 +333,19 @@ async fn githubs_refusal_is_said_plainly() {
     assert!(!home.path().join("p").exists());
 }
 
-/// The real GitHub, a small public repository.
+/// The real GitHub: a public repository, octocat/Hello-World unless
+/// ANVIL_TEST_REPO names another.
 #[tokio::test]
 #[ignore = "reaches github.com"]
 async fn a_public_repository_comes_from_github() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("hello");
     let github = GitHub::new(None).unwrap();
-    let record = github
-        .open("octocat/Hello-World", None, &folder)
-        .await
-        .unwrap();
-    assert!(folder.join("README").exists(), "{record:?}");
+    let address = std::env::var("ANVIL_TEST_REPO").unwrap_or_else(|_| "octocat/Hello-World".into());
+    let record = github.open(&address, None, &folder).await.unwrap();
+    assert!(
+        std::fs::read_dir(&folder).unwrap().count() > 1,
+        "{record:?}"
+    );
     assert!(changes(&folder).unwrap().is_empty());
 }
