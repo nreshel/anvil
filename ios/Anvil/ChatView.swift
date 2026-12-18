@@ -191,7 +191,7 @@ struct ChatView: View {
                     if let project = chat.project {
                         Text("in ") + Text(project.name).font(.mono(13)) + Text(" · " + chat.mode.explained)
                     } else {
-                        Text(chat.mode.explained + " Open a project to start.")
+                        Text(chat.mode.explained + " It works in Scratch until you open a project.")
                     }
                 } else {
                     Text("Ask a question, plan something, or get help writing. It asks before it changes anything.")
@@ -247,7 +247,7 @@ struct ChatView: View {
     private var bottom: some View {
         VStack(spacing: 6) {
             if chat.developer && chat.mode != .chat && chat.project == nil {
-                Button("\(chat.mode.name) works in a project: open one", systemImage: "folder.badge.plus") {
+                Button("Works in Scratch · open a project", systemImage: "folder.badge.plus") {
                     showingProjects = true
                 }
                 .font(.inter(14))
@@ -327,7 +327,6 @@ struct ChatView: View {
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !(chat.mode != .chat && chat.project == nil)
     }
 
     /// The round button: send, or stop while it answers.

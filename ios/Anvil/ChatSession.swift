@@ -524,7 +524,10 @@ final class ChatSession {
         let conversation = [ChatMessage(role: .system, text: instructions)]
             + lines.map { ChatMessage(role: $0.role, text: $0.text) }
         var answer = Line(role: .assistant, text: "")
-        // Ask and Agent work in the open project.
+        // Ask and Agent work in the open project: Scratch if there's none.
+        if mode != .chat, project == nil, let scratch = try? Project.scratch() {
+            open(scratch)
+        }
         let working = mode == .chat ? nil : folder
         if working != nil {
             answer.project = project?.id

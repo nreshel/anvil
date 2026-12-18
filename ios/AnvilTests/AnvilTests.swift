@@ -163,6 +163,15 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(read.settings.cacheBits, 8)
     }
 
+    /// Ask and Agent have a folder to work in before you open a project.
+    func testThereIsAlwaysAScratchFolder() throws {
+        let scratch = try Project.scratch()
+        XCTAssertEqual(scratch.own, "Scratch")
+        XCTAssertNotNil(scratch.open())
+        // Again: the same folder, still there.
+        XCTAssertEqual(try Project.scratch().open(), scratch.open())
+    }
+
     /// Review undoes one part of a change and keeps the rest.
     func testAChangeIsUndonePartByPart() {
         let before = (1...20).map { "line \($0)\n" }.joined()

@@ -69,6 +69,16 @@ struct Project: Codable, Hashable, Identifiable {
         return Project(name: name, own: name)
     }
 
+    /// Where Ask and Agent work until you open a project, as other agent
+    /// apps give you a workspace of their own: one of Anvil's, "Scratch",
+    /// made the first time.
+    static func scratch() throws -> Project {
+        let name = "Scratch"
+        let url = own.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return recent.first { $0.own == name } ?? Project(name: name, own: name)
+    }
+
     /// The projects you opened, the latest first.
     static var recent: [Project] {
         get {
