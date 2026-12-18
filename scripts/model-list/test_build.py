@@ -349,6 +349,16 @@ class Choices(unittest.TestCase):
         repos = [gguf("unsloth/specter3-GGUF", "allenai/specter3")]
         self.assertEqual(build.candidates(labs, repos), [])
 
+    def test_a_model_too_small_to_answer_isnt_offered(self):
+        scores = {purpose: {"granite40350m": (1133, [], False)} for purpose in build.JUDGES}
+        for parameters in [352_379_904, build.LEAST_PARAMETERS - 1, None]:
+            model = model_id("ibm-granite/granite-4.0-350m", safetensors={"total": parameters})
+            repo = gguf("unsloth/granite-4.0-350m-GGUF", "ibm-granite/granite-4.0-350m")
+            # Before it reads any file: there's no network here.
+            described, why_not = build.describe(model, repo, scores, {"granite"})
+            self.assertIsNone(described)
+            self.assertIn(why_not, ("too small", "unknown size"))
+
     def test_a_model_stays_unless_another_beats_it_at_everything(self):
         good = offer("good", 5, 1400, 1400)
         # Larger and worse.
