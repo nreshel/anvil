@@ -382,6 +382,7 @@ dependencies = [
  "anvil-agent",
  "anvil-config",
  "anvil-context",
+ "anvil-github",
  "anvil-llm",
  "anvil-mcp",
  "anvil-sandbox",

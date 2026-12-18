@@ -164,6 +164,11 @@ impl Record {
     }
 }
 
+/// Whether `folder` came from GitHub: quicker than reading its [`record`].
+pub fn is_from_github(folder: &Path) -> bool {
+    folder.join(RECORD).is_file()
+}
+
 /// What came from GitHub into `folder`, if it did.
 pub fn record(folder: &Path) -> Option<Record> {
     let text = std::fs::read_to_string(folder.join(RECORD)).ok()?;

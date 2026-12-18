@@ -1433,3 +1433,35 @@ fn anvil_asks_before_it_remembers_and_settings_shows_what_it_knows() {
     frames(&mut h, 3);
     assert!(h.query_by_role_and_label(Role::Switch, "Memory").is_none());
 }
+
+#[test]
+fn a_project_from_github_sends_its_changes_back() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join(".anvil")).unwrap();
+    std::fs::write(
+        project.path().join(".anvil/github.json"),
+        r#"{"owner": "o", "repo": "r", "branch": "main", "commit": "c", "tree": "t",
+            "files": {"notes.txt": {"sha256": "0", "mode": "100644"}}, "sent": null}"#,
+    )
+    .unwrap();
+    std::fs::write(project.path().join("notes.txt"), "changed").unwrap();
+    let mut harness = demo(project.path());
+    harness.step();
+    assert!(harness.state().project_from_github());
+    harness.state_mut().send_to_github();
+    frames(&mut harness, 4);
+    picture(&mut harness, "send to github");
+    assert!(harness.query_by_label("Send to GitHub").is_some());
+    assert!(harness.query_by_label("notes.txt").is_some());
+    assert!(harness.query_by_label("Send as a pull request").is_some());
+    harness.key_press(egui::Key::Escape);
+    frames(&mut harness, 2);
+    assert!(matches!(
+        harness.state().github,
+        super::github::Dialog::Closed
+    ));
+
+    harness.state_mut().open_from_github();
+    frames(&mut harness, 4);
+    assert!(harness.query_by_label("Open from GitHub").is_some());
+}
