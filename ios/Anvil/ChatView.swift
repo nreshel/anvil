@@ -8,13 +8,13 @@ import UniformTypeIdentifiers
 struct ChatView: View {
     @Environment(Library.self) private var library
     @State private var draft = ""
-    @State private var showingSettings = false
     @State private var askingWeb = false
     @State private var files: [ChatSession.Attached] = []
     @State private var attaching = false
     @State private var unreadable: String?
     @State private var showingProjects = false
     @State private var showingPlugins = false
+    @State private var showingThinking = false
     @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
@@ -133,7 +133,6 @@ struct ChatView: View {
             .background(Anvil.bg)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { buttons }
-            .sheet(isPresented: $showingSettings) { SettingsView() }
             .sheet(isPresented: $showingProjects) { ProjectsView() }
             .sheet(isPresented: $showingPlugins) { PluginsView() }
     }
@@ -172,6 +171,14 @@ struct ChatView: View {
         }
     }
 
+    /// Whether `draft` is what the keyboard put back of the message just
+    /// sent, not something new you typed.
+    static func leftOver(_ draft: String, after sent: String) -> Bool {
+        let left = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sent = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !left.isEmpty && (left == sent || (left.count > 1 && sent.hasSuffix(left)))
+    }
+
     /// What you should know before the first search.
     static func webText(_ search: Search) -> String {
         "Before it answers, the model can look things up. Its search words and the pages it "
@@ -193,7 +200,7 @@ struct ChatView: View {
                     if let project = chat.project {
                         Text("in ") + Text(project.name).font(.mono(13)) + Text(" · " + chat.mode.explained)
                     } else {
-                        Text(chat.mode.explained + " Open a project to start.")
+                        Text(chat.mode.explained + " It works in Scratch until you open a project.")
                     }
                 } else {
                     Text("Ask a question, plan something, or get help writing. It asks before it changes anything.")
@@ -249,7 +256,7 @@ struct ChatView: View {
     private var bottom: some View {
         VStack(spacing: 6) {
             if chat.developer && chat.mode != .chat && chat.project == nil {
-                Button("\(chat.mode.name) works in a project: open one", systemImage: "folder.badge.plus") {
+                Button("Works in Scratch · open a project", systemImage: "folder.badge.plus") {
                     showingProjects = true
                 }
                 .font(.inter(14))
@@ -302,16 +309,13 @@ struct ChatView: View {
             .foregroundStyle(Anvil.text)
             .lineLimit(1...8)
             .focused($typing)
-            if chat.developer {
-                HStack(spacing: 8) {
-                    modes
-                    modelPicker
-                    Spacer(minLength: 0)
-                }
-            }
+            // One row a phone has room for: what you add, how it works, send.
+            // The model is in the line under the box.
             HStack(spacing: 2) {
-                if !chat.developer {
-                    modelPicker
+                Button("Attach files", systemImage: "plus") { attaching = true }
+                    .buttonStyle(IconButton())
+                if chat.developer {
+                    modes
                 }
                 if let details = chat.details, details.thinking.count >= 2 {
                     thinking(details)
@@ -319,12 +323,10 @@ struct ChatView: View {
                 globe
                 plug
                 Spacer(minLength: 4)
-                Button("Settings", systemImage: "slider.horizontal.3") { showingSettings = true }
-                    .buttonStyle(IconButton())
-                Button("Attach files", systemImage: "plus") { attaching = true }
-                    .buttonStyle(IconButton())
                 send
             }
+            // The + under the text's first letter.
+            .padding(.leading, -8)
         }
         .padding(EdgeInsets(top: 13, leading: 16, bottom: 10, trailing: 10))
         .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -334,7 +336,6 @@ struct ChatView: View {
 
     private var canSend: Bool {
         !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !(chat.mode != .chat && chat.project == nil)
     }
 
     /// The round button: send, or stop while it answers.
@@ -354,10 +355,19 @@ struct ChatView: View {
         } else {
             let ready = canSend
             Button {
-                chat.send(draft, files: files)
+                let sent = draft
                 draft = ""
+                chat.send(sent, files: files)
                 files = []
                 UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
+                // The keyboard may hand back what it was still finishing (a
+                // word it was correcting, dictation) after the box was
+                // cleared: the message is sent, so that goes too.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if Self.leftOver(draft, after: sent) {
+                        draft = ""
+                    }
+                }
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))
@@ -422,14 +432,43 @@ struct ChatView: View {
         .accessibilityValue(chat.web ? "On" : "Off")
     }
 
-    /// Chat, Ask or Agent, as on a computer.
+    /// Chat, Ask, Agent or Auto: the one it's in, and the others a tap away.
     private var modes: some View {
         let mode = Binding(get: { chat.mode }, set: { chat.mode = $0 })
-        return Segmented(selection: mode, choices: ChatSession.Mode.allCases.map { ($0, $0.name) })
-            .disabled(chat.replying)
+        return Menu {
+            Picker("Mode", selection: mode) {
+                ForEach(ChatSession.Mode.allCases) { choice in
+                    Label {
+                        Text(choice.name)
+                        Text(choice.explained)
+                    } icon: {
+                        Image(systemName: choice.icon)
+                    }
+                    .tag(choice)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: chat.mode.icon).font(.system(size: 13))
+                Text(chat.mode.name).font(.inter(14))
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundStyle(chat.mode == .chat ? Anvil.text2 : Anvil.text)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
+            .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.borderStrong))
+            .fixedSize()
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 4)
+        .accessibilityLabel("Mode")
+        .accessibilityValue(chat.mode.name)
+        .disabled(chat.replying)
     }
 
-    /// The model, a word until you tap it.
+    /// The model, in the line under the box: what's loaded, and the way to another.
     private var modelPicker: some View {
         Menu {
             if let details = chat.details {
@@ -437,39 +476,44 @@ struct ChatView: View {
             }
             Button("Choose another model", systemImage: "arrow.left.arrow.right") { library.unload() }
         } label: {
-            HStack(spacing: 3) {
-                Text(chat.name ?? "Model").lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+            HStack(spacing: 5) {
+                Circle().fill(chat.replying ? Anvil.accent : Anvil.good).frame(width: 6, height: 6)
+                Text(chat.name ?? "No model").lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
-            .font(.inter(13))
-            .foregroundStyle(Anvil.text2)
-            .padding(.horizontal, 4)
-            .frame(minHeight: 34)
+            .foregroundStyle(Anvil.text3)
+            .frame(minHeight: 28)
+            .contentShape(Rectangle())
         }
+        .accessibilityLabel("Model")
+        .accessibilityValue(chat.name ?? "None")
         .disabled(chat.replying)
     }
 
-    /// How hard the model thinks before it answers: off and on, or levels.
+    /// How hard the model thinks before it answers: a slider with the levels
+    /// this model has, as on a computer.
     private func thinking(_ details: ModelDetails) -> some View {
-        let chosen = Binding(
-            get: { chat.thinking ?? details.thinkingDefault ?? "" },
-            set: { chat.thinking = $0 }
-        )
-        return Menu {
-            Picker("Thinking", selection: chosen) {
-                ForEach(details.thinking, id: \.self) { level in
-                    Text(level.prefix(1).uppercased() + level.dropFirst()).tag(level)
-                }
-            }
+        let now = chat.thinking ?? details.thinkingDefault ?? details.thinking.first ?? ""
+        let chosen = Binding(get: { now }, set: { chat.thinking = $0 })
+        return Button {
+            showingThinking = true
         } label: {
-            Image(systemName: chosen.wrappedValue == "off" ? "lightbulb.slash" : "lightbulb")
+            Image(systemName: now == "off" ? "lightbulb.slash" : "lightbulb")
                 .font(.system(size: 17))
-                .foregroundStyle(chosen.wrappedValue == "off" ? Anvil.text2 : Anvil.accent)
+                .foregroundStyle(now == "off" ? Anvil.text2 : Anvil.accent)
                 .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Thinking")
-        .accessibilityValue(chosen.wrappedValue)
+        .accessibilityValue(ThinkingSlider.title(now))
         .disabled(chat.replying)
+        .popover(isPresented: $showingThinking, arrowEdge: .bottom) {
+            ThinkingSlider(levels: details.thinking, chosen: chosen, usual: details.thinkingDefault) {
+                chat.thinking = nil
+            }
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
     // MARK: The status line
@@ -478,23 +522,24 @@ struct ChatView: View {
     /// the conversation is.
     private var statusLine: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                Circle().fill(chat.replying ? Anvil.accent : Anvil.good).frame(width: 6, height: 6)
-                Text(chat.name ?? "No model").lineLimit(1)
-            }
+            // The numbers keep their size; the name takes what's left.
+            modelPicker
             if let usage = chat.usage {
                 if let speed = usage.speed {
                     Text(String(format: "%.0f tok/s", speed))
+                        .fixedSize()
                 }
                 if let read = usage.read, let cached = usage.cached, read > 0 {
                     Text("\(Int((Double(cached) / Double(read) * 100).rounded()))% cached")
+                        .fixedSize()
                 }
                 if let context = chat.details?.context, let read = usage.read {
                     meter(used: read + (usage.written ?? 0), of: context)
+                        .fixedSize()
                 }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(.inter(12))
         .foregroundStyle(Anvil.text3)
         .padding(.horizontal, 6)
@@ -593,6 +638,84 @@ extension Search {
         switch self {
         case .exa: "web.exa"
         case .parallel: "web.parallel"
+        }
+    }
+}
+
+/// How hard the model thinks: one stop for each level it has, from the
+/// least to the most, as the desktop's slider.
+struct ThinkingSlider: View {
+    let levels: [String]
+    @Binding var chosen: String
+    /// The model's own, when you don't choose.
+    let usual: String?
+    let reset: () -> Void
+
+    var body: some View {
+        let last = Double(max(levels.count - 1, 1))
+        let at = Binding<Double>(
+            get: { Double(levels.firstIndex(of: chosen) ?? 0) },
+            set: { value in
+                let index = min(max(Int(value.rounded()), 0), levels.count - 1)
+                if levels.indices.contains(index) {
+                    chosen = levels[index]
+                }
+            }
+        )
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Thinking").font(.inter(15, semibold: true)).foregroundStyle(Anvil.text)
+                Spacer()
+                Text(Self.title(chosen)).font(.inter(15)).foregroundStyle(Anvil.accent)
+            }
+            Slider(value: at, in: 0...last, step: 1)
+                .tint(Anvil.accent)
+                .accessibilityLabel("How hard it thinks")
+                .accessibilityValue(Self.title(chosen))
+            HStack(spacing: 0) {
+                ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
+                    Text(Self.title(level))
+                        .font(.inter(11))
+                        .foregroundStyle(level == chosen ? Anvil.text : Anvil.text3)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, alignment: Self.alignment(index, of: levels.count))
+                }
+            }
+            .accessibilityHidden(true)
+            HStack {
+                Text("More thinking is slower, but better at hard questions.")
+                    .font(.inter(12))
+                    .foregroundStyle(Anvil.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let usual, usual != chosen {
+                    Spacer(minLength: 8)
+                    Button("Usual") { reset() }
+                        .font(.inter(13))
+                        .foregroundStyle(Anvil.accent)
+                        .accessibilityLabel("Back to the usual: \(Self.title(usual))")
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+        .background(Anvil.surface)
+        .sensoryFeedback(.selection, trigger: chosen)
+    }
+
+    /// The first label under the rail's start, the last under its end.
+    static func alignment(_ index: Int, of count: Int) -> Alignment {
+        index == 0 ? .leading : index == count - 1 ? .trailing : .center
+    }
+
+    /// As the desktop names them.
+    static func title(_ level: String) -> String {
+        switch level {
+        case "off", "none": "Off"
+        case "on": "On"
+        case "xhigh": "Extra high"
+        case "": "Its own"
+        default: level.prefix(1).uppercased() + level.dropFirst()
         }
     }
 }

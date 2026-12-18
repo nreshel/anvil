@@ -13,6 +13,7 @@ pub use drafts::Draft;
 mod dialogs;
 mod drafts;
 mod files;
+mod github;
 mod layout;
 mod model_setup;
 mod plugins;
@@ -296,6 +297,8 @@ pub struct App {
     explicit_config: bool,
     project_config: Option<(Config, PathBuf)>,
     plugins: plugins::Manager,
+    /// Open from GitHub, or Send to GitHub.
+    github: github::Dialog,
     /// The latest problem, shown above the thread until dismissed.
     error: Option<String>,
     /// None in the demo, and without an anvil.toml.
@@ -442,6 +445,7 @@ impl App {
             explicit_config,
             project_config,
             plugins: plugins::Manager::new(anvil_agent::Store::home()),
+            github: github::Dialog::Closed,
             error: None,
             models,
             offers,
@@ -1372,6 +1376,7 @@ impl eframe::App for App {
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);
+        self.github_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale

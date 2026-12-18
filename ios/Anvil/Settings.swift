@@ -40,6 +40,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("Memory", isOn: $chat.memory)
                     if chat.memory {
+                        Toggle("Remember without asking", isOn: $chat.remembersFreely)
                         TextEditor(text: $aboutYou)
                             .font(.inter(15))
                             .frame(minHeight: 100)
@@ -57,8 +58,9 @@ struct SettingsView: View {
                 } header: {
                     SectionLabel(text: "About you")
                 } footer: {
-                    Text("Anvil reads this in every chat, and asks before it adds to it. "
-                        + "It stays on this device.")
+                    Text(chat.remembersFreely
+                        ? "Anvil reads this in every chat, and adds to it without asking. It stays on this device."
+                        : "Anvil reads this in every chat, and asks before it adds to it. It stays on this device.")
                 }
                 .listRowBackground(Anvil.surface)
                 Section {

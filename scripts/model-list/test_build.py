@@ -344,20 +344,16 @@ class Choices(unittest.TestCase):
         chosen = {repo["id"] for _, repo in build.candidates(labs, repos)}
         self.assertEqual(chosen, {"unsloth/gemma-4-12b-it-GGUF", "bartowski/Qwen_Qwen3.8-27B-GGUF"})
 
+    def test_a_model_too_small_to_work_isnt_offered(self):
+        model = model_id("ibm-granite/granite-4.0-350m", safetensors={"total": 352_000_000})
+        repo = {"id": "unsloth/granite-4.0-350m-GGUF", "sha": "a" * 40}
+        scores = {"chat": {build.same_name(model["id"]): (1133, [], False)}}
+        self.assertEqual(build.describe(model, repo, scores, {"granite"}), (None, "too small to do what Anvil asks"))
+
     def test_a_model_for_embeddings_or_images_isnt_offered(self):
         labs = {"allenai/specter3": model_id("allenai/specter3", pipeline_tag="feature-extraction")}
         repos = [gguf("unsloth/specter3-GGUF", "allenai/specter3")]
         self.assertEqual(build.candidates(labs, repos), [])
-
-    def test_a_model_too_small_to_answer_isnt_offered(self):
-        scores = {purpose: {"granite40350m": (1133, [], False)} for purpose in build.JUDGES}
-        for parameters in [352_379_904, build.LEAST_PARAMETERS - 1, None]:
-            model = model_id("ibm-granite/granite-4.0-350m", safetensors={"total": parameters})
-            repo = gguf("unsloth/granite-4.0-350m-GGUF", "ibm-granite/granite-4.0-350m")
-            # Before it reads any file: there's no network here.
-            described, why_not = build.describe(model, repo, scores, {"granite"})
-            self.assertIsNone(described)
-            self.assertIn(why_not, ("too small", "unknown size"))
 
     def test_a_model_stays_unless_another_beats_it_at_everything(self):
         good = offer("good", 5, 1400, 1400)

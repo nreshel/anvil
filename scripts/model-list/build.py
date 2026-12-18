@@ -100,11 +100,10 @@ ALL_QUANTS = {
 LARGEST = 150 * 2**30
 # With fewer points than this a model isn't worth anyone's time.
 LEAST_POINTS = 1100
-# Nor with fewer parameters than this, whatever its points say: nobody tests a
-# model this small, so its points are a guess from its size and age. Anvil's own
-# check after the download fails half of them: granite 4.0 350m and functiongemma
-# 270m never said the sky is blue. Anvil has the same floor (first_run/list.rs).
-LEAST_PARAMETERS = 500_000_000
+# Smaller models can't do what Anvil asks, whatever their estimate says: a 270
+# or 350 million parameter one doesn't say the sky is blue, nor call a tool.
+# Anvil leaves them out too (LEAST_PARAMETERS in first_run/list.rs).
+LEAST_PARAMETERS = 0.5e9
 
 # Test results on the model pages: (dataset, its task) -> our name for it.
 CARD_TESTS = {
@@ -816,10 +815,8 @@ def describe(model, repo, scores, runnable):
     if scores["chat"][name][0] < LEAST_POINTS:
         return None, "too weak"
     parameters = (repo.get("gguf") or {}).get("total") or (model.get("safetensors") or {}).get("total")
-    if not parameters:
-        return None, "unknown size"
-    if parameters < LEAST_PARAMETERS:
-        return None, "too small"
+    if parameters and parameters < LEAST_PARAMETERS:
+        return None, "too small to do what Anvil asks"
     tree = fetch_json(f"{HUB}/api/models/{repo['id']}/tree/{repo['sha']}?recursive=true")
     files = files_of(tree, parameters)
     if not files:

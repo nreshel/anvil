@@ -344,6 +344,7 @@ impl App {
             .as_deref()
             .map_or("none".to_string(), |project| self.place_name(project));
         let mut chosen = None;
+        let (mut from_github, mut to_github) = (false, false);
         let picker = widgets::picker("project")
             .selected_text(shown)
             .width(ui.available_width())
@@ -387,12 +388,30 @@ impl App {
                         .set_title("Open project")
                         .pick_folder();
                 }
+                let github = Button::selectable(
+                    false,
+                    (widgets::atom(Icon::Globe, 15.0), "Open from GitHub…"),
+                );
+                from_github = ui.add(github).clicked();
+                if self.project_from_github() {
+                    let send = Button::selectable(
+                        false,
+                        (widgets::atom(Icon::ArrowUp, 15.0), "Send to GitHub…"),
+                    );
+                    to_github = ui.add(send).clicked();
+                }
             })
             .response;
         widgets::name_widget(&picker, egui::Role::ComboBox, "Project");
 
         if let Some(project) = chosen {
             self.open_project(project);
+        }
+        if from_github {
+            self.open_from_github();
+        }
+        if to_github {
+            self.send_to_github();
         }
     }
 

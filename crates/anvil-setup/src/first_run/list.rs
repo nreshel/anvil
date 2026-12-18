@@ -24,14 +24,10 @@ const PUBLISHERS: [&str; 3] = ["unsloth", "ggml-org", "bartowski"];
 const LARGEST_LIST: u64 = 2 << 20;
 const LARGEST_MODEL: u64 = 150 * GIB;
 const LARGEST_MTP: u64 = 8 * GIB;
-/// The fewest parameters a model offered for chat or coding may have. Nobody
-/// tests smaller ones, so their points are only guesses from size and age, and
-/// setup's own check (`probe::exercise`) fails half of them. Asked "What color
-/// is the sky?" five times with Anvil's prompt, in December 2026: granite 4.0
-/// 350m 0 right ("[switch to Agent]"), functiongemma 270m 0, granite 4.0 h 350m
-/// 4, gemma 3 270m 5; Qwen3 0.6B and everything larger 4 or 5. The job has the
-/// same floor (`LEAST_PARAMETERS`).
-pub(super) const LEAST_PARAMETERS: u64 = 500_000_000;
+/// Smaller models can't do what Anvil asks: a 270 or 350 million parameter
+/// one doesn't say the sky is blue, nor call a tool. The job leaves them
+/// out as well; this is for lists from before it did.
+const LEAST_PARAMETERS: f64 = 0.5e9;
 /// How long a downloaded list is used before asking for the next one.
 #[cfg(feature = "desktop")]
 const FRESH: Duration = Duration::from_secs(12 * 60 * 60);
@@ -94,8 +90,9 @@ struct Entry {
     revision: String,
     license: String,
     architecture: String,
-    /// How many weights it has, all experts counted.
-    parameters: u64,
+    /// Not in the oldest lists.
+    #[serde(default)]
+    parameters: Option<f64>,
     #[serde(flatten)]
     shape: Shape,
     chat: Rating,
@@ -192,7 +189,10 @@ pub(super) fn parse(bytes: &[u8], runnable: &BTreeSet<String>) -> Result<List> {
         .into_iter()
         .filter_map(|entry| {
             let entry: Entry = serde_json::from_value(entry).ok()?;
-            runnable.contains(&entry.architecture).then_some(entry)
+            let big_enough = entry
+                .parameters
+                .is_none_or(|parameters| parameters >= LEAST_PARAMETERS);
+            (big_enough && runnable.contains(&entry.architecture)).then_some(entry)
         })
         .filter_map(checked)
         .collect();
@@ -250,7 +250,6 @@ fn checked(entry: Entry) -> Option<Model> {
         && !entry.name.is_empty()
         && readable(&entry.name)
         && readable(&entry.license)
-        && entry.parameters >= LEAST_PARAMETERS
         && (1..1 << 30).contains(&shape.cache_per_token)
         && shape.cache_fixed < 1 << 40
         && shape.trained_context.is_some_and(|ctx| ctx >= 4096)
@@ -353,8 +352,7 @@ mod tests {
     fn entry() -> Value {
         json!({
             "name": "Qwen3.5 9B", "repo": "unsloth/Qwen3.5-9B-GGUF", "revision": "a".repeat(40),
-            "license": "apache-2.0", "architecture": "qwen35", "parameters": 9653104368u64,
-            "context": 262144,
+            "license": "apache-2.0", "architecture": "qwen35", "context": 262144,
             "cache_per_token": 32768,
             "chat": {"points": 1323, "judges": ["GPQA"], "ranked": false},
             "coding": {"points": 1336, "judges": [], "ranked": false},
@@ -386,6 +384,18 @@ mod tests {
                 model.name
             );
         }
+    }
+
+    #[test]
+    fn a_model_too_small_to_work_is_left_out() {
+        let sized = |parameters: Option<f64>| {
+            let mut entry = entry();
+            entry["parameters"] = json!(parameters);
+            entry
+        };
+        let found = list(json!([sized(Some(3.5e8)), sized(Some(6e8)), sized(None)])).unwrap();
+        assert_eq!(found.models.len(), 2);
+        assert!(list(json!([sized(Some(2.7e8))])).is_err());
     }
 
     #[test]
@@ -435,15 +445,12 @@ mod tests {
 
     #[test]
     fn entries_that_break_a_rule_are_left_out() {
-        let broken: [(&str, Value); 16] = [
+        let broken: [(&str, Value); 14] = [
             ("/repo", json!("someone/Qwen3.5-9B-GGUF")),
             ("/repo", json!("unsloth/../someone")),
             ("/repo", json!("unsloth/a?b")),
             ("/revision", json!("main")),
             ("/architecture", json!("unheard-of")),
-            // Too small to answer a simple question (`LEAST_PARAMETERS`).
-            ("/parameters", json!(352_379_904)),
-            ("/parameters", Value::Null),
             ("/name", json!("two\nlines")),
             ("/context", json!(12)),
             ("/cache_per_token", json!(0)),
@@ -464,23 +471,6 @@ mod tests {
         assert!(parse(b"<html>", &runnable()).is_err());
         let later = json!({"schema": 2, "built": "2027-01-01", "models": [], "known": {}});
         assert!(parse(later.to_string().as_bytes(), &runnable()).is_err());
-    }
-
-    #[test]
-    fn a_model_too_small_to_answer_a_simple_question_is_not_offered() {
-        let sized = |parameters: u64| {
-            let mut entry = entry();
-            entry["parameters"] = json!(parameters);
-            entry
-        };
-        // The 2026-12-17 list's smallest: granite 4.0 350m, gemma 3 270m.
-        for toy in [352_379_904, 268_098_176, LEAST_PARAMETERS - 1] {
-            assert!(list(json!([sized(toy)])).is_err(), "{toy}");
-        }
-        // Qwen3 0.6B, and the floor itself.
-        for small in [596_049_920, LEAST_PARAMETERS] {
-            assert_eq!(list(json!([sized(small)])).unwrap().models.len(), 1);
-        }
     }
 
     #[test]

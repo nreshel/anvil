@@ -5,7 +5,8 @@ import Observation
 @Observable
 @MainActor
 final class Library {
-    /// The sidebar, slid in over the chat: your chats, the project, Settings.
+    /// The sidebar, beside the chat and pushing it aside: your chats, the
+    /// project, Settings.
     var sidebar = false
     /// What the tuner offers, best first.
     var recommendations: [Recommendation] = []
@@ -28,6 +29,9 @@ final class Library {
     private var checkStop: Stop?
     /// After a model failed its check: the path of the one to try next.
     var next: String?
+    /// At launch: the model you used last, while it's loaded again. Until
+    /// then Anvil shows that, not the list of models.
+    var reopening: String? = LastModel.saved?.name
     /// Model files of yours on their way in, by name.
     var copying: String?
     let chat = ChatSession()
@@ -35,6 +39,8 @@ final class Library {
     let folder = Folders.anvil
     var models: URL { Folders.models }
     private var list: URL { folder.appendingPathComponent("model-list.json") }
+    /// Where the model you used last was kept before: its whole path, which
+    /// changes when the app is installed again.
     private static let lastModel = "lastModel"
     /// The models that passed their check: purpose, file and app version.
     private static let passed = "passedChecks"
@@ -59,11 +65,25 @@ final class Library {
     /// still a good fit.
     func start() async {
         Downloader.shared.reconnect()
+        // The model you used last goes first, as it ran before: the tuner
+        // can look at the rest after.
+        if let last = LastModel.saved {
+            let path = models.appendingPathComponent(last.file).path
+            if FileManager.default.fileExists(atPath: path) {
+                await load(path: path, settings: last.settings, named: last.name)
+            } else {
+                LastModel.forget()
+            }
+        }
+        reopening = nil
         await retune()
-        if let last = UserDefaults.standard.string(forKey: Self.lastModel),
-           let model = recommendations.first(where: { $0.path == last && $0.onDevice }),
-           model.problem == nil, !model.failed {
-            await load(model)
+        // Saved the old way, by its whole path: found by its file's name.
+        if chat.model == nil, let old = UserDefaults.standard.string(forKey: Self.lastModel) {
+            UserDefaults.standard.removeObject(forKey: Self.lastModel)
+            let file = URL(fileURLWithPath: old).lastPathComponent
+            if let model = recommendations.first(where: { $0.onDevice && Self.file(of: $0.path, in: models) == file }) {
+                await load(model)
+            }
         }
         await refreshList()
     }
@@ -190,22 +210,31 @@ final class Library {
     /// passed here before. One that fails isn't used, and the next one that
     /// suits this device is named.
     func load(_ model: Recommendation, checking: Bool = false) async {
+        await load(path: model.path, settings: model.settings, named: model.name, checking: checking ? model : nil)
+    }
+
+    /// Loads the model at `path`. Once it runs it's the one to open next time;
+    /// while it loads it isn't, so a model that can't load doesn't stop Anvil
+    /// opening. With `model`, it's checked first.
+    private func load(
+        path: String, settings: LoadSettings, named name: String, checking model: Recommendation? = nil
+    ) async {
         chat.unload()
-        loading = model.name
+        loading = name
         error = nil
         next = nil
         defer {
             loading = nil
-            self.checking = nil
+            checking = nil
             checkStop = nil
         }
-        let (path, settings) = (model.path, model.settings)
+        LastModel.forget()
         do {
             let loaded = try await Task.detached(priority: .userInitiated) {
                 try Model.load(path: path, settings: settings)
             }.value
-            if checking && !passed(model) {
-                self.checking = model.name
+            if let model, !passed(model) {
+                checking = model.name
                 let stop = Stop()
                 checkStop = stop
                 let (purpose, instructions) = (purpose, chat.instructions)
@@ -227,8 +256,8 @@ final class Library {
                     return
                 }
             }
-            chat.use(loaded, named: model.name)
-            UserDefaults.standard.set(model.path, forKey: Self.lastModel)
+            chat.use(loaded, named: name)
+            LastModel(file: Self.file(of: path, in: models), name: name, settings: settings).save()
         } catch {
             self.error = message(error)
         }
@@ -266,9 +295,16 @@ final class Library {
     }
 
     private func passKey(_ model: Recommendation) -> String {
-        let file = URL(fileURLWithPath: model.path).lastPathComponent
+        let file = Self.file(of: model.path, in: models)
         let engine = device?.engine ?? Device.engine
         return "\(purpose == .chat ? "chat" : "coding")|\(file)|\(engine)"
+    }
+
+    /// Where `path` is in `models`: "ling-3.0-tiny-IQ4_XS.gguf".
+    nonisolated static func file(of path: String, in models: URL) -> String {
+        let base = models.resolvingSymlinksInPath().path + "/"
+        let path = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return path.hasPrefix(base) ? String(path.dropFirst(base.count)) : URL(fileURLWithPath: path).lastPathComponent
     }
 
     func delete(_ model: Recommendation) async {
@@ -331,8 +367,44 @@ final class Library {
     /// Back to choosing a model.
     func unload() {
         chat.unload()
+        LastModel.forget()
         UserDefaults.standard.removeObject(forKey: Self.lastModel)
         Task { await retune() }
+    }
+}
+
+/// The model you used last, to open again at launch: its file in the models
+/// folder (the folder's own path changes when the app is installed again),
+/// its name, and the settings it ran with.
+struct LastModel: Codable, Equatable {
+    let file: String
+    let name: String
+    let context: UInt32
+    let cacheBits: UInt8
+
+    private static let key = "last model"
+
+    init(file: String, name: String, settings: LoadSettings) {
+        self.file = file
+        self.name = name
+        context = settings.context
+        cacheBits = settings.cacheBits
+    }
+
+    var settings: LoadSettings { LoadSettings(context: context, cacheBits: cacheBits) }
+
+    static var saved: LastModel? {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(LastModel.self, from: $0) }
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(self) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
+    }
+
+    static func forget() {
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }
 

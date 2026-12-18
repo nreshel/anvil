@@ -416,7 +416,7 @@ struct ToolRow: View {
 /// computer: "Remember this about you?" with what it would remember.
 struct ApprovalCard: View {
     let question: ChatSession.Question
-    /// A plugin's tool: allow it from now on.
+    /// A plugin's tool, or remembering: allow it from now on.
     var always: (() -> Void)?
     let answer: (Bool) -> Void
 
@@ -464,6 +464,9 @@ struct ApprovalCard: View {
                     .buttonStyle(PrimaryButton())
                 if let always, question.title == ChatSession.toolQuestion {
                     Button("Always") { always() }
+                        .buttonStyle(SecondaryButton())
+                } else if let always, question.title == ChatSession.rememberQuestion {
+                    Button("Don't ask again") { always() }
                         .buttonStyle(SecondaryButton())
                 }
                 Button("Deny") { answer(false) }

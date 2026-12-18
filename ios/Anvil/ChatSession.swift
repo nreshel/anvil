@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import UIKit
 
 /// A conversation with the loaded model. Replies stream in as they're written,
 /// and every chat is kept, to go back to.
@@ -435,6 +436,50 @@ final class ChatSession {
         respond("")
     }
 
+    // MARK: Leaving Anvil
+
+    /// The answer that stopped because you left Anvil, to go on with when
+    /// you're back.
+    private var pausedAnswer: UUID?
+    /// The moment iOS gives Anvil to stop it cleanly.
+    private var leaving: UIBackgroundTaskIdentifier = .invalid
+
+    /// You left Anvil. iOS lets no app use the GPU in the background, so the
+    /// answer stops where it is, and goes on when you're back. One that waits
+    /// for your yes uses nothing meanwhile: it just waits.
+    func pause() {
+        guard replying, question == nil, inquiry == nil,
+              let last = lines.last, last.role == .assistant else {
+            return
+        }
+        pausedAnswer = last.id
+        leaving = UIApplication.shared.beginBackgroundTask(withName: "Pause the answer") {
+            MainActor.assumeIsolated { self.letGo() }
+        }
+        stopper?.stop()
+    }
+
+    /// You're back: an answer that stopped as you left is written again.
+    /// What it read is still in the model's memory, so that's quick. Work in
+    /// a project goes on when you say so: it may have changed files.
+    func resume() {
+        guard let id = pausedAnswer, !replying else {
+            return
+        }
+        pausedAnswer = nil
+        guard let last = lines.last, last.id == id, last.outcome == "stopped", last.project == nil else {
+            return
+        }
+        retry()
+    }
+
+    private func letGo() {
+        if leaving != .invalid {
+            UIApplication.shared.endBackgroundTask(leaving)
+            leaving = .invalid
+        }
+    }
+
     /// Your answer to the model's question. Nothing: stop.
     func respond(_ text: String) {
         let asked = inquiry
@@ -442,18 +487,31 @@ final class ChatSession {
         asked?.answer(text)
     }
 
-    /// `always`: a plugin's tool doesn't ask again, as on a computer.
+    /// `always`: a plugin's tool doesn't ask again, as on a computer; nor
+    /// does remembering.
     func answer(_ yes: Bool, always: Bool = false) {
         let asked = question
         question = nil
         if always, let asked {
-            alwaysAllowed = Array(Set(alwaysAllowed + [Self.tool(of: asked.detail)])).sorted()
+            if asked.title == Self.rememberQuestion {
+                remembersFreely = true
+            } else {
+                alwaysAllowed = Array(Set(alwaysAllowed + [Self.tool(of: asked.detail)])).sorted()
+            }
         }
         asked?.answer(yes)
     }
 
     /// What a plugin's tool asks.
     nonisolated static let toolQuestion = "Use this tool?"
+    /// What remembering asks.
+    nonisolated static let rememberQuestion = "Remember this about you?"
+    private nonisolated static let remembersFreelyKey = "memory.without asking"
+
+    /// Anvil adds to what it knows about you without asking.
+    var remembersFreely = UserDefaults.standard.bool(forKey: "memory.without asking") {
+        didSet { UserDefaults.standard.set(remembersFreely, forKey: Self.remembersFreelyKey) }
+    }
 
     /// Plugin tools you said to always allow, as "Ask question from deepwiki".
     var alwaysAllowed = UserDefaults.standard.stringArray(forKey: "plugins.always") ?? [] {
@@ -468,7 +526,10 @@ final class ChatSession {
     /// A plugin's tool you always allow: it doesn't ask. Read on the thread
     /// that asks.
     nonisolated static func allowed(_ title: String, _ detail: String) -> Bool {
-        title == toolQuestion
+        if title == rememberQuestion {
+            return UserDefaults.standard.bool(forKey: remembersFreelyKey)
+        }
+        return title == toolQuestion
             && (UserDefaults.standard.stringArray(forKey: "plugins.always") ?? []).contains(tool(of: detail))
     }
 
@@ -508,7 +569,10 @@ final class ChatSession {
         let conversation = [ChatMessage(role: .system, text: instructions)]
             + lines.map { ChatMessage(role: $0.role, text: $0.text) }
         var answer = Line(role: .assistant, text: "")
-        // Ask and Agent work in the open project.
+        // Ask and Agent work in the open project: Scratch if there's none.
+        if mode != .chat, project == nil, let scratch = try? Project.scratch() {
+            open(scratch)
+        }
         let working = mode == .chat ? nil : folder
         if working != nil {
             answer.project = project?.id
@@ -667,6 +731,7 @@ final class ChatSession {
         _ result: Result<Reply, Error>, for id: UUID, in chat: UUID,
         also: (inout Line) -> Void = { _ in }
     ) {
+        defer { letGo() }
         replying = false
         stopper = nil
         question = nil
@@ -685,6 +750,11 @@ final class ChatSession {
         if chat == chatID, let index = lines.firstIndex(where: { $0.id == id }) {
             Self.write(result, into: &lines[index])
             also(&lines[index])
+            if pausedAnswer == id, lines[index].outcome == "stopped" {
+                lines[index].note = lines[index].project == nil
+                    ? "paused while you were away"
+                    : "paused while you were away: say go on"
+            }
             save()
         } else if var kept = SavedChat.load(chat), let index = kept.lines.firstIndex(where: { $0.id == id }) {
             // You went to another chat meanwhile: the answer goes with its own.

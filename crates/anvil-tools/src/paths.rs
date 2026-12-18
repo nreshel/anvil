@@ -153,8 +153,13 @@ impl ProjectRoot {
         let relative = if rooted {
             let inside = strip_folder(path, &self.dir)
                 .or_else(|| strip_folder(path, &self.real))
-                .ok_or_else(|| outside(given))?;
-            inside.to_string_lossy().replace('\\', "/")
+                .map(|inside| inside.to_string_lossy().replace('\\', "/"));
+            match inside {
+                Some(inside) => inside,
+                // Small models take the project for a container's: "/",
+                // "/app", "/workspace". They mean the project itself.
+                None => as_if_root(&slashed).ok_or_else(|| outside(given))?,
+            }
         } else {
             slashed.clone()
         };
@@ -322,6 +327,19 @@ pub(crate) fn join_shown(folder: &str, name: &str) -> String {
     }
 }
 
+/// Where a container keeps the project, as models imagine it: "/app/src"
+/// is "src". None for any other absolute path.
+fn as_if_root(slashed: &str) -> Option<String> {
+    const ROOTS: [&str; 5] = ["/app", "/workspace", "/project", "/repo", "/code"];
+    if slashed.trim_end_matches('/').is_empty() {
+        return Some(String::new());
+    }
+    ROOTS.iter().find_map(|root| {
+        let rest = slashed.strip_prefix(root)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/').to_string())
+    })
+}
+
 fn outside(given: &str) -> ToolError {
     ToolError::Forbidden(format!(
         "{given} is outside the project folder; use a path inside it, relative to the \
@@ -413,6 +431,24 @@ mod tests {
             .resolve(&elsewhere.path().display().to_string())
             .unwrap_err();
         assert!(matches!(error, ToolError::Forbidden(_)), "{error}");
+    }
+
+    /// "/" and a container's "/app" are what small models call the project.
+    #[cfg(unix)]
+    #[test]
+    fn a_containers_root_is_the_project() {
+        let fx = Fixture::new();
+        for (given, shown) in [
+            ("/", "."),
+            ("/app", "."),
+            ("/app/src/main.rs", "src/main.rs"),
+            ("/workspace/src", "src"),
+        ] {
+            assert_eq!(fx.root().resolve(given).unwrap().shown, shown, "{given}");
+        }
+        for given in ["/etc/passwd", "/application", "/app/../.."] {
+            assert!(fx.root().resolve(given).is_err(), "{given}");
+        }
     }
 
     #[test]

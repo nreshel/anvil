@@ -9,6 +9,8 @@ anvil-agent.workspace = true
 anvil-config.workspace = true
 # The grammars and the definitions behind the editor's outline.
 anvil-context.workspace = true
+# Open from GitHub, and a pull request back.
+anvil-github.workspace = true
 anvil-llm.workspace = true
 anvil-sandbox.workspace = true
 anvil-setup.workspace = true

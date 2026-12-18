@@ -89,9 +89,13 @@ pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
         let text = text.to_lowercase();
         words.iter().any(|word| text.contains(word))
     };
-    const ABOUT: &[&str] = &["plugin", "plug-in", "skill"];
+    const ABOUT: &[&str] = &["plugin", "plug-in", "skill", "bundle"];
     const MAKE: &[&str] = &[
         "add",
+        "design",
+        "set up",
+        "turn it into",
+        "turn this into",
         "make",
         "create",
         "build",
@@ -214,8 +218,14 @@ impl Extras {
         self.store.is_some()
     }
 
-    /// Why this plugin can't be added. You're only asked about one that can.
+    /// Why this plugin can't be added, or this fact kept. You're only asked
+    /// about what can be.
     pub(crate) fn wont_add(&self, call: &ToolCall) -> Option<ToolError> {
+        // Known already, or not to be kept: you aren't asked.
+        if let ToolCall::Memory(MemoryCall::Remember { fact }) = call {
+            let memory = self.memory.as_ref()?;
+            return memory.check(fact).err().map(ToolError::Rejected);
+        }
         let ToolCall::Plugin(PluginCall::AddPlugin {
             name,
             description,

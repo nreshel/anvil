@@ -63,6 +63,12 @@ It's built for the processor of the Mac running the script.
 Under **Project**, choose **Open a folder…** to work on your own files.
 Anvil remembers your recent projects.
 
+**Open from GitHub…** brings a repository's files into a folder of their own (`~/Anvil/<name>`),
+with no git needed. When Anvil has changed them, **Send to GitHub…** puts the changes on a
+new branch and opens a pull request for you to review and merge on GitHub. It uses the GitHub
+plugin's token (Contents and Pull requests access). Without a token, only public repositories
+open, and nothing can be sent back. The iPhone app has both, under Projects.
+
 On an iPhone or iPad, Anvil runs a small model in the app itself, chosen for the device by
 the same tuner. It's early: build it with Xcode as [ios/README.md](ios/README.md) says.
 

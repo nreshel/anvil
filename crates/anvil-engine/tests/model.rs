@@ -211,3 +211,51 @@ async fn thinking_is_switched_off_and_on() {
         }
     }
 }
+
+/// A model that thinks still gives the JSON asked for: the answer, not the
+/// thinking, is what has to fit the schema.
+#[tokio::test]
+#[ignore = "needs ANVIL_THINKING_MODEL"]
+async fn a_thinking_model_still_fits_a_schema() {
+    let Ok(path) = std::env::var("ANVIL_THINKING_MODEL") else {
+        return;
+    };
+    let settings = Settings {
+        ctx: 4096,
+        batch: 256,
+        ..Settings::default()
+    };
+    let engine = LocalEngine::load(&PathBuf::from(path), &settings).expect("the model loads");
+    let schema = json!({
+        "oneOf": [
+            {"type": "object", "properties": {"tool": {"const": "web_search"}, "query": {"type": "string"}},
+             "required": ["tool", "query"]},
+            {"type": "object", "properties": {"tool": {"const": "answer"}}, "required": ["tool"]},
+        ]
+    });
+    for effort in [None, Some("on")] {
+        let mut asked = request(
+            vec![
+                Message::system("You are a helpful assistant. You can search the web."),
+                Message::user(
+                    "What will the weather be in Toronto tomorrow?\n\nBefore you answer: \
+                     is there something to look up? Reply with one JSON object.",
+                ),
+            ],
+            Output::Json {
+                name: "next".into(),
+                schema: schema.clone(),
+            },
+        );
+        asked.max_tokens = Some(400);
+        asked.sampling.reasoning_effort = effort.map(str::to_owned);
+        let reply = engine
+            .chat(&asked, &CancellationToken::new(), &mut |_| {})
+            .await
+            .unwrap();
+        println!("{effort:?}: {reply:?}");
+        let value: serde_json::Value = serde_json::from_str(reply.content.trim())
+            .unwrap_or_else(|error| panic!("{effort:?}: {error}: {reply:?}"));
+        assert!(value["tool"].is_string(), "{value}");
+    }
+}
