@@ -458,7 +458,7 @@ impl App {
                     let _ = reply.send(self.remote_send(message, ctx));
                 }
                 Call::View { chat, have, reply } => {
-                    let task = self.tasks.iter().find(|task| task.id == chat);
+                    let task = self.chat_for_phone(chat).map(|index| &self.tasks[index]);
                     let _ = reply.send(task.map(|task| self.remote_view(task, have)));
                 }
                 Call::Answer {
@@ -469,7 +469,8 @@ impl App {
                     let _ = reply.send(self.remote_answer(chat, answer, ctx));
                 }
                 Call::Stop { chat, reply } => {
-                    let stopped = match self.tasks.iter_mut().find(|task| task.id == chat) {
+                    let index = self.chat_for_phone(chat);
+                    let stopped = match index.map(|index| &mut self.tasks[index]) {
                         Some(task) if task.running() => {
                             task.stop();
                             Ok(())
@@ -483,6 +484,18 @@ impl App {
         }
         self.remote.changed();
         ctx.request_repaint();
+    }
+
+    /// Without Developer mode the window shows only the assistant's chats,
+    /// and so does the phone.
+    fn phone_sees(&self, task: &Task) -> bool {
+        self.prefs.developer || task.project == self.own
+    }
+
+    fn chat_for_phone(&self, chat: u64) -> Option<usize> {
+        self.tasks
+            .iter()
+            .position(|task| task.id == chat && self.phone_sees(task))
     }
 
     fn remote_about(&self) -> wire::About {
@@ -525,7 +538,7 @@ impl App {
         self.tasks
             .iter()
             .rev()
-            .filter(|task| self.prefs.developer || task.project == self.own)
+            .filter(|task| self.phone_sees(task))
             .map(|task| wire::ChatSummary {
                 id: task.id,
                 title: task.title.clone(),
@@ -613,9 +626,7 @@ impl App {
         }
         let prior = match message.chat {
             Some(id) => Some(
-                self.tasks
-                    .iter()
-                    .position(|task| task.id == id)
+                self.chat_for_phone(id)
                     .ok_or("That chat isn't on the computer any more.")?,
             ),
             None => None,
@@ -666,9 +677,7 @@ impl App {
         ctx: &egui::Context,
     ) -> Result<(), String> {
         let index = self
-            .tasks
-            .iter()
-            .position(|task| task.id == chat)
+            .chat_for_phone(chat)
             .ok_or("That chat isn't on the computer any more.")?;
         // Chat couldn't do it: which mode should?
         if let Some(Item::SwitchMode { answer: None }) = self.tasks[index].thread.items.last() {
