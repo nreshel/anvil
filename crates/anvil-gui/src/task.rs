@@ -59,7 +59,16 @@ pub struct SavedChat {
     draft: Draft,
 }
 
+/// Each chat's number, for the phone: it stays the chat's for its life.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Task {
+    /// Stays the same as turns are added: how a phone names the chat.
+    pub id: u64,
     /// What you typed in this chat and haven't sent, while another is shown.
     pub draft: Draft,
     pub turns: Vec<Turn>,
@@ -128,6 +137,7 @@ impl Task {
             ctx.request_repaint();
         });
         Self {
+            id: next_id(),
             turns: Vec::new(),
             title: title(task),
             project,
@@ -237,6 +247,7 @@ impl Task {
             ));
         }
         Self {
+            id: next_id(),
             turns: saved.turns,
             title: saved.title,
             project: saved.project,
@@ -263,6 +274,7 @@ impl Task {
 
     pub fn append_turn(&mut self, previous: Option<&mut Self>, mut turn: Turn) {
         if let Some(previous) = previous {
+            self.id = previous.id;
             if !previous.turns.is_empty() {
                 self.title = previous.title.clone();
             }
@@ -467,6 +479,21 @@ impl Task {
             let reply = std::mem::take(&mut self.reply);
             let _ = answer.send(reply.clone());
             self.thread.answered(true, &reply);
+        }
+    }
+
+    /// Your answer to the model's question, from your phone.
+    pub fn answer_with(&mut self, words: &str) {
+        self.reply = words.to_string();
+        self.answer();
+    }
+
+    /// What it waits for you to say, if anything: a yes or no, or words.
+    pub fn asks_for_words(&self) -> Option<bool> {
+        match self.pending {
+            Some(Pending::Question(_)) => Some(true),
+            Some(_) => Some(false),
+            None => None,
         }
     }
 

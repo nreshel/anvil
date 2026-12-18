@@ -762,7 +762,7 @@ impl App {
             task.demo = true;
             Ok(task)
         } else {
-            self.start_agent(&text, project, ctx, &mut turn)
+            self.start_agent(&text, project, ctx, &mut turn, self.current, self.mode())
         };
         match started {
             Ok(mut task) => {
@@ -822,13 +822,18 @@ impl App {
         }
     }
 
+    /// Starts a turn of the chat at `prior` (None: a new chat) in `mode`.
     fn start_agent(
         &self,
         text: &str,
         project: PathBuf,
         ctx: &egui::Context,
         turn: &mut Turn,
+        prior: Option<usize>,
+        mode: Mode,
     ) -> Result<Task> {
+        // Without Developer mode, it's the assistant: Auto.
+        let mode = if self.prefs.developer { mode } else { Mode::Auto };
         let Some((config, _)) = &self.config else {
             bail!("no anvil.toml was found, so there's no model to run (try --demo)");
         };
@@ -837,14 +842,14 @@ impl App {
         };
         let mut notes = Vec::new();
         let attached = Attachments::read(&turn.files)?;
-        let prior = self.current.and_then(|i| self.tasks.get(i));
+        let prior = prior.and_then(|i| self.tasks.get(i));
         let context = prior.map(Task::conversation).unwrap_or_default();
         let sandbox = if let Some(active) = prior.and_then(|t| t.sandbox.clone()) {
             Some(active)
         } else if self.prefs.developer
             && self.prefs.sandbox
             && config.sandbox.enabled
-            && !self.mode().reads_only()
+            && !mode.reads_only()
         {
             match Sandbox::create(&project, &config.sandbox.dir) {
                 Ok(sandbox) => Some(sandbox),
@@ -873,7 +878,7 @@ impl App {
         // The rest needs the model's profile, and which model this task gets is
         // only known once the run has started: see `prepare`.
         let (mut prefs, roles, offers) = (self.prefs.clone(), self.roles(), self.offers.clone());
-        prefs.mode = self.mode();
+        prefs.mode = mode;
         let pick = match models::pick(config, prefs.profile.as_deref()) {
             // Everyday questions get the everyday model.
             Pick::Auto if prefs.mode == Mode::Chat || !prefs.developer => Pick::Everyday,
@@ -994,8 +999,8 @@ impl App {
         };
         let mut task = Task::start(text, project, sandbox, run, &self.handle, ctx);
         task.thread.items.extend(notes.into_iter().map(Item::Note));
-        task.reads_only = self.mode().reads_only();
-        task.thread.plain = self.answers_in_words();
+        task.reads_only = mode.reads_only();
+        task.thread.plain = mode == Mode::Chat || !self.prefs.developer;
         Ok(task)
     }
 
