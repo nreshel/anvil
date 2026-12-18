@@ -2409,3 +2409,34 @@ template's own default is off: llama-server switches it on.
 | 164 | More thinking raises the limit per reply: 2, 4 or 8 times for medium, high and above, compared with the profile's level, and never more than fits. | Thinking counts as part of the reply. At 4096 tokens a long thought leaves no room for the answer, and the step is wasted. |
 | 165 | Auto shows both models' sliders. | Which one gets the task is only known after you send it. |
 | 166 | `--reasoning-effort` gives an error for a level the model doesn't have. | It would be ignored, or put in the prompt as a word the model never learned. |
+
+## A conversation that fits a small context (2026-12-18)
+
+The iOS test sometimes failed with "the conversation is 2057 tokens, and the model was set up for
+2048": SmolLM2 135M read a file a few times, and the next step's prompt was too long to start. On a
+phone with a 4096 context, a long Ask or Agent task would end the same way.
+
+### What was wrong
+
+- **The schema wasn't counted.** Each step asks for its JSON with the schema written into the system
+  prompt (`chat_form`). The budget held the extra tools' part of it, not Anvil's own: several
+  hundred tokens. On a computer the budget is half the context, so nobody noticed; the phone's budget is the
+  context less the reply, so 1536 + 500 didn't fit 2048.
+- **The last two steps were kept whole even over budget**, and the earlier chat (up to 8000
+  characters) came along whole.
+
+### What changed
+
+- `Form::instructions` gives the text `chat_form` adds; `History::prompt` takes what's sent along
+  (schema, nudge, done before its answer) and keeps the whole within the budget.
+- If shortening old results and folding old steps isn't enough, the newest result is shortened,
+  the last steps are folded, and the oldest lines of the "Earlier steps" list go.
+- The earlier chat gets what's left of half the budget, its latest lines.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 167 | Whatever is sent with the history counts against its budget. | The model reads all of it; a budget that leaves something out is a wish. |
+| 168 | In a small context, the last steps go too rather than send a prompt that doesn't fit. | A step the model sees in short is better than an error that ends the task. |
+| 169 | The earlier chat is cut from its start, by lines. | The latest messages are the ones the task follows on from. |
