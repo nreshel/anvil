@@ -14,6 +14,7 @@ struct ChatView: View {
     @State private var unreadable: String?
     @State private var showingProjects = false
     @State private var showingPlugins = false
+    @State private var showingThinking = false
     @AppStorage("web.explained") private var webExplained = false
     @FocusState private var typing: Bool
 
@@ -472,27 +473,30 @@ struct ChatView: View {
         .disabled(chat.replying)
     }
 
-    /// How hard the model thinks before it answers: off and on, or levels.
+    /// How hard the model thinks before it answers: a slider with the levels
+    /// this model has, as on a computer.
     private func thinking(_ details: ModelDetails) -> some View {
-        let chosen = Binding(
-            get: { chat.thinking ?? details.thinkingDefault ?? "" },
-            set: { chat.thinking = $0 }
-        )
-        return Menu {
-            Picker("Thinking", selection: chosen) {
-                ForEach(details.thinking, id: \.self) { level in
-                    Text(level.prefix(1).uppercased() + level.dropFirst()).tag(level)
-                }
-            }
+        let now = chat.thinking ?? details.thinkingDefault ?? details.thinking.first ?? ""
+        let chosen = Binding(get: { now }, set: { chat.thinking = $0 })
+        return Button {
+            showingThinking = true
         } label: {
-            Image(systemName: chosen.wrappedValue == "off" ? "lightbulb.slash" : "lightbulb")
+            Image(systemName: now == "off" ? "lightbulb.slash" : "lightbulb")
                 .font(.system(size: 17))
-                .foregroundStyle(chosen.wrappedValue == "off" ? Anvil.text2 : Anvil.accent)
+                .foregroundStyle(now == "off" ? Anvil.text2 : Anvil.accent)
                 .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Thinking")
-        .accessibilityValue(chosen.wrappedValue)
+        .accessibilityValue(ThinkingSlider.title(now))
         .disabled(chat.replying)
+        .popover(isPresented: $showingThinking, arrowEdge: .bottom) {
+            ThinkingSlider(levels: details.thinking, chosen: chosen, usual: details.thinkingDefault) {
+                chat.thinking = nil
+            }
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
     // MARK: The status line
@@ -617,6 +621,84 @@ extension Search {
         switch self {
         case .exa: "web.exa"
         case .parallel: "web.parallel"
+        }
+    }
+}
+
+/// How hard the model thinks: one stop for each level it has, from the
+/// least to the most, as the desktop's slider.
+struct ThinkingSlider: View {
+    let levels: [String]
+    @Binding var chosen: String
+    /// The model's own, when you don't choose.
+    let usual: String?
+    let reset: () -> Void
+
+    var body: some View {
+        let last = Double(max(levels.count - 1, 1))
+        let at = Binding<Double>(
+            get: { Double(levels.firstIndex(of: chosen) ?? 0) },
+            set: { value in
+                let index = min(max(Int(value.rounded()), 0), levels.count - 1)
+                if levels.indices.contains(index) {
+                    chosen = levels[index]
+                }
+            }
+        )
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Thinking").font(.inter(15, semibold: true)).foregroundStyle(Anvil.text)
+                Spacer()
+                Text(Self.title(chosen)).font(.inter(15)).foregroundStyle(Anvil.accent)
+            }
+            Slider(value: at, in: 0...last, step: 1)
+                .tint(Anvil.accent)
+                .accessibilityLabel("How hard it thinks")
+                .accessibilityValue(Self.title(chosen))
+            HStack(spacing: 0) {
+                ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
+                    Text(Self.title(level))
+                        .font(.inter(11))
+                        .foregroundStyle(level == chosen ? Anvil.text : Anvil.text3)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, alignment: Self.alignment(index, of: levels.count))
+                }
+            }
+            .accessibilityHidden(true)
+            HStack {
+                Text("More thinking is slower, but better at hard questions.")
+                    .font(.inter(12))
+                    .foregroundStyle(Anvil.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let usual, usual != chosen {
+                    Spacer(minLength: 8)
+                    Button("Usual") { reset() }
+                        .font(.inter(13))
+                        .foregroundStyle(Anvil.accent)
+                        .accessibilityLabel("Back to the usual: \(Self.title(usual))")
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 300)
+        .background(Anvil.surface)
+        .sensoryFeedback(.selection, trigger: chosen)
+    }
+
+    /// The first label under the rail's start, the last under its end.
+    static func alignment(_ index: Int, of count: Int) -> Alignment {
+        index == 0 ? .leading : index == count - 1 ? .trailing : .center
+    }
+
+    /// As the desktop names them.
+    static func title(_ level: String) -> String {
+        switch level {
+        case "off", "none": "Off"
+        case "on": "On"
+        case "xhigh": "Extra high"
+        case "": "Its own"
+        default: level.prefix(1).uppercased() + level.dropFirst()
         }
     }
 }

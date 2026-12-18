@@ -163,6 +163,13 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(read.settings.cacheBits, 8)
     }
 
+    /// The thinking slider names its stops as the desktop does.
+    func testThinkingLevelsAreNamedAsOnAComputer() {
+        XCTAssertEqual(["off", "low", "xhigh", "max"].map(ThinkingSlider.title), ["Off", "Low", "Extra high", "Max"])
+        XCTAssertEqual(ThinkingSlider.alignment(0, of: 3), .leading)
+        XCTAssertEqual(ThinkingSlider.alignment(2, of: 3), .trailing)
+    }
+
     /// Ask and Agent have a folder to work in before you open a project.
     func testThereIsAlwaysAScratchFolder() throws {
         let scratch = try Project.scratch()
