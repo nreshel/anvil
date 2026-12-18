@@ -532,8 +532,19 @@ fn servers_from_the_mcp_registry_are_found_and_set_up() {
         .scroll_to_me();
     frames(&mut h, 30);
     h.get_by_label("Set up brave-search-mcp-server").click();
+    // Until the look for npx answers, that's all it says it needs; on a Mac it
+    // asks a login shell, which can take longer than a few frames.
+    wait_for(
+        &mut h,
+        "the look for npx",
+        |h| matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.found.is_some()),
+    );
+    // As if Node.js is installed, so that the key is what it still needs.
+    let Some(Dialog::Setup(setup)) = &mut h.state_mut().plugins.dialog else {
+        panic!("the setup is open");
+    };
+    setup.found = Some(true);
     frames(&mut h, 3);
-    assert!(matches!(h.state().plugins.dialog, Some(Dialog::Setup(_))));
     h.get_by_label_contains("Published by github.com/brave in the MCP Registry");
     h.get_by_label("It needs its BRAVE_API_KEY.");
     picture(&mut h, "registry-setup");
