@@ -341,7 +341,8 @@ async fn a_model_can_be_downloaded_before_there_is_memory_for_it() {
 
     scan.disk = 0;
     let full = download(&scan, &choice, &token, |_| {}).await;
-    assert!(full.err().unwrap().to_string().contains("disk"));
+    let full = format!("{:#}", full.unwrap_err());
+    assert!(full.contains("disk"), "{full}");
 }
 
 #[test]

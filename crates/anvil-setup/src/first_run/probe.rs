@@ -433,14 +433,24 @@ async fn measured_again(scan: &Assessment) -> Result<Assessment> {
     tokio::task::spawn_blocking(move || scan.measured_again()).await?
 }
 
-/// One setup at a time, until this is dropped.
-fn lock(root: &Path) -> Result<fs::File> {
+/// One setup at a time, until this is dropped. A program that another thread
+/// is starting holds a copy of every open file until it runs, a lock a setup
+/// just let go of too: so it tries for a little while before saying another
+/// setup is running.
+async fn lock(root: &Path) -> Result<fs::File> {
+    const TRIES: u32 = 20;
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(root.join("setup.lock"))?;
+    for _ in 1..TRIES {
+        if lock.try_lock().is_ok() {
+            return Ok(lock);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     lock.try_lock()
         .context("Another Anvil setup is already running")?;
     Ok(lock)
@@ -454,7 +464,7 @@ pub async fn download(
     cancel: &CancellationToken,
     status: impl Fn(String),
 ) -> Result<PathBuf> {
-    let _lock = lock(&scan.root)?;
+    let _lock = lock(&scan.root).await?;
     ensure!(!cancel.is_cancelled(), "Setup cancelled");
     for look in [scan, &measured_again(scan).await?] {
         let obstacle = look.obstacle(candidate);
@@ -478,7 +488,7 @@ pub async fn configure(
     cancel: &CancellationToken,
     status: impl Fn(String),
 ) -> Result<Verified> {
-    let _lock = lock(&scan.root)?;
+    let _lock = lock(&scan.root).await?;
     ensure!(!cancel.is_cancelled(), "Setup cancelled");
     // What the window showed first, then how it is now.
     for look in [scan, &measured_again(scan).await?] {
@@ -636,4 +646,35 @@ pub async fn configure(
 pub struct ModelFailed {
     pub(super) failure: String,
     pub(super) runtime_hint: &'static str,
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::lock;
+
+    #[tokio::test]
+    async fn a_setup_waits_for_a_lock_let_go_of_a_moment_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock(dir.path()).await.unwrap();
+        // As a program being started holds it, until it runs.
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        assert!(lock(dir.path()).await.is_ok());
+        release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_setup_is_told_another_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let _held = lock(dir.path()).await.unwrap();
+        let error = lock(dir.path()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Another Anvil setup is already running"),
+            "{error:#}"
+        );
+    }
 }
