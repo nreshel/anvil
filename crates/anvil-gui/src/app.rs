@@ -17,6 +17,7 @@ mod github;
 mod layout;
 mod model_setup;
 mod plugins;
+mod remote;
 mod talk;
 mod thinking;
 mod web;
@@ -140,6 +141,8 @@ pub struct Prefs {
     /// The assistant reads what it knows about you, and may add to it.
     #[serde(default = "remember_by_default")]
     pub remember: bool,
+    /// Your phone may use Anvil here.
+    pub remote: remote::Preferences,
 }
 
 fn remember_by_default() -> bool {
@@ -176,6 +179,7 @@ impl Default for Prefs {
             web: Default::default(),
             developer: false,
             remember: true,
+            remote: Default::default(),
         }
     }
 }
@@ -306,6 +310,8 @@ pub struct App {
     /// How hard each model can think.
     offers: Offers,
     gpu: Gpu,
+    /// Phones using Anvil here.
+    remote: remote::Remote,
 }
 
 impl App {
@@ -450,6 +456,7 @@ impl App {
             models,
             offers,
             gpu: Gpu::watch(ctx),
+            remote: remote::Remote::new(),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
         let project = if app.prefs.developer {
@@ -543,7 +550,9 @@ impl App {
     }
 
     /// A new task's answer is a chat's, in words, not a task's steps: in
-    /// Chat mode, and from the assistant.
+    /// Chat mode, and from the assistant. (`start_agent` decides it for each
+    /// turn; tests ask the window.)
+    #[cfg(test)]
     fn answers_in_words(&self) -> bool {
         self.mode() == Mode::Chat || !self.prefs.developer
     }
@@ -833,7 +842,11 @@ impl App {
         mode: Mode,
     ) -> Result<Task> {
         // Without Developer mode, it's the assistant: Auto.
-        let mode = if self.prefs.developer { mode } else { Mode::Auto };
+        let mode = if self.prefs.developer {
+            mode
+        } else {
+            Mode::Auto
+        };
         let Some((config, _)) = &self.config else {
             bail!("no anvil.toml was found, so there's no model to run (try --demo)");
         };
@@ -1277,11 +1290,13 @@ impl App {
         };
         let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
         let mut added = Vec::new();
+        let mut news = false;
         for (index, task) in self.tasks.iter_mut().enumerate() {
-            task.poll(&always, &self.handle);
+            news |= task.poll(&always, &self.handle);
             let new = task.thread.plugins.drain(..);
             added.extend(new.map(|name| (name, task.project.clone())));
             let finished = task.review.poll();
+            news |= finished.is_some();
             match finished {
                 Some(Finished::Loaded) => {
                     // Edited back to how it was: nothing to review anymore.
@@ -1327,6 +1342,9 @@ impl App {
                 }
             }
         }
+        if news {
+            self.remote.changed();
+        }
         for (sandbox, project) in left {
             self.leave_sandbox(&sandbox, &project);
         }
@@ -1356,12 +1374,19 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Before each frame, and while the window is hidden too: chats go on,
+    /// and your phone is answered, with Anvil in the Dock.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        self.sync_remote(ctx);
+        self.serve_remote(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.model_setup.is_none() {
             self.shortcuts(&ctx);
         }
-        self.poll();
         self.sync_drafts(&ctx);
         self.go_on(&ctx);
         self.closing(&ctx);
@@ -1382,6 +1407,7 @@ impl eframe::App for App {
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);
         self.github_dialog(&ctx);
+        self.pairing_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -1536,6 +1562,8 @@ fn open_file(path: &Path) {
 
 #[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod remote_tests;
 #[cfg(test)]
 mod ui_tests;
 

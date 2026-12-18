@@ -518,6 +518,8 @@ impl App {
             });
             keep
         });
+        ui.add_space(14.0);
+        self.remote_settings(ui);
 
         if !self.prefs.developer {
             ui.add_space(10.0);
