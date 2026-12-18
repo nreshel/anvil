@@ -20,7 +20,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
 use crate::template::{Said, Template};
-use crate::think::ThinkSplitter;
+use crate::think::{self, ThinkSplitter};
 use crate::{Cache, EngineError, Job, Settings, Update, tools};
 
 /// llama.cpp's `llama_flash_attn_type`. A cache in fewer than 16 bits needs
@@ -190,10 +190,17 @@ impl Turn<'_> {
         let request = &job.request;
         let (messages, schema) = prepare(request)?;
         let effort = request.sampling.reasoning_effort.as_deref();
-        let prompt = match self.jinja.render(&messages, effort) {
+        let mut prompt = match self.jinja.render(&messages, effort) {
             Some(prompt) => prompt,
             None => self.builtin(messages)?,
         };
+        // A reply that must fit a schema can't think first: the grammar
+        // holds from its first token, and what it wrote would count as
+        // thinking. A template that opens the thinking gets it closed, empty,
+        // as its own "off" does; the answer itself may still think.
+        if schema.is_some() && ThinkSplitter::opened_by(&prompt) {
+            prompt.push_str(think::CLOSE);
+        }
         let vocab = self.model.vocab();
         let tokens = vocab.tokenize(prompt.as_bytes(), true, true);
         let room = ctx.n_ctx() as usize;

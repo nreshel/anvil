@@ -195,10 +195,18 @@ pub async fn chat_form<T, B: Backend>(
 
     let json = match strategy {
         Strategy::Schema if response.content.trim().is_empty() => {
-            return Err(StructuredError::NoAnswer {
-                expected: "a JSON object",
-                response: Box::new(response),
-            });
+            // A server that holds the reply to the schema from its first
+            // token, for a model whose template opened its thinking, files
+            // the JSON as the thinking.
+            match json_in(&response.reasoning) {
+                Some(json) => json,
+                None => {
+                    return Err(StructuredError::NoAnswer {
+                        expected: "a JSON object",
+                        response: Box::new(response),
+                    });
+                }
+            }
         }
         Strategy::Schema => response.content.clone(),
         Strategy::Tools => {
@@ -235,6 +243,25 @@ pub async fn chat_form<T, B: Backend>(
             response: Box::new(response),
         }),
     }
+}
+
+/// The JSON object `text` is, or ends with: the whole of it if it parses,
+/// else its last `{...}` that does.
+fn json_in(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let parses =
+        |candidate: &str| serde_json::from_str::<Value>(candidate).is_ok_and(|v| v.is_object());
+    if parses(text) {
+        return Some(text.to_string());
+    }
+    let end = text.rfind('}')? + 1;
+    text.match_indices('{')
+        .map(|(start, _)| &text[start..end])
+        .find(|candidate| parses(candidate))
+        .map(str::to_string)
 }
 
 /// `T`'s JSON schema, ready to send.
@@ -375,6 +402,21 @@ mod tests {
     #[derive(Debug, Deserialize, JsonSchema)]
     struct Plan {
         steps: Vec<String>,
+    }
+
+    #[test]
+    fn json_filed_as_thinking_is_found() {
+        assert_eq!(
+            json_in(" {\"tool\": \"answer\"} ").as_deref(),
+            Some(r#"{"tool": "answer"}"#)
+        );
+        let thought = r#"I should search. {"tool": "web_search", "query": "a {b}"}"#;
+        assert_eq!(
+            json_in(thought).as_deref(),
+            Some(r#"{"tool": "web_search", "query": "a {b}"}"#)
+        );
+        assert_eq!(json_in("just thinking"), None);
+        assert_eq!(json_in(""), None);
     }
 
     #[test]

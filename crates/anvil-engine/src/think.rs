@@ -8,7 +8,7 @@
 use anvil_llm::StreamEvent;
 
 const OPEN: &str = "<think>";
-const CLOSE: &str = "</think>";
+pub(crate) const CLOSE: &str = "</think>";
 
 /// Feed it the reply's text as it comes; it says what is reasoning and what is
 /// answer. A tag split across two pieces is held back until it's whole.
