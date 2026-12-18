@@ -66,10 +66,11 @@ pub enum AgentEvent {
         pinned: Vec<String>,
         /// Tokens the system prompt takes (Milestone 9: the window's budget meter).
         system_tokens: usize,
-        /// Tokens the tools from outside take: web search, and plugins' tools.
+        /// Tokens the tools take: the action's schema, sent with every
+        /// step, with the tools from outside (web search, plugins' tools).
         tool_tokens: usize,
         /// The fixed start of the prompt (system prompt, those tools, map,
-        /// pinned files, task), of the whole budget.
+        /// pinned files, earlier conversation, task), of the whole budget.
         fixed_tokens: usize,
         budget_tokens: usize,
         /// False if the server couldn't count and these are estimates.

@@ -368,7 +368,9 @@ Every run's prompt starts the same way, and stays within `[context] budget_token
    @src/parse.rs"`) and the file goes into the prompt up front.
 4. **The steps so far.** When they'd go over the budget, old tool results become one line
    each, then the oldest steps are folded into a short "Earlier steps" list. The last two
-   steps always stay whole.
+   steps stay whole if they fit; in a small context they're shortened and folded too,
+   rather than send a prompt the model can't read. The reply's JSON schema, sent with
+   every step, counts against the budget too.
 
 Token counts come from llama-server itself (`/tokenize`); with Ollama they're estimates.
 To see the map a task would get:

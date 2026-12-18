@@ -99,20 +99,6 @@ pub struct Form<'a, T> {
     read: Reader<'a, T>,
 }
 
-impl<T> Form<'_, T> {
-    /// What [`Strategy::Schema`] adds to the system prompt: the whole schema.
-    /// It's part of every request, so a token budget has to make room for it.
-    /// With [`Strategy::Tools`] the tools carry the same schema.
-    pub fn instruction(&self) -> Result<String, StructuredError> {
-        let compact = serde_json::to_string(&self.schema)
-            .map_err(|err| StructuredError::Schema(err.to_string()))?;
-        Ok(format!(
-            "Reply with one JSON object that matches this JSON schema, \
-             and nothing else:\n{compact}"
-        ))
-    }
-}
-
 impl<'a, T> Form<'a, T> {
     /// `read` gets the reply's JSON. Its error is shown to the model.
     pub fn new(
@@ -141,6 +127,22 @@ impl<'a, T> Form<'a, T> {
 
     pub fn read(&self, json: &str) -> Result<T, String> {
         (self.read)(json)
+    }
+
+    /// What asking for this form adds to the prompt, for counting it against
+    /// the context. [`Strategy::Schema`]: exactly the text [`chat_form`] adds
+    /// to the system prompt. [`Strategy::Tools`]: the schema, about what the
+    /// server's chat template shows of the tools.
+    pub fn instructions(&self, strategy: Strategy) -> Result<String, StructuredError> {
+        let compact = serde_json::to_string(&self.schema)
+            .map_err(|err| StructuredError::Schema(err.to_string()))?;
+        Ok(match strategy {
+            Strategy::Schema => format!(
+                "Reply with one JSON object that matches this JSON schema, \
+                 and nothing else:\n{compact}"
+            ),
+            Strategy::Tools => compact,
+        })
     }
 }
 
@@ -180,7 +182,7 @@ pub async fn chat_form<T, B: Backend>(
     let mut request = request.clone();
     let tag = match strategy {
         Strategy::Schema => {
-            add_to_system_prompt(&mut request.messages, &form.instruction()?);
+            add_to_system_prompt(&mut request.messages, &form.instructions(strategy)?);
             request.output = Output::Json { name, schema };
             None
         }

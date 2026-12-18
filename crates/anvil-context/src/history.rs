@@ -9,12 +9,13 @@
 //!    model saw them and can ask again.
 //! 2. **Fold** the oldest steps away: each becomes one line in an "Earlier
 //!    steps" list (your choice: Anvil writes it, mechanically, no model call).
-//!    The last [`KEEP_STEPS`] steps always stay whole.
-//! 3. **Forget** the list's oldest lines, only if it's still over the budget:
-//!    the list grows by a line a step, and a model that goes round in circles
-//!    takes many. A count stands in for them.
+//!    The last [`KEEP_STEPS`] steps stay whole, if they fit.
 //!
 //! Both stop at [`TARGET_PERCENT`] of the budget, not at the budget itself.
+//! Only if that's not enough, the last steps are shortened and folded too,
+//! and then the oldest lines of the list are left out, until the prompt fits
+//! the budget: a model can't read a prompt longer than its context at all
+//! (with a 2048-token context, two whole results can be too many).
 //! That's for speed: llama-server reuses its cache only for the unchanged start
 //! of the prompt (rule 8), and changing an old message changes everything after
 //! it. Going down to 75% buys room for several steps before the next change,
@@ -24,7 +25,8 @@ use anvil_llm::{Backend, Message, Role};
 
 use crate::tokens::{MESSAGE_OVERHEAD, TokenCounts};
 
-/// Steps that are never folded: the model needs its latest moves whole.
+/// Steps that are folded only when nothing else fits: the model needs its
+/// latest moves whole.
 pub const KEEP_STEPS: usize = 2;
 
 /// Compacting stops once the prompt is down to this share of the budget.
@@ -53,8 +55,6 @@ pub struct Compaction {
     pub shortened: usize,
     /// Steps folded into the "Earlier steps" list.
     pub folded: usize,
-    /// Lines of that list left out.
-    pub forgotten: usize,
 }
 
 /// The messages to send, and their size.
@@ -73,10 +73,10 @@ pub struct History {
     fixed: Vec<Message>,
     /// The notes of the steps folded so far, oldest first.
     folded: Vec<String>,
-    /// How many notes were taken off the front of `folded`.
-    forgotten: usize,
     /// The steps still kept as messages, oldest first.
     steps: Vec<Step>,
+    /// Folded notes left out even of the list, for want of room.
+    dropped: usize,
     budget: usize,
     counts: TokenCounts,
 }
@@ -88,8 +88,8 @@ impl History {
         Self {
             fixed: vec![Message::system(system)],
             folded: Vec::new(),
-            forgotten: 0,
             steps: Vec::new(),
+            dropped: 0,
             budget,
             counts,
         }
@@ -112,26 +112,15 @@ impl History {
     }
 
     /// The messages for the next request, compacted first if they'd go over
-    /// the budget. A shortened or folded step stays that way.
-    pub async fn prompt<B: Backend>(&mut self, backend: &B) -> Prompt {
-        self.prompt_with(backend, Vec::new()).await
-    }
-
-    /// The same, with `extra` sent after the history this once (a request
-    /// to try again, say): it's counted, and the history makes room for it.
-    pub async fn prompt_with<B: Backend>(&mut self, backend: &B, extra: Vec<Message>) -> Prompt {
-        let mut extra_tokens = 0;
-        for message in &extra {
-            extra_tokens += self.counts.count(backend, &message.content).await + MESSAGE_OVERHEAD;
-        }
-        let budget = self.budget.saturating_sub(extra_tokens);
-        let mut prompt = self.compacted(backend, budget).await;
-        prompt.tokens += extra_tokens;
-        prompt.messages.extend(extra);
-        prompt
-    }
-
-    async fn compacted<B: Backend>(&mut self, backend: &B, budget: usize) -> Prompt {
+    /// the budget. `extra`: tokens sent along with them that the history
+    /// doesn't hold (the reply's schema in the system prompt, a nudge after
+    /// the last message), which the budget must hold too. A shortened or
+    /// folded step stays that way.
+    ///
+    /// Only if even the fixed start doesn't fit is the prompt over budget
+    /// (`tokens + extra > budget`): the caller must not send it then.
+    pub async fn prompt<B: Backend>(&mut self, backend: &B, extra: usize) -> Prompt {
+        let budget = self.budget.saturating_sub(extra);
         let before = self.tokens(backend).await;
         if before <= budget {
             return Prompt {
@@ -152,13 +141,7 @@ impl History {
             if total <= target {
                 break;
             }
-            // A tiny result can be shorter than its "removed to save space"
-            // line: then it stays as it is.
-            let step = &mut self.steps[index];
-            if let Some(short) = step.short.take()
-                && short.len() < step.result.len()
-            {
-                step.result = short;
+            if self.shorten(index) {
                 shortened += 1;
                 total = self.tokens(backend).await;
             }
@@ -167,21 +150,28 @@ impl History {
         // 2. Fold the oldest steps into the "Earlier steps" list.
         let mut folded = 0;
         while total > target && self.steps.len() > KEEP_STEPS {
-            let step = self.steps.remove(0);
-            self.folded.push(step.note);
+            self.fold();
             folded += 1;
             total = self.tokens(backend).await;
         }
 
-        // 3. Still over: the list's oldest lines go, as many as it takes.
-        let mut forgotten = 0;
-        if total > budget {
-            while total > target && !self.folded.is_empty() {
-                self.folded.remove(0);
-                self.forgotten += 1;
-                forgotten += 1;
-                total = self.tokens(backend).await;
-            }
+        // 3. Still over the budget itself (a small context, long results):
+        //    what's kept whole goes too, newest result first, then the steps
+        //    themselves, then the oldest lines of the list. A prompt that is
+        //    sent beats one the model can't read at all.
+        if total > budget && self.shorten(self.steps.len().saturating_sub(1)) {
+            shortened += 1;
+            total = self.tokens(backend).await;
+        }
+        while total > budget && !self.steps.is_empty() {
+            self.fold();
+            folded += 1;
+            total = self.tokens(backend).await;
+        }
+        while total > budget && self.folded.len() > 1 {
+            self.folded.remove(0);
+            self.dropped += 1;
+            total = self.tokens(backend).await;
         }
 
         if total > budget {
@@ -199,9 +189,36 @@ impl History {
                 after: total,
                 shortened,
                 folded,
-                forgotten,
             }),
         }
+    }
+
+    /// Replaces step `index`'s result with its short form, if it has one
+    /// that is shorter. A tiny result can be shorter than its "removed to
+    /// save space" line: then it stays as it is.
+    fn shorten(&mut self, index: usize) -> bool {
+        let Some(step) = self.steps.get_mut(index) else {
+            return false;
+        };
+        match step.short.take() {
+            Some(short) if short.len() < step.result.len() => {
+                step.result = short;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves the oldest step into the "Earlier steps" list.
+    fn fold(&mut self) {
+        let step = self.steps.remove(0);
+        self.folded.push(step.note);
+    }
+
+    /// How many tokens `text` is, with the counts this history keeps: for
+    /// what's sent along with it.
+    pub async fn count<B: Backend>(&mut self, backend: &B, text: &str) -> usize {
+        self.counts.count(backend, text).await
     }
 
     /// The size of the prompt as it stands, in tokens.
@@ -218,14 +235,12 @@ impl History {
     /// expect that, and some refuse anything else.
     fn render(&self) -> Vec<Message> {
         let mut messages = self.fixed.clone();
-        if !self.folded.is_empty() || self.forgotten > 0 {
+        if !self.folded.is_empty() {
             let mut list = String::from(
                 "Earlier steps, in short (their full results were removed to save space):",
             );
-            match self.forgotten {
-                0 => {}
-                1 => list.push_str("\n- Step 1: left out to save space"),
-                n => list.push_str(&format!("\n- Steps 1 to {n}: left out to save space")),
+            if self.dropped > 0 {
+                list.push_str(&format!("\n- ({} steps before these)", self.dropped));
             }
             for note in &self.folded {
                 list.push_str("\n- ");
@@ -284,7 +299,7 @@ mod tests {
         let backend = FakeBackend::new(Mode::PerChar);
         let mut history = history(1000);
         history.push_step(step(1, 100, true));
-        let prompt = history.prompt(&backend).await;
+        let prompt = history.prompt(&backend, 0).await;
         assert_eq!(prompt.compaction, None);
         assert_eq!(prompt.messages.len(), 6);
         // 1+4+4+2 (fixed) + 2+100 (step) characters, and 4 per message.
@@ -302,7 +317,7 @@ mod tests {
         for n in 1..=3 {
             history.push_step(step(n, 100, true));
         }
-        let prompt = history.prompt(&backend).await;
+        let prompt = history.prompt(&backend, 0).await;
         let done = prompt.compaction.unwrap();
         // Shortening step 1 gives 266: under the budget but over the target
         // (225), so step 2 goes too. Step 3, the newest, never does.
@@ -314,7 +329,7 @@ mod tests {
         assert_eq!(text[9].len(), 100);
 
         // Nothing new: nothing changes, and what was shortened stays short.
-        let again = history.prompt(&backend).await;
+        let again = history.prompt(&backend, 0).await;
         assert_eq!(again.compaction, None);
         assert_eq!(contents(&again), text);
     }
@@ -327,7 +342,7 @@ mod tests {
         for n in 1..=4 {
             history.push_step(step(n, 60, false));
         }
-        let prompt = history.prompt(&backend).await;
+        let prompt = history.prompt(&backend, 0).await;
         let done = prompt.compaction.unwrap();
         assert_eq!((done.shortened, done.folded), (0, 2), "{done:?}");
         let text = contents(&prompt);
@@ -348,16 +363,13 @@ mod tests {
             assert_eq!(message.role, expected, "message {i}");
         }
 
-        // Later folds add to the same list. With 300 tokens there's no room
-        // for four lines: they give way to a count.
+        // Later folds add to the same list.
         for n in 5..=6 {
             history.push_step(step(n, 60, false));
         }
-        let prompt = history.prompt(&backend).await;
-        assert!(prompt.tokens <= 300, "{}", prompt.tokens);
-        let text = contents(&prompt).join("|");
+        let text = contents(&history.prompt(&backend, 0).await).join("|");
         assert!(
-            text.contains("removed to save space):\n- Steps 1 to 4: left out to save space|a5|"),
+            text.contains("- Step 2: did a thing\n- Step 3: did a thing"),
             "{text}"
         );
     }
@@ -365,61 +377,94 @@ mod tests {
     #[tokio::test]
     async fn a_short_form_longer_than_the_result_is_not_used() {
         let backend = FakeBackend::new(Mode::PerChar);
-        let mut history = history(40);
+        let mut history = history(150);
         history.push_step(step(1, 3, true)); // "xxx" vs "[short 1]"
-        history.push_step(step(2, 3, true));
-        let prompt = history.prompt(&backend).await;
+        history.push_step(step(2, 100, true));
+        history.push_step(step(3, 3, true));
+        let prompt = history.prompt(&backend, 0).await;
         assert_eq!(contents(&prompt)[5], "xxx");
-        assert_eq!(prompt.compaction.unwrap().shortened, 0);
+        assert_eq!(contents(&prompt)[7], "[short 2]");
+        assert_eq!(prompt.compaction.unwrap().shortened, 1);
     }
 
     #[tokio::test]
-    async fn the_oldest_folded_steps_are_left_out_if_the_list_is_too_long() {
+    async fn the_last_steps_stay_whole_while_they_fit() {
         let backend = FakeBackend::new(Mode::PerChar);
-        // Room for the fixed start, the two steps kept whole and a few lines.
+        // 27 + 210 + 210 = 447 > 260. Shortening step 1 gives 256: over the
+        // target (195), but two steps are kept, and they fit the budget.
         let mut history = history(260);
-        for n in 1..=12 {
-            history.push_step(step(n, 10, false));
-            let prompt = history.prompt(&backend).await;
-            assert!(prompt.tokens <= 260, "after step {n}: {}", prompt.tokens);
-        }
-        let prompt = history.prompt(&backend).await;
-        let go = contents(&prompt)[3];
-        assert!(go.contains("\n- Steps 1 to "), "{go}");
-        assert!(!go.contains("- Step 1: did a thing"), "{go}");
-        // The two steps kept whole.
-        assert_eq!(
-            &contents(&prompt)[4..],
-            ["a11", &"x".repeat(10), "a12", &"x".repeat(10)]
-        );
-    }
-
-    #[tokio::test]
-    async fn what_goes_after_the_history_is_made_room_for() {
-        let backend = FakeBackend::new(Mode::PerChar);
-        let mut history = history(600);
-        for n in 1..=5 {
-            history.push_step(step(n, 100, false));
-        }
-        // 27 fixed, 5 steps of 102 and 8 for their messages: 577, room for it.
-        assert_eq!(history.prompt(&backend).await.compaction, None);
-        let again = Message::user("y".repeat(100));
-        let prompt = history.prompt_with(&backend, vec![again.clone()]).await;
-        assert!(prompt.tokens <= 600, "{}", prompt.tokens);
-        assert!(prompt.compaction.unwrap().folded > 0);
-        assert_eq!(prompt.messages.last(), Some(&again));
-    }
-
-    #[tokio::test]
-    async fn the_last_steps_are_kept_even_over_budget() {
-        let backend = FakeBackend::new(Mode::PerChar);
-        let mut history = history(50);
         history.push_step(step(1, 200, true));
         history.push_step(step(2, 200, true));
-        let prompt = history.prompt(&backend).await;
-        // Step 1 can be shortened; step 2 is the newest; nothing is folded.
+        let prompt = history.prompt(&backend, 0).await;
         assert_eq!(contents(&prompt)[5], "[short 1]");
         assert_eq!(contents(&prompt)[7].len(), 200);
         assert_eq!(prompt.compaction.unwrap().folded, 0);
+        assert!(prompt.tokens <= 260);
+    }
+
+    /// A 2048-token context with a long file read twice: the newest result
+    /// is shortened too, rather than send what the model can't read.
+    #[tokio::test]
+    async fn when_nothing_else_fits_the_newest_result_is_shortened() {
+        let backend = FakeBackend::new(Mode::PerChar);
+        let mut history = history(100);
+        history.push_step(step(1, 200, true));
+        history.push_step(step(2, 200, true));
+        let prompt = history.prompt(&backend, 0).await;
+        assert_eq!(contents(&prompt)[5], "[short 1]");
+        assert_eq!(contents(&prompt)[7], "[short 2]");
+        assert_eq!(prompt.compaction.unwrap().shortened, 2);
+        assert!(prompt.tokens <= 100, "{}", prompt.tokens);
+    }
+
+    /// Steps that can't be shortened are folded, the last ones too, and
+    /// then the list loses its oldest lines, until the prompt fits.
+    #[tokio::test]
+    async fn then_every_step_is_folded_and_the_list_cut() {
+        let backend = FakeBackend::new(Mode::PerChar);
+        let mut history = history(300);
+        for n in 1..=10 {
+            history.push_step(step(n, 40, false));
+        }
+        let prompt = history.prompt(&backend, 0).await;
+        assert!(prompt.tokens <= 300, "{}", prompt.tokens);
+        assert_eq!(prompt.compaction.unwrap().folded, 10);
+        let text = contents(&prompt);
+        // System, task, plan, and "go" with the list: no steps left.
+        assert_eq!(text.len(), 4);
+        assert!(
+            text[3].contains(" steps before these)\n- Step "),
+            "{}",
+            text[3]
+        );
+        assert!(text[3].ends_with("- Step 10: did a thing"), "{}", text[3]);
+        assert!(!text[3].contains("Step 1: did"), "{}", text[3]);
+    }
+
+    /// The reply's schema and a nudge go out with the history: the budget
+    /// holds them too.
+    #[tokio::test]
+    async fn what_is_sent_along_counts_against_the_budget() {
+        let backend = FakeBackend::new(Mode::PerChar);
+        let mut history = history(300);
+        history.push_step(step(1, 100, true));
+        history.push_step(step(2, 100, true));
+        // 247 fits 300 ...
+        assert_eq!(history.prompt(&backend, 0).await.compaction, None);
+        // ... but not 300 less 100 sent along.
+        let prompt = history.prompt(&backend, 100).await;
+        assert_eq!(prompt.compaction.unwrap().shortened, 1);
+        assert!(prompt.tokens + 100 <= 300, "{}", prompt.tokens);
+        assert_eq!(contents(&prompt)[5], "[short 1]");
+    }
+
+    /// Only a fixed start that is too long by itself stays over budget.
+    #[tokio::test]
+    async fn a_fixed_start_too_long_for_the_budget_stays_over_it() {
+        let backend = FakeBackend::new(Mode::PerChar);
+        let mut history = history(20);
+        history.push_step(step(1, 10, true));
+        let prompt = history.prompt(&backend, 0).await;
+        assert!(prompt.tokens > 20);
     }
 }

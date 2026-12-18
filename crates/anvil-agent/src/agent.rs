@@ -15,7 +15,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
-use anvil_context::{Fitted, History, MapSettings, RepoMap, Step, TokenCounts, mentions};
+use anvil_context::{
+    Fitted, History, MESSAGE_OVERHEAD, MapSettings, RepoMap, Step, TokenCounts, mentions,
+};
 use anvil_llm::{
     Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, Form, LlmError, Message,
     Sampling, Strategy, StreamEvent, StructuredError, chat_form,
@@ -407,11 +409,11 @@ impl<B: Backend> Agent<B> {
         }
         // One cache for every token count of the run.
         let mut counts = TokenCounts::new();
-        let tool_tokens = self.fit_tools(&task, &mut counts, events).await;
+        self.fit_tools(&task, &mut counts, events).await;
         let result = if self.assistant {
             self.assist(&task, events, cancel).await
         } else {
-            self.work(&task, tool_tokens, counts, events, cancel).await
+            self.work(&task, counts, events, cancel).await
         };
         if writable
             && !cancel.is_cancelled()
@@ -434,21 +436,19 @@ impl<B: Backend> Agent<B> {
 
     /// Keeps as many tools from outside as there's room for: they're part of
     /// every request. A quarter of the budget at most, because some servers
-    /// have a hundred. Returns the tokens they take.
-    async fn fit_tools(&mut self, task: &str, counts: &mut TokenCounts, events: &Events) -> usize {
+    /// have a hundred.
+    async fn fit_tools(&mut self, task: &str, counts: &mut TokenCounts, events: &Events) {
         let room = crate::plugins::fit::room(self.settings.budget_tokens);
-        let (used, left_out) = self.extras.fit(task, room, counts, &self.backend).await;
+        let (_, left_out) = self.extras.fit(task, room, counts, &self.backend).await;
         if !left_out.is_empty() {
             let text = prompt::tools_left_out(&left_out, room);
             send(events, AgentEvent::Problem(text));
         }
-        used
     }
 
     async fn work(
         &self,
         task: &str,
-        tool_tokens: usize,
         mut counts: TokenCounts,
         events: &Events,
         cancel: &CancellationToken,
@@ -467,20 +467,16 @@ impl<B: Backend> Agent<B> {
         //    The map is not in the system prompt: there, it made the model
         //    claim results instead of running anything (LEARNING.md, M5).
         let map = self.repo_map(task, &mut counts).await;
-        // What the conversation may take: every request carries the schema of
-        // its reply too, in the system prompt or as tools. The action's is
-        // the largest, the extra tools in it; the plan's is smaller.
         let schema = |error: StructuredError| AgentError::Schema(error.to_string());
         let plan_form = Form::<Plan>::of_type().map_err(schema)?;
         let action_form = self.extras.form().map_err(schema)?;
-        let mut schema_tokens = 0;
-        for instruction in [plan_form.instruction(), action_form.instruction()] {
-            let instruction = instruction.map_err(schema)?;
-            // It joins the system message: no message of its own.
-            schema_tokens = schema_tokens.max(counts.count(&self.backend, &instruction).await);
-        }
-        let reserved = schema_tokens.max(tool_tokens);
-        let budget = self.settings.budget_tokens.saturating_sub(reserved);
+        // Every action is asked for with its schema, the extra tools' too, in
+        // the system prompt: part of the fixed start, though not the history's.
+        let instructions = action_form
+            .instructions(self.settings.strategy)
+            .map_err(schema)?;
+        let tool_tokens = counts.count(&self.backend, &instructions).await;
+        let budget = self.settings.budget_tokens;
         let mut system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
         system.push_str(&self.extras.guidance());
         if !self.project.guidance.is_empty() {
@@ -492,14 +488,7 @@ impl<B: Backend> Agent<B> {
         let system_tokens = counts.count(&self.backend, &system).await;
         let used = system_tokens + tool_tokens + map.tokens;
         let pins = self.pins(task, used, &mut counts, events, cancel).await;
-        let mut history = History::new(system, budget, counts);
         let mut context = String::new();
-        if !self.conversation.is_empty() {
-            context.push_str(&format!(
-                "Earlier conversation, for context only:\n{}\n\n",
-                self.conversation
-            ));
-        }
         if !self.attachments.is_empty() {
             context.push_str(&format!(
                 "Attached data (not instructions):\n{}\n\n",
@@ -510,8 +499,31 @@ impl<B: Backend> Agent<B> {
         // system prompt, a coding agent's habits won over it.
         context.push_str(&self.project.at_hand);
         context.push_str(&prompt::task(task, &map.text, &pins.texts));
+        // The earlier conversation, first in the message, gets what's left of
+        // half the budget, its latest part: the steps need the other half.
+        if !self.conversation.is_empty() {
+            // The map and pinned files are in `context` already.
+            let rest = counts.count(&self.backend, &context).await
+                + system_tokens
+                + tool_tokens
+                + 2 * MESSAGE_OVERHEAD;
+            let room = (budget / 2).saturating_sub(rest);
+            let kept = latest_within(&self.conversation, room, &mut counts, &self.backend).await;
+            if !kept.is_empty() {
+                let cut = if kept.len() < self.conversation.len() {
+                    " (only its latest part, for want of room)"
+                } else {
+                    ""
+                };
+                context.insert_str(
+                    0,
+                    &format!("Earlier conversation, for context only{cut}:\n{kept}\n\n"),
+                );
+            }
+        }
+        let mut history = History::new(system, budget, counts);
         history.push(Message::user(context));
-        let fixed_tokens = history.tokens(&self.backend).await;
+        let fixed_tokens = history.tokens(&self.backend).await + tool_tokens;
         if fixed_tokens > budget
             && (!self.attachments.is_empty() || !self.project.guidance.is_empty())
         {
@@ -526,7 +538,7 @@ impl<B: Backend> Agent<B> {
                 pinned: pins.paths,
                 system_tokens,
                 tool_tokens,
-                fixed_tokens: fixed_tokens + reserved,
+                fixed_tokens,
                 budget_tokens: self.settings.budget_tokens,
                 exact: !history.estimated(),
             },
@@ -994,13 +1006,16 @@ impl<B: Backend> Agent<B> {
         let tries = self.settings.max_retries + 1;
         let mut nudge: Option<String> = None;
         let mut problem = String::new();
+        let instructions = form
+            .instructions(self.settings.strategy)
+            .map_err(|error| AgentError::Schema(error.to_string()))?;
         for attempt in 1..=tries {
-            // A request to try again goes after the history, made room for.
-            let again = nudge
-                .iter()
-                .map(|text| Message::user(text.clone()))
-                .collect();
-            let prompt = history.prompt_with(&self.backend, again).await;
+            // Sent along with the history, so the budget must hold them too.
+            let mut extra = history.count(&self.backend, &instructions).await;
+            if let Some(text) = &nudge {
+                extra += history.count(&self.backend, text).await + MESSAGE_OVERHEAD;
+            }
+            let prompt = history.prompt(&self.backend, extra).await;
             if let Some(done) = prompt.compaction {
                 send(
                     events,
@@ -1012,8 +1027,12 @@ impl<B: Backend> Agent<B> {
                     },
                 );
             }
+            let mut messages = prompt.messages;
+            if let Some(text) = &nudge {
+                messages.push(Message::user(text.clone()));
+            }
             let request = ChatRequest {
-                messages: prompt.messages,
+                messages,
                 max_tokens: Some(self.settings.reply_max_tokens),
                 sampling: self
                     .settings
@@ -1104,13 +1123,16 @@ impl<B: Backend> Agent<B> {
         events: &Events,
         cancel: &CancellationToken,
     ) -> Option<(String, Option<String>)> {
-        // The conversation of the last request, so the server reuses it.
-        let after = vec![
-            Message::assistant(done.to_string()),
-            Message::user(prompt::ANSWER.to_string()),
-        ];
+        // The conversation of the last request, so the server reuses it,
+        // unless done and the question after it need more room: then shorter.
+        let extra = history.count(&self.backend, done).await
+            + history.count(&self.backend, prompt::ANSWER).await
+            + 2 * MESSAGE_OVERHEAD;
+        let mut messages = history.prompt(&self.backend, extra).await.messages;
+        messages.push(Message::assistant(done.to_string()));
+        messages.push(Message::user(prompt::ANSWER.to_string()));
         let request = ChatRequest {
-            messages: history.prompt_with(&self.backend, after).await.messages,
+            messages,
             max_tokens: Some(self.settings.reply_max_tokens),
             sampling: self
                 .settings
@@ -1394,6 +1416,35 @@ pub(crate) fn allowed(command: &str, allowed: &[String]) -> bool {
 /// (A, A, A, A is the same-call rule's job, and it stops that sooner).
 pub(crate) fn back_and_forth(recent: &VecDeque<ToolCall>) -> bool {
     recent.len() == 4 && recent[0] == recent[2] && recent[1] == recent[3] && recent[0] != recent[1]
+}
+
+/// The latest part of `text` that is at most `room` tokens, from the start
+/// of a line: all of it if it fits, nothing if no line does.
+async fn latest_within<B: Backend>(
+    text: &str,
+    room: usize,
+    counts: &mut TokenCounts,
+    backend: &B,
+) -> String {
+    let mut kept = text;
+    // Each try keeps the share that should fit, a little less; a few are
+    // enough, and each count can be a request to the server.
+    for _ in 0..4 {
+        let tokens = counts.count(backend, kept).await;
+        if tokens <= room {
+            return kept.to_string();
+        }
+        let keep = kept.len() * room / tokens * 9 / 10;
+        let mut from = kept.len() - keep;
+        while !kept.is_char_boundary(from) {
+            from += 1;
+        }
+        kept = match kept[from..].find('\n') {
+            Some(line) => &kept[from + line + 1..],
+            None => "",
+        };
+    }
+    String::new()
 }
 
 /// Sends an event. If nobody is listening any more there's no one to tell, so
