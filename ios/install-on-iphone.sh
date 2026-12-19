@@ -5,8 +5,9 @@
 #   ios/install-on-iphone.sh
 #
 # ANVIL_TEAM=<team ID> picks the team when you have several, ANVIL_DEVICE=<UDID
-# or name> the device when several are plugged in. The first run builds
-# llama.cpp, which takes a few minutes; later runs only what changed.
+# or name> the device when several are paired with this Mac; otherwise it takes
+# the one on a cable. The first run builds llama.cpp, which takes a few
+# minutes; later runs only what changed.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -84,10 +85,13 @@ devices=$(mktemp)
 trap 'rm -f "$devices"' EXIT
 xcrun devicectl list devices --json-output "$devices" >/dev/null 2>&1 ||
     stop "Xcode couldn't list devices. Open Xcode once so it can finish installing its parts."
+# The one on a cable, when there is one: a Mac also lists the iPhones and iPads
+# paired with it before, over Wi-Fi, which may be someone else's.
 device=$(/usr/bin/python3 - "$devices" "${ANVIL_DEVICE:-}" <<'PY'
 import json, sys
 found = json.load(open(sys.argv[1])).get("result", {}).get("devices", [])
 wanted = sys.argv[2]
+mine = []
 for d in found:
     hardware = d.get("hardwareProperties", {})
     props = d.get("deviceProperties", {})
@@ -97,18 +101,42 @@ for d in found:
     names = {hardware.get("udid"), props.get("name"), d.get("identifier")}
     if wanted and wanted not in names:
         continue
-    print("|".join([
-        hardware.get("udid") or "",
-        props.get("name") or "",
-        hardware.get("marketingName") or hardware.get("deviceType") or "",
-        connection.get("pairingState") or "",
-        props.get("developerModeStatus") or "",
-    ]))
-    break
+    mine.append({
+        "fields": [
+            hardware.get("udid") or "",
+            props.get("name") or "",
+            hardware.get("marketingName") or hardware.get("deviceType") or "",
+            connection.get("pairingState") or "",
+            props.get("developerModeStatus") or "",
+        ],
+        "cable": connection.get("transportType") == "wired",
+        "how": {"wired": "cable", "localNetwork": "Wi-Fi"}.get(
+            connection.get("transportType"), "not connected"),
+    })
+cabled = [d for d in mine if d["cable"]]
+if wanted or len(mine) == 1:
+    pick = mine[:1]
+else:
+    pick = cabled if len(cabled) == 1 else []
+if pick:
+    print("one|" + "|".join(pick[0]["fields"]))
+elif mine:
+    # Several, and no single one on a cable: the person says which.
+    print("several")
+    for d in cabled or mine:
+        udid, name, model = d["fields"][:3]
+        quoted = "".join("\\" + c if c in '\\"$`' else c for c in name)
+        print(f'  {name} ({model}), {d["how"]}: ANVIL_DEVICE="{quoted}" ios/install-on-iphone.sh')
 PY
 )
 [ -n "$device" ] || stop "No iPhone or iPad found. Plug it in with a cable, unlock it, and tap
   Trust if it asks. Then run this again."
+if [ "${device%%$'\n'*}" = several ]; then
+    stop "More than one iPhone or iPad is paired with this Mac. Plug in the one you want
+  with a cable, or name it:
+${device#*$'\n'}"
+fi
+device=${device#one|}
 IFS='|' read -r udid name model pairing developer <<< "$device"
 echo "$name ($model), $udid"
 if [ -n "$pairing" ] && [ "$pairing" != paired ]; then

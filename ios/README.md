@@ -70,6 +70,10 @@ it and opens it. The first time, iOS asks you to trust the developer (you): Sett
 General > VPN & Device Management. With a free Apple ID the app opens for 7 days; run the
 script again to renew it.
 
+If other iPhones or iPads have been paired with this Mac, the script installs on the one
+on the cable. If none of them is on a cable, it lists them and stops: run it again with
+the name, for example `ANVIL_DEVICE="Rod's iPhone" ios/install-on-iphone.sh`.
+
 ## Build it
 
 On a Mac with Xcode 16 or newer, [rustup](https://rustup.rs) and
