@@ -156,6 +156,25 @@ mod tests {
     const REVIEWER: &str = "---\nname: reviewer\ndescription: Reviews a change.\nedits: false\nsteps: 5\n---\nRead the changed files.\n";
 
     #[test]
+    fn this_repository_s_reviewer_is_found_as_written() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let found = helpers(&root, None);
+        let reviewer = found
+            .iter()
+            .find(|helper| helper.name == "reviewer")
+            .unwrap();
+        assert!(reviewer.description.starts_with("Reviews changed code"));
+        assert!(!reviewer.edits);
+        assert_eq!(reviewer.steps, 12);
+        assert!(
+            reviewer
+                .instructions
+                .starts_with("You review a code change.")
+        );
+        assert!(reviewer.instructions.ends_with("list the files you read."));
+    }
+
+    #[test]
     fn an_agent_is_read_from_its_file() {
         let helper = Helper::parse(REVIEWER, Path::new("x/reviewer.md")).unwrap();
         assert_eq!(helper.name, "reviewer");

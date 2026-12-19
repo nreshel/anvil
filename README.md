@@ -502,6 +502,8 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   The agent sees each helper's name and description and picks one by name. Only
   `description` is required. The name defaults to the file's name, `edits: true` lets
   that helper change files (when the mode allows it), and `steps` sets its limit.
+  This repository has one to copy: `.agents/agents/reviewer.md`, a read-only code
+  reviewer.
 - **Bottom:** the open model, load and close controls, tokens per second, the
   prompt-cache hit rate, the context budget and the GPU's memory.
 
