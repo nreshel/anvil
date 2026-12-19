@@ -14,6 +14,7 @@ use anvil_llm::{
 use anvil_tools::{ToolCall, Toolbox};
 use tokio::sync::mpsc;
 
+mod delegate;
 mod extras;
 
 use crate::agent::{Fixes, allowed};
@@ -21,8 +22,11 @@ use crate::{Agent, AgentEvent, Approval, MapSettings, Outcome, Router, Sandbox, 
 
 /// A fake model: hands out prepared replies in order, and keeps every request
 /// so a test can check what the model was shown.
+/// Clone, as a helper runs on a copy of its backend: the copies share the
+/// replies and the requests.
+#[derive(Clone)]
 struct Script {
-    replies: Mutex<VecDeque<ChatResponse>>,
+    replies: Arc<Mutex<VecDeque<ChatResponse>>>,
     /// `Arc`: shared with the test, which reads it after the agent is gone.
     requests: Arc<Mutex<Vec<ChatRequest>>>,
 }
@@ -160,7 +164,7 @@ async fn play_task(
 fn script(replies: Vec<ChatResponse>) -> (Script, Arc<Mutex<Vec<ChatRequest>>>) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let script = Script {
-        replies: Mutex::new(replies.into()),
+        replies: Arc::new(Mutex::new(replies.into())),
         requests: Arc::clone(&requests),
     };
     (script, requests)
@@ -235,6 +239,7 @@ async fn listen(
             }
             AgentEvent::Server(news) => news.to_string(),
             AgentEvent::SkillUsed { skill, .. } => format!("skill {skill}"),
+            AgentEvent::Helper { agent, step } => format!("{agent}: {step}"),
             AgentEvent::Done(outcome) => format!("done {outcome:?}"),
         };
         log.push(line);
@@ -1039,7 +1044,7 @@ fn each_mode_asks_for_what_it_should() {
             ..settings()
         };
         let script = Script {
-            replies: Mutex::default(),
+            replies: Arc::default(),
             requests: Arc::default(),
         };
         let agent = Agent::new(script, toolbox(project.path()), settings);
@@ -1058,9 +1063,9 @@ fn each_mode_asks_for_what_it_should() {
 async fn sorting_asks_once_and_reads_the_kind() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let script = Script {
-        replies: Mutex::new(VecDeque::from([says(
+        replies: Arc::new(Mutex::new(VecDeque::from([says(
             r#"{"reason": "fix failing tests", "kind": "coding"}"#,
-        )])),
+        )]))),
         requests: Arc::clone(&requests),
     };
     let long = format!("fix this: {}", "x".repeat(10_000));
@@ -1200,9 +1205,9 @@ async fn a_refused_done_has_no_answer() {
 async fn auto_asks_whether_words_will_do() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let script = Script {
-        replies: Mutex::new(VecDeque::from([says(
+        replies: Arc::new(Mutex::new(VecDeque::from([says(
             r#"{"reason": "translate a sentence", "needs": "words"}"#,
-        )])),
+        )]))),
         requests: Arc::clone(&requests),
     };
     let request = crate::needs_request("Translate: hi", "", &[], Sampling::default());

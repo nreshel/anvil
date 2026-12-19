@@ -59,6 +59,8 @@ fn fixture(dir: &Path) -> Assessment {
         ram_speed: if UNIFIED { gpu_speed(8 * GIB) } else { 60e9 },
         measured: BTreeMap::new(),
         correction: 1.0,
+        failed: Vec::new(),
+        engine: String::new(),
         disk: 25 * GIB,
         installed_runtime: None,
         installed_is_current: true,
@@ -339,7 +341,8 @@ async fn a_model_can_be_downloaded_before_there_is_memory_for_it() {
 
     scan.disk = 0;
     let full = download(&scan, &choice, &token, |_| {}).await;
-    assert!(full.err().unwrap().to_string().contains("disk"));
+    let full = format!("{:#}", full.unwrap_err());
+    assert!(full.contains("disk"), "{full}");
 }
 
 #[test]
@@ -386,6 +389,65 @@ fn a_model_that_is_here_wins_unless_a_download_is_clearly_better() {
     let choices = scan.choices(Purpose::Coding);
     assert_eq!(choices.len(), 1);
     assert!(choices[0].existing());
+}
+
+#[test]
+fn a_model_has_one_file_name_before_and_after_its_download() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.list.models.retain(|model| model.name == "Middle 9B");
+    let download = scan.choices(Purpose::Coding).remove(0);
+    assert_eq!(download.file_name(), Some("Middle 9B-Q4_K_M.gguf"));
+    scan.local = vec![local(dir.path(), "Middle 9B-Q4_K_M", 5.4)];
+    let here = scan.choices(Purpose::Coding).remove(0);
+    assert!(here.existing());
+    assert_eq!(here.file_name(), download.file_name());
+}
+
+#[test]
+fn a_model_that_failed_is_remembered_for_its_purpose_and_llama_cpp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    scan.list.models.retain(|model| model.name == "Middle 9B");
+    let model = scan.choices(Purpose::Chat).remove(0);
+    assert!(!scan.failed(&model, Purpose::Chat));
+    // As `configure` notes it, and the next start of Anvil reads it.
+    let failed = scan.failure(&model, Purpose::Chat).unwrap();
+    failures::record(dir.path(), failed).unwrap();
+    scan.failed = failures::read(dir.path());
+    assert!(scan.failed(&model, Purpose::Chat));
+    assert!(!scan.failed(&model, Purpose::Coding));
+    // Once it's downloaded, it's the same model.
+    scan.local = vec![local(dir.path(), "Middle 9B-Q4_K_M", 5.4)];
+    let here = scan.choices(Purpose::Chat).remove(0);
+    assert!(here.existing() && scan.failed(&here, Purpose::Chat));
+    // With another llama.cpp it may well pass: that one is tried.
+    let mut installed = scan.clone();
+    installed.installed_runtime = Some(dir.path().join("llama-server"));
+    installed.use_installed_runtime = Some(true);
+    assert!(!installed.failed(&here, Purpose::Chat));
+    // A note taken in while the window is open counts at once.
+    scan.failed.clear();
+    scan.note_failed(&here, Purpose::Chat);
+    assert!(scan.failed(&model, Purpose::Chat));
+    // It passed after all.
+    failures::clear(dir.path(), here.file_name().unwrap(), Purpose::Chat).unwrap();
+    scan.failed = failures::read(dir.path());
+    assert!(!scan.failed(&here, Purpose::Chat));
+}
+
+#[test]
+fn a_model_that_failed_its_check_says_so_as_before() {
+    let failed = anyhow::Error::from(probe::ModelFailed {
+        failure: "The model did not answer a simple question correctly".into(),
+        runtime_hint: "",
+    });
+    assert!(failed.is::<ModelFailed>());
+    assert_eq!(
+        failed.to_string(),
+        "Model setup failed: The model did not answer a simple question correctly. Try a \
+         smaller model or another model for this purpose."
+    );
 }
 
 #[test]

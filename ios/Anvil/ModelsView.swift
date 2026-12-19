@@ -43,11 +43,25 @@ struct ModelsView: View {
                         .font(.inter(14))
                         .foregroundStyle(Anvil.bad)
                 }
-                SectionLabel(text: "Best for this \(device) first")
+                // Every model you have, whatever its rank: switching to
+                // another one keeps this one here.
+                let here = library.recommendations.filter(\.onDevice)
+                if !here.isEmpty {
+                    SectionLabel(text: "On this \(device)")
+                        .padding(.top, 4)
+                    ForEach(here, id: \.path) { model in
+                        ModelRow(model: model, best: model.path == library.bestFit)
+                    }
+                }
+                let others = library.recommendations.filter { !$0.onDevice }
+                SectionLabel(text: here.isEmpty ? "Best for this \(device) first" : "To download, best first")
                     .padding(.top, 4)
-                let shown = all ? library.recommendations : Array(library.recommendations.prefix(5))
-                ForEach(Array(shown.enumerated()), id: \.element.path) { index, model in
-                    ModelRow(model: model, best: index == 0)
+                // The best few, and any on its way in.
+                let shown = all ? others : others.enumerated().filter { index, model in
+                    index < 5 || library.progress(model) != nil
+                }.map(\.element)
+                ForEach(shown, id: \.path) { model in
+                    ModelRow(model: model, best: model.path == library.bestFit)
                 }
                 if library.recommendations.isEmpty && library.error == nil {
                     HStack(spacing: 10) {
@@ -60,8 +74,8 @@ struct ModelsView: View {
                     .padding(.vertical, 30)
                 }
                 HStack(spacing: 10) {
-                    if !all && library.recommendations.count > 5 {
-                        Button("Show all \(library.recommendations.count)") { all = true }
+                    if !all && others.count > 5 {
+                        Button("Show all \(others.count)") { all = true }
                             .buttonStyle(SecondaryButton())
                     }
                     Button("Use a GGUF file…", systemImage: "doc.badge.plus") { picking = true }
@@ -132,7 +146,7 @@ struct ModelRow: View {
             HStack(spacing: 8) {
                 Text(model.name).font(.inter(17, semibold: true)).lineLimit(2)
                 if best {
-                    Text("Best fit")
+                    Text(library.next == model.path ? "Next to try" : "Best fit")
                         .font(.inter(12, semibold: true))
                         .foregroundStyle(Anvil.accent)
                         .padding(.horizontal, 8)
@@ -144,6 +158,11 @@ struct ModelRow: View {
             Text(summary).font(.inter(14)).foregroundStyle(Anvil.text2)
             if let problem = model.problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.warn)
+            }
+            if model.failed {
+                Label("Failed its check here. Trying it again may go the same way.", systemImage: "xmark.octagon")
                     .font(.inter(13))
                     .foregroundStyle(Anvil.warn)
             }
@@ -193,6 +212,18 @@ struct ModelRow: View {
                 Button("Cancel") { library.cancelDownload(model) }
                     .buttonStyle(SecondaryButton())
             }
+        } else if library.checking == model.name {
+            // As setup does on a computer: a simple question, or a read and
+            // an edit for coding.
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(library.purpose == .chat ? "Checking a reply…" : "Testing a read and an edit…")
+                    .font(.inter(14))
+                    .foregroundStyle(Anvil.text2)
+                Spacer()
+                Button("Cancel") { library.stopChecking() }
+                    .buttonStyle(SecondaryButton())
+            }
         } else if library.loading == model.name {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
@@ -200,7 +231,7 @@ struct ModelRow: View {
             }
         } else if model.onDevice {
             HStack {
-                Button("Use") { Task { await library.load(model) } }
+                Button("Use") { Task { await library.load(model, checking: true) } }
                     .buttonStyle(PrimaryButton())
                     .disabled(model.problem != nil || library.loading != nil)
                 Spacer()

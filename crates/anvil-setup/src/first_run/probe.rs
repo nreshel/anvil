@@ -5,12 +5,8 @@ use std::time::Duration;
 use super::*;
 use crate::models::{Host, Machine, free_ram};
 use crate::{Build, client_for, profile_strategy, sampling_for, tool_settings};
-use anvil_agent::Action;
 use anvil_config::{RouteConfig, StructuredOutput};
-use anvil_llm::{
-    CancellationToken, ChatRequest, LlmError, Message, Stats, StructuredError, chat_json,
-};
-use anvil_tools::{ToolCall, Toolbox};
+use anvil_llm::{CancellationToken, LlmError, Message, Stats, StructuredError};
 use sysinfo::System;
 
 pub struct Verified {
@@ -305,54 +301,17 @@ impl Drop for Server {
 async fn exercise(config: &Config, purpose: Purpose, cancel: &CancellationToken) -> Result<Stats> {
     let (_, profile) = config.profile(None)?;
     let client = client_for(profile)?;
-    if purpose == Purpose::Chat {
-        let request = crate::conversation_request(
-            profile,
-            config.agent.reply_max_tokens,
-            vec![Message::user(
-                "What color is the clear daytime sky on Earth? Answer in one word.",
-            )],
-        )?;
-        let reply = anvil_llm::Backend::chat(&client, &request, cancel, &mut |_| {}).await?;
-        ensure!(
-            reply.content.to_lowercase().contains("blue"),
-            "The model did not answer a simple question correctly"
-        );
-        return Ok(reply.stats);
-    }
-    let fixture = tempfile::tempdir()?;
-    let toolbox = Toolbox::new(fixture.path(), tool_settings(&config.tools, Build::Main))?;
-    let path = fixture.path().join("sum.py");
-    fs::write(&path, "def add(a, b):\n    return a - b\n")?;
-    let mut request = ChatRequest {
-        messages: vec![
-            Message::system("Use exactly one Anvil tool per reply."),
-            Message::user("Read sum.py using read_file so you can fix the addition bug."),
-        ],
+    // The question goes at its end.
+    let chat = crate::conversation_request(profile, config.agent.reply_max_tokens, Vec::new())?;
+    let asking = check::Asking {
+        chat,
         sampling: sampling_for(profile, None, None, None)?,
-        // Reasoning counts too, so a short limit would fail a good model.
-        max_tokens: Some(config.agent.reply_max_tokens),
-        ..Default::default()
+        max_tokens: config.agent.reply_max_tokens,
+        strategy: profile_strategy(profile),
+        tools: tool_settings(&config.tools, Build::Main),
     };
-    let strategy = profile_strategy(profile);
-    let read = chat_json::<Action, _>(&client, &request, strategy, cancel, &mut |_| {}).await?;
-    let Action::Tool(call @ ToolCall::ReadFile { .. }) = read.value else {
-        anyhow::bail!("Coding check: model did not choose read_file");
-    };
-    // A wrong path ends here: the toolbox stays inside the temporary project.
-    let output = toolbox.run(&call, cancel).await?;
-    request.messages.push(Message::assistant(read.json));
-    request.messages.push(Message::user(format!("Tool result:\n{}\nUse edit on sum.py to replace a - b with a + b. Preserve the rest of the file.",output.text)));
-    let edit = chat_json::<Action, _>(&client, &request, strategy, cancel, &mut |_| {}).await?;
-    let Action::Tool(call @ ToolCall::Edit { .. }) = edit.value else {
-        anyhow::bail!("Coding check: model did not choose edit");
-    };
-    toolbox.run(&call, cancel).await?;
-    ensure!(
-        fs::read_to_string(path)?.trim_end() == "def add(a, b):\n    return a + b",
-        "Coding check: edit did not pass the fixture check"
-    );
-    Ok(edit.response.stats)
+    let fixture = tempfile::tempdir()?;
+    check::check(&client, purpose, asking, fixture.path(), cancel).await
 }
 
 /// How fast it writes a longer reply, in tokens per second. The answers in
@@ -474,14 +433,24 @@ async fn measured_again(scan: &Assessment) -> Result<Assessment> {
     tokio::task::spawn_blocking(move || scan.measured_again()).await?
 }
 
-/// One setup at a time, until this is dropped.
-fn lock(root: &Path) -> Result<fs::File> {
+/// One setup at a time, until this is dropped. A program that another thread
+/// is starting holds a copy of every open file until it runs, a lock a setup
+/// just let go of too: so it tries for a little while before saying another
+/// setup is running.
+async fn lock(root: &Path) -> Result<fs::File> {
+    const TRIES: u32 = 20;
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(root.join("setup.lock"))?;
+    for _ in 1..TRIES {
+        if lock.try_lock().is_ok() {
+            return Ok(lock);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     lock.try_lock()
         .context("Another Anvil setup is already running")?;
     Ok(lock)
@@ -495,7 +464,7 @@ pub async fn download(
     cancel: &CancellationToken,
     status: impl Fn(String),
 ) -> Result<PathBuf> {
-    let _lock = lock(&scan.root)?;
+    let _lock = lock(&scan.root).await?;
     ensure!(!cancel.is_cancelled(), "Setup cancelled");
     for look in [scan, &measured_again(scan).await?] {
         let obstacle = look.obstacle(candidate);
@@ -519,7 +488,7 @@ pub async fn configure(
     cancel: &CancellationToken,
     status: impl Fn(String),
 ) -> Result<Verified> {
-    let _lock = lock(&scan.root)?;
+    let _lock = lock(&scan.root).await?;
     ensure!(!cancel.is_cancelled(), "Setup cancelled");
     // What the window showed first, then how it is now.
     for look in [scan, &measured_again(scan).await?] {
@@ -617,6 +586,10 @@ pub async fn configure(
                     }
                 }
                 let path = save(&scan.root, &config)?;
+                // It passed after all: setup may choose it again.
+                if let Some(file) = candidate.file_name() {
+                    let _ = failures::clear(&scan.root, file, purpose);
+                }
                 let speed = stats
                     .tokens_per_second
                     .map(|s| format!(" · {s:.1} tokens/s{compared}"))
@@ -650,7 +623,58 @@ pub async fn configure(
     } else {
         ""
     };
-    anyhow::bail!(
-        "Model setup failed: {failure}. Try a smaller model or another model for this purpose.{runtime_hint}"
-    )
+    // Setup won't choose it by itself again, here, with this llama.cpp. A
+    // note it couldn't keep changes nothing.
+    if let Some(failed) = scan.failure(candidate, purpose) {
+        let _ = failures::record(&scan.root, failed);
+    }
+    Err(ModelFailed {
+        failure,
+        runtime_hint,
+    }
+    .into())
+}
+
+/// The model was here, and no way of running it passed its check. That's the
+/// model's doing, or this computer's with it: another model may well pass. Not
+/// for a cancelled setup, a failed download or a slow drive (`SlowLoad`).
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Model setup failed: {failure}. Try a smaller model or another model for this purpose.\
+     {runtime_hint}"
+)]
+pub struct ModelFailed {
+    pub(super) failure: String,
+    pub(super) runtime_hint: &'static str,
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::lock;
+
+    #[tokio::test]
+    async fn a_setup_waits_for_a_lock_let_go_of_a_moment_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock(dir.path()).await.unwrap();
+        // As a program being started holds it, until it runs.
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        assert!(lock(dir.path()).await.is_ok());
+        release.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_setup_is_told_another_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let _held = lock(dir.path()).await.unwrap();
+        let error = lock(dir.path()).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Another Anvil setup is already running"),
+            "{error:#}"
+        );
+    }
 }

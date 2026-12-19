@@ -25,7 +25,7 @@ pub mod registry;
 mod run;
 mod servers;
 mod store;
-mod text;
+pub(crate) mod text;
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -257,6 +257,7 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Web(WebCall::WebRead { .. }) => WEB_READ,
         ToolCall::Plugin(_) => &["add_plugin"],
         ToolCall::Memory(_) => &["remember"],
+        ToolCall::Delegate(_) => &["Task", "Agent", "delegate"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],
     }

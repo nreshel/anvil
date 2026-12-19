@@ -19,6 +19,7 @@ mod agent;
 mod check;
 mod event;
 mod extras;
+pub mod helpers;
 mod lookup;
 mod memory;
 mod plugins;

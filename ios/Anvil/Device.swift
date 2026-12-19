@@ -29,6 +29,15 @@ enum Device {
         return available
     }
 
+    /// This app's version and build. Its llama.cpp comes with it, so a model
+    /// that failed its check may pass after an update.
+    static var engine: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "Anvil \(version) (\(build))"
+    }
+
     static func info(folder: URL) -> DeviceInfo {
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
         let free = try? folder.resourceValues(forKeys: keys).volumeAvailableCapacityForImportantUsage
@@ -40,7 +49,8 @@ enum Device {
             ram: ProcessInfo.processInfo.physicalMemory,
             available: available,
             disk: UInt64(max(free ?? 0, 0)),
-            memorySpeed: memorySpeed(available: available)
+            memorySpeed: memorySpeed(available: available),
+            engine: engine
         )
     }
 
