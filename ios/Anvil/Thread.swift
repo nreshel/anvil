@@ -418,6 +418,9 @@ struct ApprovalCard: View {
     let question: ChatSession.Question
     /// A plugin's tool, or remembering: allow it from now on.
     var always: (() -> Void)?
+    /// The always button's words, when the asker says it may be always
+    /// allowed: your computer, for a command or a plugin's tool.
+    var alwaysTitle: String? = nil
     let answer: (Bool) -> Void
 
     private var icon: String {
@@ -462,7 +465,10 @@ struct ApprovalCard: View {
             HStack(spacing: 8) {
                 Button(question.yes) { answer(true) }
                     .buttonStyle(PrimaryButton())
-                if let always, question.title == ChatSession.toolQuestion {
+                if let always, let alwaysTitle {
+                    Button(alwaysTitle) { always() }
+                        .buttonStyle(SecondaryButton())
+                } else if let always, question.title == ChatSession.toolQuestion {
                     Button("Always") { always() }
                         .buttonStyle(SecondaryButton())
                 } else if let always, question.title == ChatSession.rememberQuestion {

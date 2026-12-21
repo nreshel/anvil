@@ -20,11 +20,16 @@ final class ChatSession {
         let id = UUID()
         let title: String
         let detail: String
+        /// The yes button's words, when the asker gives them: your computer.
+        var said: String? = nil
         let answer: @Sendable (Bool) -> Void
 
         /// The button that says yes.
         var yes: String {
-            switch title {
+            if let said {
+                return said
+            }
+            return switch title {
             case let title where title.hasPrefix("Remember"): "Remember"
             case let title where title.hasPrefix("Open"): "Open"
             case let title where title.hasPrefix("Search"): "Search"

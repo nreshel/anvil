@@ -38,6 +38,7 @@ struct ModelsView: View {
                     }
                     .card(padding: 14, radius: 10)
                 }
+                ComputerCard()
                 if let error = library.error {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.inter(14))

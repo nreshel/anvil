@@ -1,0 +1,199 @@
+//! What the phone and the computer say to each other, as JSON. A chat comes
+//! in the shape the phone's own chats have: your message, then Anvil's answer
+//! with its steps, thinking and how it ended.
+
+use serde::{Deserialize, Serialize};
+
+/// This version of the protocol. A phone or computer that speaks another one
+/// says so instead of misreading the other.
+pub const VERSION: u32 = 1;
+
+/// The computer, as the phone shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct About {
+    pub protocol: u32,
+    /// Such as "Rod's MacBook Pro".
+    pub computer: String,
+    /// Anvil's version there.
+    pub version: String,
+    /// Developer mode is on there: Ask, Agent and projects. Without it, chats
+    /// are with the everyday assistant.
+    pub developer: bool,
+    /// The model it chats with, if one is set up.
+    pub model: Option<String>,
+    /// Its projects, the latest first.
+    pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    /// Where it is on the computer.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Running,
+    /// It waits for your answer.
+    NeedsYou,
+    /// It changed files, for you to review.
+    ReadyToReview,
+    Done,
+    Stopped,
+    Failed,
+}
+
+/// One chat in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatSummary {
+    pub id: u64,
+    pub title: String,
+    /// The project's name; empty for the everyday assistant's.
+    pub project: String,
+    pub status: Status,
+}
+
+/// As on the computer: Chat talks; Ask reads the project; Agent changes it;
+/// Auto picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Chat,
+    Ask,
+    Agent,
+    Auto,
+}
+
+/// A message from the phone: a new chat, or the next turn of one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    /// The chat it continues; None for a new one.
+    pub chat: Option<u64>,
+    pub text: String,
+    pub mode: Mode,
+    /// Where to work, as `Project::path`; None for the one open there.
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub chat: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Running,
+    /// It waits for your yes.
+    Waiting,
+    Done,
+    Failed,
+}
+
+/// One step of an answer: "Read `src/lib.rs`", and what came of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// "read_file", "run_command", "plan", "note", a plugin's tool.
+    pub tool: String,
+    /// "Read", "Ran", "Wants to run".
+    pub verb: String,
+    /// What, with `code` between backticks.
+    pub rest: String,
+    /// For the right: "lines 1-9 of 9", "exit 0 · 2.1 s".
+    pub meta: String,
+    /// The result in full, to open.
+    pub detail: String,
+    pub state: StepState,
+}
+
+/// Your message and Anvil's answer to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub you: String,
+    /// The answer in words, as it's written.
+    pub text: String,
+    pub thinking: String,
+    pub steps: Vec<Step>,
+    /// How it ended: "done", "stopped" or "failed"; None while it works.
+    pub outcome: Option<String>,
+    /// Why it failed or stopped, if it says.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asking {
+    /// Yes or no: run this command, edit this file, go on after the limit.
+    YesNo,
+    /// Words: the model asks you something.
+    Words,
+    /// One of `choices`.
+    Choice,
+}
+
+/// What the chat waits for you to say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub asking: Asking,
+    /// "Run `cargo test`?"
+    pub title: String,
+    pub detail: String,
+    /// The yes button's word: "Run", "Edit", "Keep going".
+    pub yes: String,
+    /// "Always allow" means something here: a command or a plugin's tool.
+    pub always: bool,
+    pub choices: Vec<String>,
+}
+
+/// A chat as it is now. `turns` are the chat's from `from` on: the phone
+/// asks from the turns it has, and the last of those may have grown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatView {
+    pub id: u64,
+    pub title: String,
+    pub project: String,
+    pub status: Status,
+    pub from: usize,
+    pub turns: Vec<Turn>,
+    /// How many turns there are in all.
+    pub total: usize,
+    pub waiting: Option<Waiting>,
+    /// Files it changed, to review on the computer.
+    pub changed: Vec<String>,
+    /// Changes when anything in the chat does: the phone waits for a new one.
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Yes,
+    /// Yes, and don't ask again for this command or tool.
+    Always,
+    No,
+    Words(String),
+    Choice(String),
+}
+
+/// The phone's first words, with the one-time code from the QR code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub code: String,
+    /// Such as "Rod's iPhone": the computer lists it.
+    pub phone: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paired {
+    /// What the phone signs in with from now on.
+    pub key: String,
+    pub computer: String,
+}
+
+/// What went wrong, in words to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub error: String,
+}

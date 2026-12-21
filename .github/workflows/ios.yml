@@ -7,6 +7,7 @@ on:
     paths:
       - ios/**
       - crates/anvil-mobile/**
+      - crates/anvil-remote/**
       - crates/anvil-engine/**
       - crates/anvil-setup/**
       - crates/anvil-llm/**

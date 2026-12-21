@@ -35,6 +35,8 @@ final class Library {
     /// Model files of yours on their way in, by name.
     var copying: String?
     let chat = ChatSession()
+    /// Anvil on your computer, when you use it from here.
+    let computer = ComputerSession()
 
     let folder = Folders.anvil
     var models: URL { Folders.models }

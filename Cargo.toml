@@ -98,6 +98,16 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 tempfile = "3.27.0"
 # A GitHub repository's files, as GitHub sends them: a .tar.gz (anvil-github).
 tar = "0.4"
+# Remote mode: the computer serves its chats to your phone over HTTPS, with a
+# certificate of its own that the phone pins when you pair them.
+hyper = "1.13.1"
+hyper-util = "0.1.21"
+http-body-util = "0.1.5"
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
+if-addrs = "0.14"
+qrcode = { version = "0.14", default-features = false }
 flate2 = "1.1"
 # Parses source code into syntax trees, fast and even with errors in the code: the
 # repo map's definitions and signatures (design rule 5). It's a C library; its build
@@ -146,6 +156,7 @@ anvil-setup = { path = "crates/anvil-setup" }
 anvil-llm = { path = "crates/anvil-llm" }
 anvil-mcp = { path = "crates/anvil-mcp" }
 anvil-github = { path = "crates/anvil-github" }
+anvil-remote = { path = "crates/anvil-remote", default-features = false }
 anvil-tools = { path = "crates/anvil-tools" }
 
 # Lints every crate opts into with `[lints] workspace = true`.

@@ -78,6 +78,7 @@ struct SettingsView: View {
                         + "no app start programs." + (chat.developer ? " After the steps, it asks before it goes on." : ""))
                 }
                 .listRowBackground(Anvil.surface)
+                ComputerSection { dismiss() }
                 if let details = chat.details {
                     Section {
                         LabeledContent("Name", value: chat.name ?? details.name ?? "")
