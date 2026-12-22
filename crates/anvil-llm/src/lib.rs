@@ -79,6 +79,17 @@ pub struct Thinking {
     pub default: Option<String>,
 }
 
+/// The thinking may take a quarter of the reply's tokens. Small models now
+/// and then think in circles until the limit, and never answer: this way
+/// they still have room to. llama-server ends the thinking there, and so does
+/// the engine in the phone.
+pub fn thinking_budget(max_tokens: u32) -> u32 {
+    (max_tokens / 4).max(512)
+}
+
+/// What the thinking says when its budget ends it.
+pub const ENOUGH_THINKING: &str = "\n\nI've thought enough. Time to answer.\n";
+
 /// A request: the conversation so far, plus settings.
 #[derive(Debug, Clone, Default)]
 pub struct ChatRequest {

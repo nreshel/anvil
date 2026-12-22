@@ -13,6 +13,7 @@ use crate::{
     Backend, ChatRequest, ChatResponse, FinishReason, LlmError, Message, Output, Stats,
     StreamEvent, ToolCallReply, ToolSpec,
 };
+use crate::{ENOUGH_THINKING, thinking_budget};
 
 /// More parallel tool calls than this in one reply means something is wrong.
 const MAX_TOOL_CALLS: usize = 16;
@@ -506,15 +507,6 @@ struct WireRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     parallel_tool_calls: Option<bool>,
 }
-
-/// The thinking may take a quarter of the reply's tokens. Small models now
-/// and then think in circles until the limit, and never answer: this way
-/// they still have room to. (The limit grows with the thinking level.)
-fn thinking_budget(max_tokens: u32) -> u32 {
-    (max_tokens / 4).max(512)
-}
-
-const ENOUGH_THINKING: &str = "\n\nI've thought enough. Time to answer.\n";
 
 /// `{"type": "json_schema", "json_schema": {...}}`
 #[derive(Serialize)]

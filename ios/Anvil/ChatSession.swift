@@ -434,6 +434,17 @@ final class ChatSession {
         lines = chat.lines
     }
 
+    /// The answer being written here, while it thinks, can be told to stop
+    /// thinking and answer.
+    func canAnswerNow(_ id: UUID) -> Bool {
+        replying && stopper != nil && lines.last?.id == id
+    }
+
+    /// Ends the thinking where it is: the model answers with what it has.
+    func answerNow() {
+        stopper?.answerNow()
+    }
+
     func stop() {
         stopper?.stop()
         // A reply that waits for you can't stop until you've answered.

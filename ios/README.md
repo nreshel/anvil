@@ -37,6 +37,9 @@ What the app does, as Anvil does on a computer:
 - **Files**: the paperclip attaches text files, code and PDFs (their text). Photos need a model
   that sees, which the phone doesn't run yet.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
+  A model that thinks in circles still answers: after a quarter of the reply's length (at least
+  512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
+  by *Thinking…*, ends it straight away.
 - **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
   shows it for models that ran, and corrects its estimates for the others with it.
 - **Your own model**: *Use a GGUF file…* on the Models screen copies one from Files; the tuner

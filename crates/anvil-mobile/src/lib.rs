@@ -548,9 +548,22 @@ pub trait ReplyListener: Send + Sync {
 }
 
 /// Stops a reply: make one per reply, and call `stop` from any thread.
+/// `answer_now` ends its thinking instead, so it answers.
 #[derive(Debug, Default, uniffi::Object)]
 pub struct Stop {
     token: CancellationToken,
+    /// The engine's switch, once the reply has started on one.
+    answer: std::sync::Mutex<Option<anvil_engine::AnswerNow>>,
+}
+
+impl Stop {
+    /// The reply runs on `engine`: `answer_now` reaches it.
+    fn on(&self, engine: &LocalEngine) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine.answer_now());
+    }
 }
 
 #[uniffi::export]
@@ -562,6 +575,19 @@ impl Stop {
 
     pub fn stop(&self) {
         self.token.cancel();
+    }
+
+    /// While it thinks: stop thinking and answer with what it has thought.
+    /// Nothing happens once it's answering, or with a model that doesn't
+    /// think.
+    pub fn answer_now(&self) {
+        let answer = self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(answer) = answer.as_ref() {
+            answer.now();
+        }
     }
 }
 
@@ -639,6 +665,7 @@ impl Model {
         listener: Box<dyn ReplyListener>,
         stop: Arc<Stop>,
     ) -> Result<Reply, MobileError> {
+        stop.on(&self.engine);
         let (engine, cancel, listener) = (&self.engine, &stop.token, &*listener);
         // The assistant, as on a computer: what it knows about you, and the
         // plugins' skills and commands.
@@ -730,6 +757,7 @@ impl Model {
         listener: Box<dyn WorkListener>,
         stop: Arc<Stop>,
     ) -> Result<Work, MobileError> {
+        stop.on(&self.engine);
         let folder = PathBuf::from(folder);
         let context = self.engine.info().context;
         let work = runtime()?.block_on(work(
@@ -2422,5 +2450,67 @@ mod tests {
             reply.thinking.is_empty() && reply.text.contains('4'),
             "{reply:?}"
         );
+    }
+    /// The app's "Answer now": the thinking ends where it is, and the model
+    /// answers. With ANVIL_THINKING_MODEL (Qwen3 0.6B).
+    #[test]
+    #[ignore = "needs ANVIL_THINKING_MODEL"]
+    fn answer_now_ends_the_thinking_and_it_answers() {
+        let Ok(path) = std::env::var("ANVIL_THINKING_MODEL") else {
+            return;
+        };
+        struct Impatient {
+            stop: Arc<Stop>,
+            pieces: std::sync::atomic::AtomicU32,
+        }
+        impl ReplyListener for Arc<Impatient> {
+            fn text(&self, _: String) {}
+            fn thinking(&self, _: String) {
+                let pieces = self
+                    .pieces
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if pieces == 30 {
+                    self.stop.answer_now();
+                }
+            }
+            fn card(&self, _: u32, _: Card) {}
+            fn ask(&self, _: String, _: String) -> bool {
+                false
+            }
+        }
+        let settings = LoadSettings {
+            context: 4096,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let question = ChatMessage {
+            role: Role::User,
+            text: "Check every whole number from 2 to 400, one by one, and tell me how \
+                   many of them are prime."
+                .into(),
+        };
+        let options = ReplyOptions {
+            max_tokens: Some(2048),
+            temperature: Some(0.6),
+            thinking: Some("on".into()),
+            web: None,
+            memory: None,
+            attachments: Vec::new(),
+            plugins: None,
+            web_key: None,
+        };
+        let stop = Stop::new();
+        let impatient = Arc::new(Impatient {
+            stop: Arc::clone(&stop),
+            pieces: Default::default(),
+        });
+        let reply = model
+            .reply(vec![question], options, Box::new(impatient), stop)
+            .unwrap();
+        assert!(
+            reply.thinking.contains(anvil_llm::ENOUGH_THINKING.trim()),
+            "{reply:?}"
+        );
+        assert!(!reply.text.trim().is_empty(), "{reply:?}");
     }
 }

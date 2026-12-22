@@ -72,7 +72,12 @@ struct AnswerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !line.thinking.isEmpty {
-                ThoughtRow(text: line.thinking, going: going && line.text.isEmpty)
+                let thinking = going && line.text.isEmpty
+                ThoughtRow(
+                    text: line.thinking, going: thinking,
+                    answerNow: thinking && library.chat.canAnswerNow(line.id)
+                        ? { library.chat.answerNow() } : nil
+                )
             }
             if let plan {
                 PlanCard(card: plan)
@@ -177,24 +182,45 @@ struct Working: View {
 struct ThoughtRow: View {
     let text: String
     let going: Bool
+    /// While it thinks: stop thinking and answer.
+    var answerNow: (() -> Void)? = nil
     @State private var open = false
+    /// Tapped: it's ending the thinking.
+    @State private var asked = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                    Text(going ? "Thinking…" : "Thought").font(.inter(14))
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Text(going ? "Thinking…" : "Thought").font(.inter(14))
+                    }
+                    .foregroundStyle(Anvil.text3)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(Anvil.text3)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityValue(open ? "Shown" : "Hidden")
+                if let answerNow {
+                    Spacer()
+                    Button(asked ? "Answering…" : "Answer now") {
+                        asked = true
+                        answerNow()
+                    }
+                    .font(.inter(13, semibold: true))
+                    .foregroundStyle(Anvil.text2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .overlay(Capsule().stroke(Anvil.borderStrong))
+                    .buttonStyle(.plain)
+                    .disabled(asked)
+                    .accessibilityHint("Stops the thinking, and the model answers with what it has thought so far")
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(open ? "Shown" : "Hidden")
             if open {
                 MarkdownView(text: text)
                     .font(.inter(14))
