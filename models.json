@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "built": "2026-12-21",
+ "built": "2026-12-22",
  "sources": [
   {
    "name": "Arena, with style control",
@@ -237,7 +237,7 @@
     "ranked": true
    },
    "coding": {
-    "points": 1485,
+    "points": 1484,
     "judges": [
      "Arena"
     ],
@@ -1093,7 +1093,7 @@
    "expert_share": 0.97,
    "experts_used": 0.0234,
    "chat": {
-    "points": 1435,
+    "points": 1436,
     "judges": [
      "Arena"
     ],
@@ -1414,7 +1414,7 @@
     "ranked": true
    },
    "coding": {
-    "points": 1491,
+    "points": 1490,
     "judges": [
      "Arena"
     ],
@@ -1679,7 +1679,7 @@
    "cache_fixed": 0,
    "mtp": true,
    "chat": {
-    "points": 1429,
+    "points": 1428,
     "judges": [
      "Arena"
     ],
@@ -3344,7 +3344,7 @@
    "expert_share": 0.948,
    "experts_used": 0.0156,
    "chat": {
-    "points": 1389,
+    "points": 1390,
     "judges": [],
     "ranked": false
    },
@@ -3967,6 +3967,155 @@
    ]
   },
   {
+   "id": "nvidia/Nemotron-Labs-Cascade-3-30B-A3B",
+   "name": "Nemotron Labs Cascade 3 30B A3B",
+   "repo": "bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+   "revision": "c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5",
+   "license": "openmdw-1.1",
+   "released": "2026-12-18",
+   "parameters": 31577940288,
+   "architecture": "nemotron_h_moe",
+   "context": 1048576,
+   "cache_per_token": 6144,
+   "cache_fixed": 0,
+   "expert_share": 0.97,
+   "experts_used": 0.0469,
+   "chat": {
+    "points": 1379,
+    "judges": [
+     "AIME 2026",
+     "GPQA",
+     "HLE"
+    ],
+    "ranked": false
+   },
+   "coding": {
+    "points": 1487,
+    "judges": [
+     "Deep-SWE",
+     "SWE-bench",
+     "SWE-bench Multilingual",
+     "SWE-bench Pro",
+     "Terminal-Bench"
+    ],
+    "ranked": false
+   },
+   "files": [
+    {
+     "quant": "Q8_0",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf",
+       "bytes": 33585503488,
+       "sha256": "82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_M",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q5_K_M.gguf",
+       "bytes": 26212523776,
+       "sha256": "b1a8cfbb4d57fc4f65672af7ca24116ece09d82745e0f1da1580df8230aacd42"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_M",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf",
+       "bytes": 24725747968,
+       "sha256": "03a38c83897fe361cd2f30dd0e53c86dcbe76049191f590ef5c2ab279415501a"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_M",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q3_K_L.gguf",
+       "bytes": 19507006720,
+       "sha256": "c45c16feb0127a77d3e13103f9f1c1c4bb0d7d86e3faef673f3e64f837a91135"
+      }
+     ]
+    }
+   ],
+   "more_files": [
+    {
+     "quant": "Q6_K",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q6_K.gguf",
+       "bytes": 33553505536,
+       "sha256": "6e210ddf2e79dad3cb2564e497a6f829632e7861ebcae409e5fd5cbcf9cdb691"
+      }
+     ]
+    },
+    {
+     "quant": "Q5_K_S",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q5_K_S.gguf",
+       "bytes": 24008621824,
+       "sha256": "effa0320868f60ec4891b7b0e9f752958cfcb51deb3777027a2a8dd5ee2e6e63"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_K_S",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_S.gguf",
+       "bytes": 22447528192,
+       "sha256": "93c917fa84ee2c02ff9bb04fc10d708ee3d9d97668df8f9db5769f85e5152a04"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_1",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_1.gguf",
+       "bytes": 20120376064,
+       "sha256": "3249e861fd164f2384aa82fcdfb13a61966d9dce2752bf9665d319f43e10da64"
+      }
+     ]
+    },
+    {
+     "quant": "Q4_0",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q4_0.gguf",
+       "bytes": 18272333056,
+       "sha256": "5cbf353d79c5ce80c30d2ff8b55024e7f7f0391c7cdf233e061ec053b658c3c9"
+      }
+     ]
+    },
+    {
+     "quant": "Q3_K_S",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-Q3_K_S.gguf",
+       "bytes": 18189929728,
+       "sha256": "4ed83367ab31ac70e9d52b210d884c6dbd93f30c7e295f4968b42f9fa65d9b22"
+      }
+     ]
+    },
+    {
+     "quant": "IQ2_XXS",
+     "parts": [
+      {
+       "path": "Nemotron-Labs-Cascade-3-30B-A3B-IQ2_XXS.gguf",
+       "bytes": 18086366464,
+       "sha256": "7674afb6e948d43eec8dc9672030e581a8e17c7e5b5c4d37434f64e830e9f4b9"
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "thinkingmachines/Inkling-2-Mini",
    "name": "Inkling 2 Mini",
    "repo": "unsloth/Inkling-2-Mini-GGUF",
@@ -4342,7 +4491,7 @@
    "cache_per_token": 163840,
    "cache_fixed": 0,
    "chat": {
-    "points": 1356,
+    "points": 1357,
     "judges": [
      "Arena"
     ],
@@ -4585,170 +4734,6 @@
        "path": "Mistral-Small-3.2-24B-Instruct-2506-UD-IQ1_S.gguf",
        "bytes": 5558570528,
        "sha256": "7fe31c9c23ebe7592d2a5c678c28a3b0a4434a0ec8e1f03efc40390d72ae6449"
-      }
-     ]
-    }
-   ]
-  },
-  {
-   "id": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
-   "name": "NVIDIA Nemotron 3.5 Lightning 30B A3B BF16",
-   "repo": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
-   "revision": "f2d3fe3694501008786e81e5f20360cbf715496a",
-   "license": "openmdw-1.1",
-   "released": "2026-08-01",
-   "parameters": 32913266240,
-   "architecture": "nemotron_h_moe",
-   "context": 1048576,
-   "cache_per_token": 6144,
-   "cache_fixed": 0,
-   "mtp": true,
-   "expert_share": 0.97,
-   "experts_used": 0.0469,
-   "chat": {
-    "points": 1351,
-    "judges": [
-     "Arena"
-    ],
-    "ranked": true
-   },
-   "coding": {
-    "points": 1425,
-    "judges": [
-     "Arena"
-    ],
-    "ranked": true
-   },
-   "files": [
-    {
-     "quant": "Q8_0",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf",
-       "bytes": 35004643392,
-       "sha256": "dc5276dd0619c04e277504d2358a793e31ccbe39e894d767d0d14f2a221e2ca4"
-      }
-     ]
-    },
-    {
-     "quant": "Q5_K_M",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q5_K_XL.gguf",
-       "bytes": 30414829632,
-       "sha256": "92dcaf682faf39fef906db7bad4000782001d089f28c4d6aecec6d6f1b4697ca"
-      }
-     ]
-    },
-    {
-     "quant": "Q4_K_M",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_XL.gguf",
-       "bytes": 25505724480,
-       "sha256": "112bf957489a497c18f60bf8bd44ee1dfa05e87368b8ed7f68998a4e38f275c9"
-      }
-     ]
-    },
-    {
-     "quant": "Q3_K_M",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q3_K_XL.gguf",
-       "bytes": 21235202112,
-       "sha256": "b7b30d1f27e34be3757808840bb2daf9e465e99a9bbdc50d649a31ade219bc82"
-      }
-     ]
-    },
-    {
-     "quant": "IQ3_XXS",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ3_XXS.gguf",
-       "bytes": 19758307392,
-       "sha256": "f3e042bb0e6c0081d37b87aa97f24b645b20cd80459dc629ea1b71b5bb46bd10"
-      }
-     ]
-    }
-   ],
-   "more_files": [
-    {
-     "quant": "Q5_K_M",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q5_K_M.gguf",
-       "bytes": 30215272512,
-       "sha256": "bed813b0482622ccd484a996000b2f289c6508dea0504ee56159445d71e46c6f"
-      }
-     ]
-    },
-    {
-     "quant": "Q5_K_S",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q5_K_S.gguf",
-       "bytes": 26224130112,
-       "sha256": "98358e101393f8543f78e9da6815bd10735d1ee8d88859be1180c8553624ef8f"
-      }
-     ]
-    },
-    {
-     "quant": "Q4_K_M",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_M.gguf",
-       "bytes": 25266255936,
-       "sha256": "edcb5d4650796ed2fb412498de6f83b585862312c747ddb74f0ea04b22206181"
-      }
-     ]
-    },
-    {
-     "quant": "MXFP4_MOE",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MXFP4_MOE.gguf",
-       "bytes": 23210817600,
-       "sha256": "c5a1433ecfb206d63be963faaa81d7c1170cb13abb14c73390968fe7c79a99f6"
-      }
-     ]
-    },
-    {
-     "quant": "IQ4_NL",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ4_NL.gguf",
-       "bytes": 21235202112,
-       "sha256": "0c105fe72b1c058e201c255cec225ca60049a753054eb4c06c404d7b2cf9b82b"
-      }
-     ]
-    },
-    {
-     "quant": "IQ3_S",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ3_S.gguf",
-       "bytes": 21155207232,
-       "sha256": "ca474c4e60dfc11aa89dc4935a0eb643340bf7cf2b6b3cca1fef1ebcceed5275"
-      }
-     ]
-    },
-    {
-     "quant": "IQ2_M",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ2_M.gguf",
-       "bytes": 19432070208,
-       "sha256": "55fee4ce435f6b7d40df4247d85de01b10b3cbf1f8ba3bb11174699657de80e1"
-      }
-     ]
-    },
-    {
-     "quant": "IQ2_XXS",
-     "parts": [
-      {
-       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-IQ2_XXS.gguf",
-       "bytes": 19429059648,
-       "sha256": "db3da9781da76b49e36b8f87a9356086bd1ef5279b1f3c21b7c928ee7d06472a"
       }
      ]
     }
@@ -6900,7 +6885,7 @@
    "cache_per_token": 147456,
    "cache_fixed": 0,
    "chat": {
-    "points": 1298,
+    "points": 1299,
     "judges": [],
     "ranked": false
    },
@@ -7103,7 +7088,7 @@
     "ranked": false
    },
    "coding": {
-    "points": 1369,
+    "points": 1370,
     "judges": [],
     "ranked": false
    },
@@ -7622,7 +7607,7 @@
     "ranked": true
    },
    "coding": {
-    "points": 1376,
+    "points": 1377,
     "judges": [
      "Arena"
     ],
@@ -7841,7 +7826,7 @@
     "ranked": false
    },
    "coding": {
-    "points": 1365,
+    "points": 1366,
     "judges": [],
     "ranked": false
    },
@@ -10171,7 +10156,7 @@
     "ranked": false
    },
    "coding": {
-    "points": 1253,
+    "points": 1254,
     "judges": [],
     "ranked": false
    },
@@ -10223,12 +10208,12 @@
    "cache_per_token": 8192,
    "cache_fixed": 0,
    "chat": {
-    "points": 1176,
+    "points": 1177,
     "judges": [],
     "ranked": false
    },
    "coding": {
-    "points": 1239,
+    "points": 1240,
     "judges": [],
     "ranked": false
    },
@@ -10470,7 +10455,7 @@
    "cache_per_token": 12288,
    "cache_fixed": 0,
    "chat": {
-    "points": 1171,
+    "points": 1172,
     "judges": [
      "GPQA",
      "MMLU-Pro"
@@ -10478,7 +10463,7 @@
     "ranked": false
    },
    "coding": {
-    "points": 1256,
+    "points": 1257,
     "judges": [],
     "ranked": false
    },
@@ -11114,223 +11099,6 @@
    ]
   },
   {
-   "id": "allenai/OLMo-2-0425-1B-Instruct",
-   "name": "OLMo 2 0425 1B",
-   "repo": "unsloth/OLMo-2-0425-1B-Instruct-GGUF",
-   "revision": "d224b117fade51a5c5bfbe4d043052a79305b2c2",
-   "license": "apache-2.0",
-   "released": "2025-04-29",
-   "parameters": 1484916736,
-   "architecture": "olmo2",
-   "context": 4096,
-   "cache_per_token": 131072,
-   "cache_fixed": 0,
-   "chat": {
-    "points": 1147,
-    "judges": [],
-    "ranked": false
-   },
-   "coding": {
-    "points": 1204,
-    "judges": [],
-    "ranked": false
-   },
-   "files": [
-    {
-     "quant": "Q8_0",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q8_0.gguf",
-       "bytes": 1581667552,
-       "sha256": "00bcc207f9a12df065d2df7ace8042a07cc6463324533251d1bc36f7ff93ac5a"
-      }
-     ]
-    },
-    {
-     "quant": "Q6_K",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q6_K.gguf",
-       "bytes": 1222071520,
-       "sha256": "27e82b7d557db47f38d90a08e69638ec252ccd9cd178ff6b55de9308b958faa9"
-      }
-     ]
-    },
-    {
-     "quant": "Q5_K_M",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-Q5_K_XL.gguf",
-       "bytes": 1075533024,
-       "sha256": "53e7e9fca05102d5e7456681f840e88eeedb2e413321748a272d44312f1f6a93"
-      }
-     ]
-    },
-    {
-     "quant": "Q4_K_M",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-Q4_K_XL.gguf",
-       "bytes": 967202016,
-       "sha256": "17fa14fdf1b4952d92a959c5d1549d4dc38dd45a82c71dbd854ce289f0d418fa"
-      }
-     ]
-    },
-    {
-     "quant": "IQ4_XS",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-IQ4_XS.gguf",
-       "bytes": 858707168,
-       "sha256": "a7b28a2e471d7a9d44d2b0bc848292facd19a0e0a7408ceb3b775d6ac116827f"
-      }
-     ]
-    },
-    {
-     "quant": "IQ3_XXS",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-IQ3_XXS.gguf",
-       "bytes": 681530592,
-       "sha256": "3e1e0688ca856813820e4ef5cd4c494828d5048d5d43a6c24897848e943ea6a7"
-      }
-     ]
-    }
-   ],
-   "more_files": [
-    {
-     "quant": "Q6_K_XL",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-Q6_K_XL.gguf",
-       "bytes": 1451644128,
-       "sha256": "a3c540944389bdf66a9bae9b331768b9718ebec8a796f98f19c97f1daef25478"
-      }
-     ]
-    },
-    {
-     "quant": "Q5_K_M",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q5_K_M.gguf",
-       "bytes": 1074451680,
-       "sha256": "83e7842cf3ebff4e9afcf8da3dcb075b29d5d35d903d5c139cae0078a6118a9a"
-      }
-     ]
-    },
-    {
-     "quant": "Q4_K_M",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q4_K_M.gguf",
-       "bytes": 935515360,
-       "sha256": "54b26d5388274d038608b42fdf1afb7544d2e51a0fac4d1abf4a8c54a813fbbc"
-      }
-     ]
-    },
-    {
-     "quant": "Q4_0",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q4_0.gguf",
-       "bytes": 894358752,
-       "sha256": "5aa3c76929d6e10c36596468af41f57c2a4b42db8e75ed030fbf9addac7be463"
-      }
-     ]
-    },
-    {
-     "quant": "IQ4_NL",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-IQ4_NL.gguf",
-       "bytes": 892261600,
-       "sha256": "b7e531451ab91004c655a41e157f7d0c3b82f497987a706b41dfc0cad686247e"
-      }
-     ]
-    },
-    {
-     "quant": "Q3_K_XL",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-Q3_K_XL.gguf",
-       "bytes": 841503968,
-       "sha256": "152262f25b7d45bdc6df9a7ba0aa006783b06b8b59c060d333552beec679de33"
-      }
-     ]
-    },
-    {
-     "quant": "Q3_K_M",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q3_K_M.gguf",
-       "bytes": 778982624,
-       "sha256": "0476aa2f9783d4e66e660b3161a33a8309d52ef458f8c33a37c3baa856444c9e"
-      }
-     ]
-    },
-    {
-     "quant": "Q3_K_S",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q3_K_S.gguf",
-       "bytes": 722359520,
-       "sha256": "c0ab87b77efae69ea03541d7d103a4b79a672139ab782013483b8c744d45b721"
-      }
-     ]
-    },
-    {
-     "quant": "Q2_K_L",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q2_K_L.gguf",
-       "bytes": 681497824,
-       "sha256": "7627a89cd20e94fde24e54b81a3ef459fda9de9a21663b9ac12782212558dfc5"
-      }
-     ]
-    },
-    {
-     "quant": "Q2_K",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-Q2_K.gguf",
-       "bytes": 633328864,
-       "sha256": "6534fb78967e33285d5bb0b317c8481edbb6df81114279ed2112c6d990c9947d"
-      }
-     ]
-    },
-    {
-     "quant": "IQ2_XXS",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-IQ2_XXS.gguf",
-       "bytes": 565859552,
-       "sha256": "c103cb3ecf2afce075fd8c33a6f91c2775e10ce17586f0b03bfe56b90ae6f27e"
-      }
-     ]
-    },
-    {
-     "quant": "IQ1_M",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-IQ1_M.gguf",
-       "bytes": 535647456,
-       "sha256": "340cf2523701a967c8236723c27c4342257d7420f193d289619bb4cfc46777d7"
-      }
-     ]
-    },
-    {
-     "quant": "IQ1_S",
-     "parts": [
-      {
-       "path": "OLMo-2-0425-1B-Instruct-UD-IQ1_S.gguf",
-       "bytes": 517428448,
-       "sha256": "5da3c8405462219ef0ec7eab83cb1250fb05ad3e15036b09a4308d62616fcb3b"
-      }
-     ]
-    }
-   ]
-  },
-  {
    "id": "Qwen/Qwen3-0.6B",
    "name": "Qwen3 0.6B",
    "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -11343,7 +11111,7 @@
    "cache_per_token": 114688,
    "cache_fixed": 0,
    "chat": {
-    "points": 1125,
+    "points": 1126,
     "judges": [],
     "ranked": false
    },
@@ -11568,7 +11336,7 @@
    1410
   ],
   "aescode8b": [
-   1298,
+   1299,
    1371
   ],
   "agentcpmexplore": [
@@ -11608,7 +11376,7 @@
    1088
   ],
   "ahngdnforqwen2514b": [
-   1051,
+   1052,
    1123
   ],
   "ahngdnforqwen253b": [
@@ -11685,14 +11453,14 @@
   ],
   "arealsea235ba22b": [
    1359,
-   1419
+   1420
   ],
   "arealtau2telecomsft30b": [
    1297,
    1361
   ],
   "arealtau2telecomusersft30b": [
-   1299,
+   1300,
    1363
   ],
   "armorocr": [
@@ -11713,7 +11481,7 @@
   ],
   "autoglmphone9bmultilingual": [
    964,
-   1039
+   1040
   ],
   "aya101": [
    1129,
@@ -11773,7 +11541,7 @@
   ],
   "beitlargefinetunedade640640": [
    896,
-   917
+   916
   ],
   "bertuncasedl2h128a2": [
    752,
@@ -11817,7 +11585,7 @@
   ],
   "bitcpm41b": [
    1123,
-   1185
+   1186
   ],
   "bitnetb1582b4t": [
    1127,
@@ -11844,7 +11612,7 @@
    1362
   ],
   "c4aicommanda032025": [
-   1295,
+   1294,
    1319
   ],
   "c4aicommandr082024": [
@@ -11878,6 +11646,10 @@
   "c4aicommandrv014bit": [
    1166,
    1205
+  ],
+  "canary1bflash": [
+   1118,
+   1175
   ],
   "canary1bv2": [
    1152,
@@ -11924,11 +11696,11 @@
    1176
   ],
   "codellama34bhf": [
-   1165,
+   1164,
    1204
   ],
   "codellama34bpythonhf": [
-   1165,
+   1164,
    1204
   ],
   "codellama70bhf": [
@@ -12040,11 +11812,11 @@
    1344
   ],
   "coheretranscribe20nano": [
-   1217,
+   1218,
    1299
   ],
   "coheretranscribe20nanovllm": [
-   1217,
+   1218,
    1299
   ],
   "coheretranscribe20vllm": [
@@ -12116,7 +11888,7 @@
    1112
   ],
   "cosmos3edge": [
-   1256,
+   1257,
    1327
   ],
   "cosmos3nano": [
@@ -12205,15 +11977,15 @@
   ],
   "d12bmlx4bit": [
    1229,
-   1308
+   1309
   ],
   "d12bmlx8bit": [
    1229,
-   1308
+   1309
   ],
   "d12bmlxfp16": [
    1229,
-   1308
+   1309
   ],
   "d13b": [
    1240,
@@ -12259,6 +12031,10 @@
    1190,
    1271
   ],
+  "datadecidec460m": [
+   1051,
+   1112
+  ],
   "datadecidedclmbaseline1b": [
    1137,
    1194
@@ -12272,48 +12048,48 @@
    1194
   ],
   "dayhoff170mgrsss110000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss122000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss134000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss14000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss26000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss38000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss50000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss62000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss74000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss86000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mgrsss98000": [
-   1144,
-   1216
+   1145,
+   1217
   ],
   "dayhoff170mur90hl10000": [
    1144,
@@ -12476,7 +12252,7 @@
    1202
   ],
   "deepseekcoderv2litebase": [
-   1168,
+   1169,
    1202
   ],
   "deepseekmath7brl": [
@@ -12548,7 +12324,7 @@
    1295
   ],
   "deepseekr1distillllama8b": [
-   1179,
+   1180,
    1231
   ],
   "deepseekr1distillqwen14b": [
@@ -12593,7 +12369,7 @@
   ],
   "deepseekv3": [
    1358,
-   1387
+   1386
   ],
   "deepseekv30324": [
    1395,
@@ -12609,7 +12385,7 @@
   ],
   "deepseekv31terminus": [
    1415,
-   1459
+   1460
   ],
   "deepseekv31terminusw4afp8": [
    1348,
@@ -12621,7 +12397,7 @@
   ],
   "deepseekv32exp": [
    1425,
-   1466
+   1465
   ],
   "deepseekv32expbase": [
    1363,
@@ -12652,7 +12428,7 @@
    1515
   ],
   "deepseekv4flash": [
-   1435,
+   1436,
    1498
   ],
   "deepseekv4flash0731": [
@@ -12733,7 +12509,7 @@
   ],
   "devstralsmall224b2512": [
    1272,
-   1332
+   1333
   ],
   "devstralsmall2505": [
    1233,
@@ -12748,7 +12524,7 @@
    1322
   ],
   "dflashqwen314bblock7": [
-   1251,
+   1252,
    1322
   ],
   "dflashqwen34bblock7": [
@@ -12792,12 +12568,12 @@
    1198
   ],
   "dogr": [
-   1216,
+   1217,
    1275
   ],
   "drtulu24b": [
    1288,
-   1365
+   1366
   ],
   "drvenus4brl": [
    1247,
@@ -12849,18 +12625,18 @@
   ],
   "embeddinggemma300m": [
    1113,
-   1175
+   1176
   ],
   "embeddinggemma300mqatq40unquantized": [
    1120,
-   1183
+   1184
   ],
   "embeddinggemma300mqatq80unquantized": [
    1121,
    1185
   ],
   "embeddinggemmabiomed": [
-   1232,
+   1233,
    1311
   ],
   "emo": [
@@ -12985,7 +12761,7 @@
   ],
   "ernieimage": [
    1235,
-   1329
+   1330
   ],
   "ernieimageaes": [
    1242,
@@ -13077,7 +12853,7 @@
   ],
   "evisrag7b": [
    1200,
-   1264
+   1265
   ],
   "exaone3078b": [
    1118,
@@ -13169,19 +12945,19 @@
   ],
   "exaonedeep32b": [
    1203,
-   1258
+   1259
   ],
   "exaonedeep32bawq": [
    1203,
-   1258
+   1259
   ],
   "exaonedeep78b": [
    1160,
-   1217
+   1218
   ],
   "exaonedeep78bawq": [
    1160,
-   1217
+   1218
   ],
   "exaonepath": [
    984,
@@ -13209,7 +12985,7 @@
   ],
   "fastpan2": [
    1313,
-   1388
+   1389
   ],
   "finemathablation3plus160b": [
    1146,
@@ -13257,7 +13033,7 @@
   ],
   "finemathclassifier": [
    1030,
-   1084
+   1085
   ],
   "finemathllama3b": [
    1149,
@@ -13269,7 +13045,7 @@
   ],
   "finerich4b": [
    1287,
-   1365
+   1366
   ],
   "finerich8b": [
    1308,
@@ -13300,7 +13076,7 @@
    1304
   ],
   "flexolmo7x7b1trt": [
-   1251,
+   1252,
    1306
   ],
   "flexpublic7b1t": [
@@ -13333,7 +13109,7 @@
   ],
   "frogmini14b2510": [
    946,
-   1023
+   1024
   ],
   "frognano4b2609": [
    1277,
@@ -13348,7 +13124,7 @@
    1283
   ],
   "gelabzero4bpreviewsicoevolution": [
-   1260,
+   1261,
    1331
   ],
   "gemma117b": [
@@ -13437,7 +13213,7 @@
   ],
   "gemma412bqatw4a16ct": [
    1289,
-   1356
+   1357
   ],
   "gemma426ba4b": [
    1437,
@@ -13461,7 +13237,7 @@
   ],
   "gemma431b": [
    1451,
-   1485
+   1484
   ],
   "gemma431bassistant": [
    1179,
@@ -13517,10 +13293,10 @@
   ],
   "gemma4e4bassistant": [
    1125,
-   1198
+   1199
   ],
   "gemma4e4bqatmobilect": [
-   1275,
+   1276,
    1344
   ],
   "gemma4e4bqatmobiletransformers": [
@@ -13532,8 +13308,8 @@
    1334
   ],
   "gemma4e4bqatq40unquantizedassistant": [
-   1131,
-   1206
+   1132,
+   1207
   ],
   "gemma4e4bqatw4a16ct": [
    1276,
@@ -13588,11 +13364,11 @@
    1348
   ],
   "glm45base": [
-   1329,
+   1330,
    1382
   ],
   "glm45fp8": [
-   1329,
+   1330,
    1382
   ],
   "glm45v": [
@@ -13673,7 +13449,7 @@
   ],
   "glm51": [
    1465,
-   1507
+   1508
   ],
   "glm51fp8": [
    1416,
@@ -13692,7 +13468,7 @@
    1176
   ],
   "glm53": [
-   1482,
+   1483,
    1520
   ],
   "glm53flash": [
@@ -13736,7 +13512,7 @@
    1204
   ],
   "glmimage": [
-   1241,
+   1242,
    1305
   ],
   "glmocr": [
@@ -13777,7 +13553,7 @@
   ],
   "gptoss120bsingprobe": [
    1072,
-   1154
+   1155
   ],
   "gptoss20b": [
    1317,
@@ -13785,7 +13561,7 @@
   ],
   "gptoss20bsingprobe": [
    1072,
-   1154
+   1155
   ],
   "gptosssafeguard120b": [
    1307,
@@ -13800,7 +13576,7 @@
    1275
   ],
   "gr00tn173b": [
-   1226,
+   1227,
    1293
   ],
   "gr00tn17appletoplatecosine40kcheckpoint15000": [
@@ -13840,11 +13616,11 @@
    1173
   ],
   "granite303ba800m": [
-   1132,
+   1133,
    1182
   ],
   "granite303ba800mbase": [
-   1132,
+   1133,
    1182
   ],
   "granite308b": [
@@ -13860,7 +13636,7 @@
    1169
   ],
   "granite311ba400mbase": [
-   1092,
+   1093,
    1169
   ],
   "granite312b": [
@@ -13956,7 +13732,7 @@
    1243
   ],
   "granite401bspeech": [
-   1217,
+   1218,
    1285
   ],
   "granite40350m": [
@@ -13972,12 +13748,12 @@
    1301
   ],
   "granite40h1b": [
-   1176,
-   1239
+   1177,
+   1240
   ],
   "granite40h1bbase": [
-   1176,
-   1239
+   1177,
+   1240
   ],
   "granite40h350m": [
    1132,
@@ -13997,7 +13773,7 @@
   ],
   "granite40hsmall": [
    1287,
-   1330
+   1331
   ],
   "granite40htiny": [
    1220,
@@ -14021,11 +13797,11 @@
   ],
   "granite4130b": [
    1302,
-   1366
+   1367
   ],
   "granite4130bbase": [
    1302,
-   1366
+   1367
   ],
   "granite4130bfp8": [
    1305,
@@ -14041,7 +13817,7 @@
   ],
   "granite413bfp8": [
    1241,
-   1309
+   1310
   ],
   "granite413bllmonpreview": [
    1272,
@@ -14053,7 +13829,7 @@
   ],
   "granite418bbase": [
    1264,
-   1330
+   1331
   ],
   "granite418bfp8": [
    1268,
@@ -14065,11 +13841,11 @@
   ],
   "granite4230b": [
    1339,
-   1398
+   1399
   ],
   "granite4230bfp8": [
    1326,
-   1395
+   1396
   ],
   "granite4230bmxfp4": [
    1308,
@@ -14077,7 +13853,7 @@
   ],
   "granite423b": [
    1290,
-   1376
+   1377
   ],
   "granite423bfp8": [
    1263,
@@ -14088,11 +13864,11 @@
    1335
   ],
   "granite423bq4mlx": [
-   1266,
+   1267,
    1339
   ],
   "granite423bq8mlx": [
-   1266,
+   1267,
    1339
   ],
   "granite428b": [
@@ -14101,7 +13877,7 @@
   ],
   "granite428bfp8": [
    1290,
-   1360
+   1361
   ],
   "granite428bmxfp4": [
    1273,
@@ -14148,8 +13924,8 @@
    1349
   ],
   "granitedoclingv22bmlx": [
-   1265,
-   1343
+   1266,
+   1344
   ],
   "granitedoclingv2500m": [
    1203,
@@ -14249,7 +14025,7 @@
   ],
   "graniteguardianhap38m": [
    991,
-   1045
+   1046
   ],
   "granitespeech328b": [
    1193,
@@ -14264,7 +14040,7 @@
    1252
   ],
   "granitespeech412b": [
-   1226,
+   1227,
    1295
   ],
   "granitespeech412bnar": [
@@ -14281,14 +14057,14 @@
   ],
   "granitespeech50470mturboctc": [
    1199,
-   1273
+   1274
   ],
   "granitespeech50470mturboctcnc": [
    1201,
    1276
   ],
   "graniteswash2b": [
-   1238,
+   1239,
    1310
   ],
   "graniteswash3ba600m": [
@@ -14333,7 +14109,7 @@
   ],
   "granitetimeseriespatchtstfmr1": [
    1153,
-   1223
+   1224
   ],
   "granitetimeseriespatchtstfmr2": [
    1193,
@@ -14369,7 +14145,7 @@
   ],
   "granitevision332bchart2csvpreview": [
    1220,
-   1285
+   1286
   ],
   "granitevision414b": [
    1243,
@@ -14424,7 +14200,7 @@
    1363
   ],
   "hilsattention7b": [
-   1277,
+   1278,
    1347
   ],
   "hunyuan05b": [
@@ -14448,7 +14224,7 @@
    1255
   ],
   "hunyuan4bpretrain": [
-   1195,
+   1196,
    1255
   ],
   "hunyuan7b": [
@@ -14472,11 +14248,11 @@
    1333
   ],
   "hunyuanimage30": [
-   1297,
+   1298,
    1354
   ],
   "hunyuanimage30distil": [
-   1320,
+   1321,
    1381
   ],
   "hunyuanmt7b": [
@@ -14505,7 +14281,7 @@
   ],
   "hy3preview": [
    1409,
-   1469
+   1468
   ],
   "hy3previewbase": [
    1374,
@@ -14549,7 +14325,7 @@
   ],
   "hyembodied05": [
    1239,
-   1306
+   1307
   ],
   "hyembodied05x": [
    1243,
@@ -14557,15 +14333,15 @@
   ],
   "hyembodiedapexio10mhy05": [
    1300,
-   1376
+   1377
   ],
   "hyembodiedapexio10mumt5": [
    1275,
-   1352
+   1353
   ],
   "hyembodiedapexio10nanohy05": [
    1285,
-   1362
+   1363
   ],
   "hyembodiedapexio10nanoumt5": [
    1213,
@@ -14580,8 +14356,8 @@
    1356
   ],
   "hyembodiedapexio10sumt5": [
-   1247,
-   1326
+   1248,
+   1327
   ],
   "hyembodiedrxbrain10": [
    1273,
@@ -14597,7 +14373,7 @@
   ],
   "hymemory30ba3bfp8": [
    1339,
-   1410
+   1411
   ],
   "hymt1518b": [
    1202,
@@ -14616,7 +14392,7 @@
    1294
   ],
   "hymt230ba3b": [
-   1309,
+   1310,
    1375
   ],
   "hymt230ba3bfp8": [
@@ -14633,11 +14409,11 @@
   ],
   "hymt318b": [
    1259,
-   1335
+   1336
   ],
   "hymt318bfp8": [
    1259,
-   1335
+   1336
   ],
   "hymt330ba3b": [
    1345,
@@ -14672,8 +14448,8 @@
    1269
   ],
   "inkling": [
-   1442,
-   1487
+   1443,
+   1486
   ],
   "inkling2mini": [
    1369,
@@ -14684,19 +14460,19 @@
    1417
   ],
   "inkling2small": [
-   1412,
-   1517
+   1413,
+   1518
   ],
   "inkling2smallmxfp8": [
    1434,
-   1501
+   1502
   ],
   "inklingsmall": [
    1405,
    1477
   ],
   "internvideo2clipanomalydetection": [
-   1206,
+   1207,
    1284
   ],
   "invokerrender10": [
@@ -14717,7 +14493,7 @@
   ],
   "jais332bfp8": [
    1312,
-   1386
+   1387
   ],
   "jais332bmlx": [
    1313,
@@ -14736,8 +14512,8 @@
    1456
   ],
   "jais337bfp8": [
-   1253,
-   1330
+   1254,
+   1331
   ],
   "jais337bmlx": [
    1254,
@@ -14768,7 +14544,7 @@
    1348
   ],
   "jais3mova36ba4bfp8": [
-   1314,
+   1315,
    1389
   ],
   "jais3mova36ba4bmlx": [
@@ -14784,7 +14560,7 @@
    1389
   ],
   "jaisasr": [
-   1258,
+   1259,
    1336
   ],
   "jaisasrfp8": [
@@ -14792,11 +14568,11 @@
    1336
   ],
   "jaisasrmlx4bit": [
-   1258,
+   1259,
    1336
   ],
   "jaisasrmlx8bit": [
-   1258,
+   1259,
    1336
   ],
   "jaisasrw4a16awq": [
@@ -14845,11 +14621,11 @@
   ],
   "k2horizon7bfp8": [
    1266,
-   1341
+   1342
   ],
   "k2horizonmova36ba4b": [
    1309,
-   1382
+   1383
   ],
   "k2horizonmova36ba4bfp8": [
    1310,
@@ -14876,7 +14652,7 @@
    1462
   ],
   "kexaone20750ba37bdspark": [
-   1394,
+   1395,
    1462
   ],
   "kexaone20750ba37bfp8": [
@@ -14928,12 +14704,12 @@
    1449
   ],
   "kimik3": [
-   1488,
-   1528
+   1487,
+   1527
   ],
   "kimik31pro": [
-   1484,
-   1530
+   1485,
+   1531
   ],
   "kimilinear48ba3b": [
    1288,
@@ -14979,12 +14755,8 @@
    1284,
    1359
   ],
-  "kvzapmlpllama318b": [
-   1093,
-   1163
-  ],
   "layoutlmbaseuncased": [
-   851,
+   850,
    873
   ],
   "layoutlmv3base": [
@@ -14996,7 +14768,7 @@
    1145
   ],
   "lemondecider": [
-   1279,
+   1280,
    1353
   ],
   "lemondecider4bpreview": [
@@ -15010,10 +14782,6 @@
   "lfm212bextract": [
    1133,
    1198
-  ],
-  "lfm212blongevity": [
-   1185,
-   1260
   ],
   "lfm212brag": [
    1135,
@@ -15045,11 +14813,11 @@
   ],
   "lfm226blongevity": [
    1209,
-   1282
+   1283
   ],
   "lfm226btranscript": [
-   1182,
-   1251
+   1183,
+   1252
   ],
   "lfm2350m": [
    1088,
@@ -15076,7 +14844,7 @@
    1229
   ],
   "lfm2512bbase": [
-   1158,
+   1159,
    1229
   ],
   "lfm2512bdspark": [
@@ -15095,10 +14863,6 @@
    1159,
    1229
   ],
-  "lfm2512bmlx": [
-   1159,
-   1229
-  ],
   "lfm2512bmlx4bit": [
    1159,
    1229
@@ -15112,11 +14876,11 @@
    1232
   ],
   "lfm2512bthinkingmlx": [
-   1160,
+   1161,
    1231
   ],
   "lfm2512bthinkingmlx4bit": [
-   1160,
+   1161,
    1231
   ],
   "lfm25230m": [
@@ -15124,10 +14888,6 @@
    1219
   ],
   "lfm25230mbase": [
-   1139,
-   1217
-  ],
-  "lfm25230mmlx": [
    1139,
    1217
   ],
@@ -15180,7 +14940,7 @@
    1299
   ],
   "lfm2526bdspark": [
-   1160,
+   1161,
    1240
   ],
   "lfm2526bmlx": [
@@ -15236,7 +14996,7 @@
    1318
   ],
   "lfm258ba1bdspark": [
-   1160,
+   1161,
    1240
   ],
   "lfm258ba1bmlx": [
@@ -15244,10 +15004,6 @@
    1318
   ],
   "lfm258ba1bmlx4bit": [
-   1246,
-   1318
-  ],
-  "lfm258ba1bmlx6bit": [
    1246,
    1318
   ],
@@ -15261,7 +15017,7 @@
   ],
   "lfm25audio15bjp": [
    1192,
-   1266
+   1267
   ],
   "lfm25colbert350m": [
    1147,
@@ -15269,7 +15025,7 @@
   ],
   "lfm25embedding350m": [
    1145,
-   1220
+   1221
   ],
   "lfm25encoder230m": [
    1147,
@@ -15300,12 +15056,12 @@
    1238
   ],
   "lfm25vl16bextract": [
-   1194,
+   1195,
    1269
   ],
   "lfm25vl3b": [
-   1229,
-   1305
+   1230,
+   1306
   ],
   "lfm25vl3bdspark": [
    1163,
@@ -15357,7 +15113,7 @@
   ],
   "lfm2colbert350m": [
    1109,
-   1178
+   1179
   ],
   "lfm2vl16b": [
    1140,
@@ -15369,15 +15125,23 @@
   ],
   "lfm2vl450m": [
    1102,
-   1168
+   1169
   ],
   "lfm317b": [
    1272,
-   1334
+   1335
   ],
   "lfm317bbase": [
    1226,
    1305
+  ],
+  "lfm317bdflash2": [
+   1180,
+   1266
+  ],
+  "lfm317bdspark": [
+   1179,
+   1265
   ],
   "lfm317bfp8": [
    1225,
@@ -15385,23 +15149,23 @@
   ],
   "lfm317bmlx": [
    1226,
-   1305
+   1306
   ],
   "lfm317bmlx4bit": [
    1226,
-   1305
+   1306
   ],
   "lfm317bmlx5bit": [
    1226,
-   1305
+   1306
   ],
   "lfm317bmlx6bit": [
    1226,
-   1305
+   1306
   ],
   "lfm317bmlx8bit": [
    1226,
-   1305
+   1306
   ],
   "lfm3audio2b": [
    1221,
@@ -15439,6 +15203,14 @@
    1228,
    1307
   ],
+  "lfm3vl2bdflash2": [
+   1180,
+   1266
+  ],
+  "lfm3vl2bdspark": [
+   1179,
+   1265
+  ],
   "lfm3vl2bfp8": [
    1229,
    1308
@@ -15453,11 +15225,11 @@
   ],
   "lfm3vl2bmlx5bit": [
    1229,
-   1308
+   1309
   ],
   "lfm3vl2bmlx6bit": [
    1229,
-   1308
+   1309
   ],
   "lfm3vl2bmlx8bit": [
    1228,
@@ -15484,7 +15256,7 @@
    1418
   ],
   "ling26flashbase": [
-   1352,
+   1353,
    1417
   ],
   "ling26flashfp8": [
@@ -15493,7 +15265,7 @@
   ],
   "ling30flash": [
    1389,
-   1473
+   1472
   ],
   "ling30flashbase": [
    1371,
@@ -15549,7 +15321,7 @@
   ],
   "ling30flashsingprobe": [
    1066,
-   1148
+   1149
   ],
   "ling30flashubtree": [
    1213,
@@ -15565,11 +15337,11 @@
   ],
   "ling30flashvlfp8": [
    1376,
-   1443
+   1444
   ],
   "ling30flashvlint4": [
    1376,
-   1443
+   1444
   ],
   "ling30tiny": [
    1286,
@@ -15597,7 +15369,7 @@
   ],
   "ling30tinysingprobe": [
    1052,
-   1134
+   1135
   ],
   "ling30tinyubtree": [
    1185,
@@ -15620,7 +15392,7 @@
    1498
   ],
   "ling32air": [
-   1389,
+   1390,
    1461
   ],
   "ling32flash": [
@@ -15640,7 +15412,7 @@
    1408
   ],
   "lingflashbase20": [
-   1303,
+   1304,
    1360
   ],
   "linglite": [
@@ -15693,7 +15465,7 @@
   ],
   "lingsante31airvl": [
    1389,
-   1459
+   1460
   ],
   "lingsante31airvlmxfp4": [
    1369,
@@ -15713,7 +15485,7 @@
   ],
   "liquidcodec": [
    1122,
-   1204
+   1205
   ],
   "litagentsinglesft9blgb6a02n12042026": [
    1311,
@@ -15752,15 +15524,15 @@
    1337
   ],
   "llada22flash": [
-   1359,
+   1360,
    1426
   ],
   "llada22mini": [
    1313,
-   1383
+   1384
   ],
   "lladaimage": [
-   1283,
+   1284,
    1355
   ],
   "lladaimagefp8": [
@@ -15768,7 +15540,7 @@
    1357
   ],
   "lladaimageturbo": [
-   1283,
+   1284,
    1355
   ],
   "lladaimageturbofp8": [
@@ -15777,11 +15549,11 @@
   ],
   "lladamoe7ba1b": [
    1221,
-   1280
+   1281
   ],
   "lladamoe7ba1bbase": [
    1221,
-   1280
+   1281
   ],
   "lladaui": [
    1314,
@@ -15800,11 +15572,11 @@
    1103
   ],
   "llama31405b": [
-   1336,
+   1335,
    1377
   ],
   "llama31405bfp8": [
-   1265,
+   1264,
    1305
   ],
   "llama3170b": [
@@ -15827,13 +15599,17 @@
    1269,
    1272
   ],
+  "llama31nemotronnano4bv11": [
+   1181,
+   1237
+  ],
   "llama31nemotronnano8bv1": [
    1190,
    1244
   ],
   "llama31nemotronnanovl8bv1": [
    1207,
-   1263
+   1264
   ],
   "llama31tulu318b": [
    1183,
@@ -15872,7 +15648,7 @@
    1329
   ],
   "llama321bsingprobe": [
-   1062,
+   1063,
    1145
   ],
   "llama323b": [
@@ -15952,7 +15728,7 @@
    1264
   ],
   "llamaguard7b": [
-   1097,
+   1096,
    1135
   ],
   "llamanemotronembed1bv2": [
@@ -15960,7 +15736,7 @@
    1237
   ],
   "llamanemotronembedvl1bv2": [
-   1191,
+   1192,
    1256
   ],
   "llamanemotronrerank1bv2": [
@@ -15969,7 +15745,7 @@
   ],
   "llamapromptguard222m": [
    1054,
-   1115
+   1116
   ],
   "llamapromptguard286m": [
    1095,
@@ -16024,11 +15800,11 @@
    1196
   ],
   "loopedlmp1densed112336b": [
-   1243,
+   1244,
    1321
   ],
   "loopedlmp1densed112500b": [
-   1243,
+   1244,
    1321
   ],
   "loopedlmp1densed28336b": [
@@ -16192,11 +15968,11 @@
    1277
   ],
   "loopedlmp2huginnsfixedpln5": [
-   1167,
+   1168,
    1248
   ],
   "loopedlmp2huginnsfixedr5": [
-   1167,
+   1168,
    1248
   ],
   "loopedlmp2huginnshuginnlinear": [
@@ -16204,19 +15980,19 @@
    1249
   ],
   "loopedlmp2huginnslearnedentropy0": [
-   1167,
+   1168,
    1248
   ],
   "loopedlmp2huginnslearnedentropy0p01": [
-   1167,
+   1168,
    1248
   ],
   "loopedlmp2huginnsorthoinj": [
-   1167,
+   1168,
    1248
   ],
   "loopedlmp2huginnsparcae": [
-   1167,
+   1168,
    1248
   ],
   "m3agentcontrol": [
@@ -16276,7 +16052,7 @@
    1187
   ],
   "mathform8b": [
-   1259,
+   1260,
    1334
   ],
   "mathstral7bv01": [
@@ -16329,7 +16105,7 @@
   ],
   "megamathllama323b": [
    1137,
-   1196
+   1197
   ],
   "metallama370b": [
    1238,
@@ -16357,7 +16133,7 @@
   ],
   "mimo7brl0530": [
    1203,
-   1259
+   1260
   ],
   "mimo7brlzero": [
    1197,
@@ -16385,11 +16161,11 @@
   ],
   "mimov25": [
    1434,
-   1491
+   1490
   ],
   "mimov25asr": [
    1264,
-   1331
+   1332
   ],
   "mimov25base": [
    1378,
@@ -16429,7 +16205,7 @@
   ],
   "mimov26prorl": [
    1442,
-   1523
+   1524
   ],
   "mimov2flash": [
    1392,
@@ -16445,7 +16221,7 @@
   ],
   "mimovl7brl2508": [
    1218,
-   1276
+   1277
   ],
   "mimovl7bsft": [
    1205,
@@ -16453,11 +16229,11 @@
   ],
   "mimovl7bsft2508": [
    1218,
-   1276
+   1277
   ],
   "ming30asrtiny": [
    1302,
-   1374
+   1375
   ],
   "ming30audioflash": [
    1375,
@@ -16469,7 +16245,7 @@
   ],
   "ming30tts05b": [
    1243,
-   1317
+   1318
   ],
   "ming30ttstiny": [
    1298,
@@ -16504,7 +16280,7 @@
    1298
   ],
   "mingomnitts05b": [
-   1203,
+   1204,
    1271
   ],
   "mingomnitts168ba3b": [
@@ -16544,11 +16320,11 @@
    1152
   ],
   "minicpm405bmlx": [
-   1093,
+   1094,
    1158
   ],
   "minicpm405bqatint4gptqformat": [
-   1093,
+   1094,
    1158
   ],
   "minicpm405bqatint4unquantized": [
@@ -16572,7 +16348,7 @@
    1258
   ],
   "minicpm48b": [
-   1177,
+   1178,
    1238
   ],
   "minicpm48beaglefrspec": [
@@ -16592,11 +16368,11 @@
    1238
   ],
   "minicpm4mcp": [
-   1177,
+   1178,
    1238
   ],
   "minicpm4survey": [
-   1177,
+   1178,
    1238
   ],
   "minicpm515ba25b": [
@@ -16613,7 +16389,7 @@
   ],
   "minicpm515ba25bgptq": [
    1296,
-   1374
+   1375
   ],
   "minicpm515ba25bmidtrain": [
    1296,
@@ -16629,11 +16405,11 @@
   ],
   "minicpm51b": [
    1158,
-   1256
+   1257
   ],
   "minicpm51bbase": [
    1182,
-   1256
+   1257
   ],
   "minicpm51bmlx": [
    1182,
@@ -16641,7 +16417,7 @@
   ],
   "minicpm51bsft": [
    1182,
-   1256
+   1257
   ],
   "minicpm52b": [
    1268,
@@ -16785,7 +16561,7 @@
   ],
   "minicpmv4": [
    1163,
-   1225
+   1226
   ],
   "minicpmv45": [
    1194,
@@ -16805,7 +16581,7 @@
   ],
   "minicpmv46": [
    1180,
-   1253
+   1254
   ],
   "minicpmv46awq": [
    1185,
@@ -16849,7 +16625,7 @@
   ],
   "minicpmv471bgptq": [
    1213,
-   1292
+   1293
   ],
   "minicpmv471bint4": [
    1219,
@@ -16860,7 +16636,7 @@
    1389
   ],
   "minicpmv4735ba3bawq": [
-   1266,
+   1267,
    1343
   ],
   "minicpmv4735ba3bdspark": [
@@ -16872,11 +16648,11 @@
    1389
   ],
   "minicpmv4735ba3bgptq": [
-   1266,
+   1267,
    1343
   ],
   "minicpmv4735ba3bint4": [
-   1266,
+   1267,
    1343
   ],
   "minicpmv4awq": [
@@ -16889,7 +16665,7 @@
   ],
   "minicpmv4int4": [
    1163,
-   1225
+   1226
   ],
   "minimaxh3": [
    1341,
@@ -16940,7 +16716,7 @@
    1156
   ],
   "minimaxm3": [
-   1433,
+   1432,
    1494
   ],
   "minimaxm31flash": [
@@ -16949,7 +16725,7 @@
   ],
   "minimaxm3mxfp8": [
    1395,
-   1457
+   1458
   ],
   "minimaxmusic3": [
    1249,
@@ -17008,8 +16784,8 @@
    1274
   ],
   "mistral7bv01": [
-   1113,
-   1122
+   1112,
+   1120
   ],
   "mistral7bv02": [
    1149,
@@ -17068,7 +16844,7 @@
    1275
   ],
   "mistralsmall3224b2506": [
-   1356,
+   1357,
    1412
   ],
   "mistralsmall4119b2603": [
@@ -17085,18 +16861,18 @@
   ],
   "mobilenetv210224": [
    793,
-   828
+   829
   ],
   "molmo24b": [
    1226,
-   1289
+   1290
   ],
   "molmo28b": [
-   1321,
+   1320,
    1306
   ],
   "molmo2er": [
-   1252,
+   1253,
    1321
   ],
   "molmo2o7b": [
@@ -17108,7 +16884,7 @@
    1366
   ],
   "molmo38b": [
-   1307,
+   1308,
    1385
   ],
   "molmo72b0924": [
@@ -17197,7 +16973,7 @@
   ],
   "molmoweb24b": [
    1288,
-   1365
+   1366
   ],
   "molmoweb24bstage1": [
    1292,
@@ -17236,12 +17012,12 @@
    1163
   ],
   "mpnetbase": [
-   856,
+   855,
    878
   ],
   "musesparkopen816ba42bdflash2": [
-   1280,
-   1354
+   1281,
+   1355
   ],
   "musicflamingohf": [
    1236,
@@ -17260,7 +17036,7 @@
    1309
   ],
   "nanbeige423bdspark": [
-   1193,
+   1194,
    1272
   ],
   "nanbeige423bfp8": [
@@ -17269,14 +17045,14 @@
   ],
   "nanbeige423bgptqint8": [
    1212,
-   1288
+   1289
   ],
   "nanbeige4333b": [
    1364,
    1471
   ],
   "nanbeige4333bbase": [
-   1315,
+   1316,
    1391
   ],
   "nanbeige4333bfp8": [
@@ -17321,11 +17097,11 @@
   ],
   "nanowhale100m": [
    1135,
-   1208
+   1209
   ],
   "nanowhale100mbase": [
    1135,
-   1208
+   1209
   ],
   "nemotron35asrstreaming06b": [
    1193,
@@ -17345,23 +17121,23 @@
   ],
   "nemotron35parse": [
    1213,
-   1288
+   1289
   ],
   "nemotron35rerank1b": [
    1254,
-   1330
+   1331
   ],
   "nemotron35rerank8b": [
    1300,
    1373
   ],
   "nemotron3diarization": [
-   1156,
+   1157,
    1234
   ],
   "nemotron3embed1b": [
    1222,
-   1294
+   1295
   ],
   "nemotron3embed8b": [
    1281,
@@ -17369,7 +17145,7 @@
   ],
   "nemotron3nanoomni30ba3breasoning": [
    1308,
-   1373
+   1374
   ],
   "nemotroncascade230ba3b": [
    1348,
@@ -17384,8 +17160,8 @@
    1244
   ],
   "nemotronlabscascade330ba3b": [
-   1347,
-   1423
+   1379,
+   1487
   ],
   "nemotronlabsdiffusion3b": [
    1233,
@@ -17439,16 +17215,12 @@
    1307,
    1381
   ],
-  "nemotronresearchreasoningqwen15b": [
-   1158,
-   1216
-  ],
   "nemotronspeechstreamingen06b": [
    1164,
    1230
   ],
   "nextcoder14b": [
-   1217,
+   1218,
    1272
   ],
   "nextcoder7b": [
@@ -17461,7 +17233,7 @@
   ],
   "nextstep11pretrain": [
    1262,
-   1324
+   1325
   ],
   "nextstep11pretrain256px": [
    1272,
@@ -17476,7 +17248,7 @@
    1295
   ],
   "nextstep1largepretrain": [
-   1237,
+   1238,
    1295
   ],
   "northmicrovision": [
@@ -17529,7 +17301,7 @@
   ],
   "nvidianemotron35bolt74ba9b": [
    1366,
-   1435
+   1436
   ],
   "nvidianemotron35bolt74ba9b24gb": [
    1331,
@@ -17545,7 +17317,7 @@
   ],
   "nvidianemotron35bolte4b": [
    1297,
-   1369
+   1370
   ],
   "nvidianemotron35bolte4bdflash": [
    1214,
@@ -17561,7 +17333,7 @@
   ],
   "nvidianemotron35lightning30ba3bdspark": [
    1221,
-   1294
+   1295
   ],
   "nvidianemotron35supervl120ba12b": [
    1415,
@@ -17600,7 +17372,7 @@
    1342
   ],
   "nvidianemotron3nano4b": [
-   1235,
+   1236,
    1302
   ],
   "nvidianemotron3nano4bfp8": [
@@ -17617,22 +17389,22 @@
   ],
   "nvidianemotron3ultra550ba55b": [
    1427,
-   1473
+   1472
   ],
   "nvidianemotronlabs3puzzle75ba9b": [
    1330,
    1397
   ],
   "nvidianemotronlabsdory104b": [
-   1277,
+   1278,
    1352
   ],
   "nvidianemotronlabsdory104bmxfp8": [
-   1277,
+   1278,
    1352
   ],
   "nvidianemotronlabsreuse": [
-   1077,
+   1078,
    1157
   ],
   "nvidianemotronlabsreuselaughter": [
@@ -17657,7 +17429,7 @@
   ],
   "nvidianemotronparse20": [
    1212,
-   1284
+   1285
   ],
   "nvidianemotronparsev11": [
    1171,
@@ -17757,11 +17529,11 @@
   ],
   "olmo3132bthink": [
    1286,
-   1340
+   1339
   ],
   "olmo317brlzerocode": [
    1238,
-   1300
+   1301
   ],
   "olmo317brlzeromath": [
    1238,
@@ -17799,20 +17571,16 @@
    1233,
    1295
   ],
-  "olmo37brlzeromix": [
-   1236,
-   1298
-  ],
   "olmo37bsft": [
    1233,
    1295
   ],
   "olmo37bthink": [
-   1233,
+   1234,
    1296
   ],
   "olmo37bthinkdpo": [
-   1233,
+   1234,
    1296
   ],
   "olmo37bthinksft": [
@@ -17944,11 +17712,11 @@
    1146
   ],
   "pan2": [
-   1308,
+   1309,
    1383
   ],
   "pan2guardrailq16": [
-   1170,
+   1171,
    1252
   ],
   "parakeetctc06b": [
@@ -18029,7 +17797,7 @@
   ],
   "phi3vision128k": [
    1113,
-   1157
+   1158
   ],
   "phi4": [
    1256,
@@ -18037,7 +17805,7 @@
   ],
   "phi4mini": [
    1208,
-   1216
+   1217
   ],
   "phi4miniflashreasoning": [
    1185,
@@ -18049,7 +17817,7 @@
   ],
   "phi4multimodal": [
    1175,
-   1228
+   1229
   ],
   "phi4reasoning": [
    1284,
@@ -18075,9 +17843,9 @@
    949,
    983
   ],
-  "pix2structtextcapsbase": [
-   947,
-   981
+  "pointsguig": [
+   1254,
+   1319
   ],
   "pointsreader": [
    1198,
@@ -18096,7 +17864,7 @@
    1113
   ],
   "prophetnetlargeuncased": [
-   889,
+   888,
    909
   ],
   "pythoneduscorer": [
@@ -18253,7 +18021,7 @@
   ],
   "qwen25math7b": [
    1155,
-   1202
+   1203
   ],
   "qwen25mathprm7b": [
    1177,
@@ -18320,7 +18088,7 @@
    1200
   ],
   "qwen306b": [
-   1125,
+   1126,
    1184
   ],
   "qwen306bbase": [
@@ -18341,7 +18109,7 @@
   ],
   "qwen314bawq": [
    1217,
-   1271
+   1272
   ],
   "qwen314bbase": [
    1217,
@@ -18440,12 +18208,12 @@
    1255
   ],
   "qwen3508b": [
-   1171,
-   1256
+   1172,
+   1257
   ],
   "qwen3508bbase": [
    1188,
-   1256
+   1257
   ],
   "qwen3508bqwen3827bdraft": [
    1232,
@@ -18477,7 +18245,7 @@
   ],
   "qwen3527bfp8": [
    1293,
-   1356
+   1357
   ],
   "qwen3527bgptqint4": [
    1294,
@@ -18496,7 +18264,7 @@
    1284
   ],
   "qwen352bsingprobe": [
-   1062,
+   1063,
    1145
   ],
   "qwen3535ba3b": [
@@ -18516,7 +18284,7 @@
    1365
   ],
   "qwen3535ba3bsingprobe": [
-   1062,
+   1063,
    1145
   ],
   "qwen35397ba17b": [
@@ -18612,7 +18380,7 @@
    1375
   ],
   "qwen3635ba3bsingprobe": [
-   1062,
+   1063,
    1145
   ],
   "qwen3824ta95b": [
@@ -18620,11 +18388,11 @@
    1518
   ],
   "qwen3824ta95bfp8": [
-   1460,
+   1461,
    1523
   ],
   "qwen3827b": [
-   1429,
+   1428,
    1507
   ],
   "qwen3827bdspineb16": [
@@ -18645,14 +18413,14 @@
   ],
   "qwen3827bubtree": [
    1260,
-   1339
+   1340
   ],
   "qwen38b": [
    1198,
    1253
   ],
   "qwen38bawq": [
-   1199,
+   1200,
    1255
   ],
   "qwen38bbase": [
@@ -18693,7 +18461,7 @@
   ],
   "qwen3asr06bhf": [
    1207,
-   1279
+   1280
   ],
   "qwen3asr17b": [
    1212,
@@ -18805,7 +18573,7 @@
   ],
   "qwen3ttstokenizer12hz": [
    1131,
-   1200
+   1201
   ],
   "qwen3vl235ba22b": [
    1413,
@@ -18857,15 +18625,15 @@
   ],
   "qwen3vl8b": [
    1232,
-   1292
+   1293
   ],
   "qwen3vl8bfp8": [
    1232,
-   1292
+   1293
   ],
   "qwen3vl8bthinking": [
    1232,
-   1292
+   1293
   ],
   "qwen3vlembedding2b": [
    1205,
@@ -18880,7 +18648,7 @@
    1271
   ],
   "qwen3vlreranker8b": [
-   1248,
+   1249,
    1312
   ],
   "qwen435ba3b": [
@@ -18890,6 +18658,10 @@
   "qwen435ba3bdspine2b8": [
    1226,
    1308
+  ],
+  "qwen435ba3bfp4local": [
+   1365,
+   1440
   ],
   "qwen435ba3bfp8": [
    1365,
@@ -18913,7 +18685,7 @@
   ],
   "qwenimage21": [
    1289,
-   1361
+   1362
   ],
   "qwenimage21pei2i": [
    1299,
@@ -18932,7 +18704,7 @@
    1335
   ],
   "qwenimagebench": [
-   1308,
+   1309,
    1375
   ],
   "qwenimageedit": [
@@ -18961,7 +18733,7 @@
   ],
   "raddino": [
    995,
-   1044
+   1045
   ],
   "raddinomaira2": [
    1008,
@@ -18989,7 +18761,7 @@
   ],
   "rhobase": [
    1262,
-   1331
+   1332
   ],
   "rhofr3duo": [
    1276,
@@ -19084,7 +18856,7 @@
    1241
   ],
   "rlprqwen257bbase": [
-   1178,
+   1179,
    1239
   ],
   "rlvr8b0926": [
@@ -19125,7 +18897,7 @@
   ],
   "scicoremol": [
    1239,
-   1310
+   1311
   ],
   "scicoreomics": [
    1246,
@@ -19148,7 +18920,7 @@
    1298
   ],
   "seedoss36bbase": [
-   1264,
+   1265,
    1298
   ],
   "seedoss36bbasewosyn": [
@@ -19172,7 +18944,7 @@
    1247
   ],
   "seedxrm7b": [
-   1181,
+   1182,
    1243
   ],
   "segformerb0finetunedade512512": [
@@ -19184,16 +18956,16 @@
    1369
   ],
   "sera14b": [
-   1269,
+   1270,
    1333
   ],
   "sera32b": [
-   1292,
+   1293,
    1370
   ],
   "sera8b": [
    1250,
-   1306
+   1307
   ],
   "shieldgemma24b": [
    1169,
@@ -19205,7 +18977,7 @@
   ],
   "sicogui08b": [
    1237,
-   1317
+   1318
   ],
   "sicogui2b": [
    1266,
@@ -19233,10 +19005,10 @@
   ],
   "siglip2basepatch16512": [
    1091,
-   1148
+   1149
   ],
   "siglip2basepatch16naflex": [
-   1091,
+   1092,
    1149
   ],
   "siglip2basepatch32256": [
@@ -19297,7 +19069,7 @@
   ],
   "siglipbasepatch16384": [
    996,
-   1040
+   1041
   ],
   "siglipbasepatch16512": [
    996,
@@ -19317,18 +19089,18 @@
   ],
   "singguard08b": [
    1209,
-   1281
+   1282
   ],
   "singguard2b": [
    1231,
-   1301
+   1302
   ],
   "singguard4b": [
    1254,
    1323
   ],
   "singguard8b": [
-   1274,
+   1275,
    1343
   ],
   "singguardnsfa08b": [
@@ -19337,19 +19109,19 @@
   ],
   "singguardnsfa4b": [
    1267,
-   1337
+   1338
   ],
   "singvls127b": [
    1343,
    1418
   ],
   "singvls14b": [
-   1286,
+   1287,
    1361
   ],
   "skillvenusembedding06b": [
    1226,
-   1305
+   1306
   ],
   "smollm135m": [
    1038,
@@ -19377,7 +19149,7 @@
   ],
   "smollm217b16k": [
    1138,
-   1193
+   1194
   ],
   "smollm217bq8mlx": [
    1122,
@@ -19421,7 +19193,7 @@
   ],
   "smolvlm222b": [
    1144,
-   1198
+   1199
   ],
   "smolvlm222bbase": [
    1156,
@@ -19437,7 +19209,7 @@
   ],
   "smolvlm256m": [
    1074,
-   1130
+   1131
   ],
   "smolvlm256mbase": [
    1073,
@@ -19452,11 +19224,11 @@
    1149
   ],
   "smolvlmbase": [
-   1129,
+   1130,
    1181
   ],
   "smolvlmsynthetic": [
-   1129,
+   1130,
    1181
   ],
   "songprep7b": [
@@ -19601,7 +19373,7 @@
   ],
   "step35flashfp8": [
    1349,
-   1408
+   1409
   ],
   "step37flash": [
    1370,
@@ -19652,7 +19424,7 @@
    1270
   ],
   "stepaudioeditxawq4bit": [
-   1211,
+   1212,
    1275
   ],
   "stepaudior1": [
@@ -19680,7 +19452,7 @@
    1318
   ],
   "stepfunproverpreview7b": [
-   1216,
+   1217,
    1275
   ],
   "stepvideot2v": [
@@ -19712,7 +19484,7 @@
    866
   ],
   "swinbasepatch4window7224in22k": [
-   850,
+   849,
    872
   ],
   "swintinypatch4window7224": [
@@ -19756,7 +19528,7 @@
    884
   ],
   "tabletransformerstructurerecognition": [
-   852,
+   851,
    884
   ],
   "tabletransformerstructurerecognitionv11all": [
@@ -19781,7 +19553,7 @@
   ],
   "tencentyuanbaorerankerv1504b": [
    1214,
-   1295
+   1296
   ],
   "tencentyuanbaorerankerv152b": [
    1268,
@@ -19789,7 +19561,7 @@
   ],
   "timesfm20500mpytorch": [
    1090,
-   1144
+   1145
   ],
   "timesfm25200mpytorch": [
    1114,
@@ -19801,7 +19573,7 @@
   ],
   "timesfm30pytorch": [
    1192,
-   1267
+   1268
   ],
   "timestral123m": [
    1171,
@@ -19809,7 +19581,7 @@
   ],
   "timestral209m": [
    1187,
-   1265
+   1266
   ],
   "timestral28m": [
    1126,
@@ -19869,7 +19641,7 @@
   ],
   "tipsv1s14": [
    1136,
-   1214
+   1215
   ],
   "tipsv1so400m14": [
    1220,
@@ -19884,7 +19656,7 @@
    1216
   ],
   "tipsv2g14": [
-   1212,
+   1213,
    1282
   ],
   "tipsv2g14dpt": [
@@ -19924,7 +19696,7 @@
    1346
   ],
   "tmax9b": [
-   1279,
+   1280,
    1393
   ],
   "tmaxsft8b": [
@@ -19936,7 +19708,7 @@
    1409
   ],
   "translategemma12b": [
-   1259,
+   1260,
    1323
   ],
   "translategemma27b": [
@@ -19948,12 +19720,8 @@
    1292
   ],
   "tridentqwen3vl2b": [
-   1229,
+   1230,
    1308
-  ],
-  "trocartele108egonofinger": [
-   1269,
-   1343
   ],
   "trocartele108egov3finger": [
    1269,
@@ -20028,7 +19796,7 @@
    1304
   ],
   "uimate27b": [
-   1324,
+   1325,
    1394
   ],
   "uimate9b": [
@@ -20036,7 +19804,7 @@
    1363
   ],
   "uimatedemocua27b": [
-   1324,
+   1325,
    1394
   ],
   "uitars157b": [
@@ -20077,14 +19845,14 @@
   ],
   "uivenus29b": [
    1027,
-   1110
+   1111
   ],
   "uivenusground72b": [
    1286,
    1342
   ],
   "uivenusground7b": [
-   1219,
+   1220,
    1278
   ],
   "uivenusnavi72b": [
@@ -20096,7 +19864,7 @@
    1328
   ],
   "unlimitedocr": [
-   1221,
+   1222,
    1320
   ],
   "unlimitedocr2": [
@@ -20113,7 +19881,7 @@
   ],
   "userlm8b": [
    1227,
-   1287
+   1288
   ],
   "userrepgen4b": [
    1281,
@@ -20121,14 +19889,14 @@
   ],
   "vaultgemma1b": [
    1160,
-   1222
+   1223
   ],
   "vibevoice15b": [
    1187,
    1248
   ],
   "vibevoiceacoustictokenizer": [
-   1176,
+   1177,
    1245
   ],
   "vibevoiceasr": [
@@ -20141,7 +19909,7 @@
   ],
   "vibevoiceasrhf": [
    1257,
-   1322
+   1323
   ],
   "vibevoiceasrstreaming15b": [
    1259,
@@ -20165,11 +19933,11 @@
   ],
   "visragret": [
    1107,
-   1160
+   1161
   ],
   "vista4b": [
    1258,
-   1327
+   1328
   ],
   "vista9b": [
    1280,
@@ -20184,7 +19952,7 @@
    865
   ],
   "vitbasepatch16384": [
-   843,
+   842,
    865
   ],
   "vitbasepatch32224in21k": [
@@ -20208,7 +19976,7 @@
    1211
   ],
   "voxcpm2": [
-   1195,
+   1196,
    1268
   ],
   "voxtralmini3b2507": [
@@ -20229,7 +19997,7 @@
   ],
   "vtpbasef16d64": [
    1141,
-   1208
+   1209
   ],
   "vtplargef16d64": [
    1169,
@@ -20372,11 +20140,11 @@
    1321
   ],
   "wemmembeddingomni35ba3b": [
-   1350,
+   1351,
    1426
   ],
   "wemmembeddingomni35ba3bfp8": [
-   1350,
+   1351,
    1426
   ],
   "wemmembeddingomni3b": [
@@ -20397,11 +20165,11 @@
   ],
   "wemmembeddingomni9b": [
    1310,
-   1387
+   1388
   ],
   "wemmembeddingomni9bfp8": [
    1310,
-   1387
+   1388
   ],
   "wemmvideo2b": [
    1278,
@@ -20452,12 +20220,12 @@
    1387
   ],
   "wepocketmodel102b": [
-   1265,
-   1341
+   1266,
+   1342
   ],
   "wepocketmodel102bmlx": [
    1266,
-   1343
+   1344
   ],
   "wepocketmodel102bmlx4bit": [
    1209,
@@ -20473,7 +20241,7 @@
   ],
   "weviscut": [
    1297,
-   1368
+   1369
   ],
   "wevisdoc2b": [
    1257,
@@ -20500,7 +20268,7 @@
    906
   ],
   "whisperlarge": [
-   970,
+   969,
    995
   ],
   "whisperlargev2": [
@@ -20568,11 +20336,11 @@
    1251
   ],
   "youtullm2b": [
-   1201,
+   1202,
    1267
   ],
   "youtullm2bbase": [
-   1201,
+   1202,
    1267
   ],
   "youtullma7bbase": [
@@ -20600,7 +20368,7 @@
    1361
   ],
   "zoomgain9b": [
-   1308,
+   1309,
    1382
   ],
   "zwz227b": [
