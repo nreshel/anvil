@@ -26,6 +26,14 @@ What the app does, as Anvil does on a computer:
   "Remember this about you?". Settings → About you shows all it knows, to change or clear;
   switch Memory off there and it's a plain chat. Settings → Web search takes your own key for
   more searches, kept in the keychain.
+- **Your documents** (`crates/anvil-docs`, as on the desktop): add folders from Files or iCloud
+  Drive in Settings, and ask about what's in them in Chat. Anvil searches them with the words of
+  each message, answers from the passages that fit, and says which file. It reads PDF, Word,
+  PowerPoint, OpenDocument, web pages, Markdown and text, up to 20 MB each. The index is on the
+  phone (`documents/documents.sqlite` in Anvil's own folder, left out of backups), and removing a
+  folder removes its text. Files that are only in the cloud wait: *Download to read* gets them.
+  It reads while Anvil is open. Once the model has read some of your documents, a web search
+  asks first.
 - **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you type
   as `/name`, and the tools of their servers on the web. Add one from a folder in Files, make
   your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by its

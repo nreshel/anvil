@@ -64,6 +64,7 @@ struct SettingsView: View {
                         : "Anvil reads this in every chat, and asks before it adds to it. It stays on this device.")
                 }
                 .listRowBackground(Anvil.surface)
+                DocumentsSection()
                 Section {
                     Picker("Read answers aloud", selection: $voice.aloud) {
                         ForEach(Voice.Aloud.allCases) { choice in

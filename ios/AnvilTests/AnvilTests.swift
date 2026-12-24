@@ -177,6 +177,58 @@ final class AnvilTests: XCTestCase {
 
     /// A plugin's tool you always allow doesn't ask again; others do.
     @MainActor
+    @MainActor
+    func testYourDocumentsAreReadAndForgotten() async throws {
+        let home = try folder()
+        let notes = home.appendingPathComponent("Notes", isDirectory: true)
+        let inside = notes.appendingPathComponent("Home", isDirectory: true)
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        try "The notice period is two months.".write(
+            to: inside.appendingPathComponent("lease.md"), atomically: true, encoding: .utf8
+        )
+        // As iCloud Drive leaves a file that isn't on the device.
+        try Data("bplist".utf8).write(to: notes.appendingPathComponent(".Far away.pdf.icloud"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let index = home.appendingPathComponent("index", isDirectory: true)
+
+        let documents = DocumentFolders(index: index, defaults: defaults)
+        documents.add(inside)
+        documents.add(notes)
+        // The one inside it goes: it's in there.
+        XCTAssertEqual(documents.folders.map(\.name), ["Notes"])
+        documents.add(inside)
+        XCTAssertEqual(documents.folders.count, 1)
+        XCTAssertNil(documents.problem)
+        try await read(documents) { $0.files == 1 && $0.waiting.count == 1 }
+        XCTAssertTrue(documents.status.waiting.first?.hasSuffix("/Notes/Far away.pdf") == true)
+        XCTAssertEqual(DocumentFolders.progress(documents.status), "1 document to ask about.")
+
+        // The next time Anvil opens, it knows the folder.
+        let again = DocumentFolders(index: index, defaults: defaults)
+        again.resume()
+        let folder = try XCTUnwrap(again.folders.first)
+        XCTAssertTrue(again.isOpen(folder))
+        try await read(again) { $0.files == 1 }
+        again.remove(folder)
+        XCTAssertTrue(again.folders.isEmpty)
+        try await read(again) { $0.files == 0 }
+    }
+
+    /// Waits until the documents are as they should be.
+    @MainActor
+    private func read(_ documents: DocumentFolders, until done: (DocumentsStatus) -> Bool) async throws {
+        for _ in 0..<200 {
+            documents.look()
+            if done(documents.status), documents.status.reading == nil {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTFail("\(documents.status)")
+    }
+
     func testAToolYouAlwaysAllowDoesNotAsk() {
         let chat = ChatSession()
         let before = chat.alwaysAllowed

@@ -212,6 +212,70 @@ fn a_disk_that_isnt_plugged_in_keeps_its_documents() {
 }
 
 #[test]
+fn a_file_thats_only_in_icloud_waits_until_its_here() {
+    let desk = desk(&[
+        ("a.md", "apples"),
+        ("b.md", "pears"),
+        (".hidden.md", "plums"),
+    ]);
+    // iCloud took a.md off this device, and c.md was never on it.
+    std::fs::remove_file(desk.notes.join("a.md")).unwrap();
+    for stands_for in [".a.md.icloud", ".c.md.icloud", ".photo.jpg.icloud"] {
+        std::fs::write(desk.notes.join(stands_for), "bplist").unwrap();
+    }
+    desk.again();
+    let status = desk.library.status();
+    assert_eq!(status.waiting, [desk.notes.join("c.md")]);
+    assert_eq!(status.files, 2);
+    // What was read before can still be found.
+    assert_eq!(desk.names("apples"), ["a.md"]);
+    assert!(desk.names("plums").is_empty());
+    std::fs::remove_file(desk.notes.join(".c.md.icloud")).unwrap();
+    std::fs::write(desk.notes.join("c.md"), "cherries").unwrap();
+    desk.again();
+    assert!(desk.library.status().waiting.is_empty());
+    assert_eq!(desk.names("cherries"), ["c.md"]);
+}
+
+#[test]
+fn a_file_anvil_stopped_at_gets_a_second_try() {
+    let desk = desk(&[("a.md", "apples")]);
+    let index = || Index::open(&desk.home.path().join(".anvil/documents.sqlite")).unwrap();
+    let left = |problem| {
+        let known = index().known().unwrap().remove(0);
+        let about = (known.path.as_path(), known.modified, known.size);
+        index().put(about, "", &[], Some(problem)).unwrap();
+        desk.again();
+    };
+    left(STOPPED);
+    assert!(desk.library.status().problems.is_empty());
+    assert_eq!(desk.names("apples"), ["a.md"]);
+    left(STOPPED_AGAIN);
+    assert_eq!(desk.library.status().problems.len(), 1);
+    // Until it changes.
+    std::fs::write(desk.notes.join("a.md"), "more apples").unwrap();
+    desk.again();
+    assert!(desk.library.status().problems.is_empty());
+}
+
+#[test]
+fn reading_goes_on_after_a_pause() {
+    let files: Vec<_> = (0..300).map(|n| format!("{n}.md")).collect();
+    let files: Vec<_> = files.iter().map(|name| (name.as_str(), "apples")).collect();
+    let desk = desk(&files[..1]);
+    for (name, text) in &files {
+        std::fs::write(desk.notes.join(name), text).unwrap();
+    }
+    desk.library.update();
+    desk.library.pause();
+    assert!(desk.library.wait(LONG));
+    assert!(desk.library.status().files < files.len());
+    assert_eq!(desk.library.status().reading, None);
+    desk.again();
+    assert_eq!(desk.library.status().files, files.len());
+}
+
+#[test]
 fn a_pdf_says_which_page() {
     let desk = desk(&[]);
     std::fs::create_dir_all(&desk.notes).unwrap();

@@ -76,6 +76,7 @@ final class Library {
     /// still a good fit.
     func start() async {
         Downloader.shared.reconnect()
+        chat.documents.resume()
         // The model you used last goes first, as it ran before: the tuner
         // can look at the rest after.
         if let last = LastModel.saved {

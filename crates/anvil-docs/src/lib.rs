@@ -32,6 +32,10 @@ const SUGGESTED: usize = 4;
 const SHARE: f64 = 0.35;
 /// The text one reading gives, in bytes.
 const AT_ONCE: usize = 7000;
+/// Kept of a file while it's read, in case it brings Anvil down. It may only
+/// have been closed then, so the file gets a second try, and no third.
+const STOPPED: &str = "Anvil stopped while it read this";
+const STOPPED_AGAIN: &str = "Anvil stopped twice while it read this";
 
 #[derive(Debug, thiserror::Error)]
 #[error("the documents' index couldn't be used: {0}")]
@@ -46,6 +50,9 @@ pub struct Status {
     pub reading: Option<(usize, usize)>,
     /// What couldn't be read, and why.
     pub problems: Vec<(PathBuf, String)>,
+    /// Documents that aren't on this device, but only in iCloud or the like:
+    /// reading one would download it. They're read once they're here.
+    pub waiting: Vec<PathBuf>,
     /// The index itself has a problem.
     pub error: Option<String>,
 }
@@ -78,6 +85,8 @@ struct State {
     folders: Vec<PathBuf>,
     /// Something may have changed since the thread last looked.
     stale: bool,
+    /// Not now: it stops after the file it's at.
+    paused: bool,
     running: bool,
     looked: Option<Instant>,
     status: Status,
@@ -146,6 +155,7 @@ impl Library {
     pub fn update(&self) {
         let mut state = self.state();
         state.stale = true;
+        state.paused = false;
         if state.running {
             return;
         }
@@ -155,6 +165,12 @@ impl Library {
             Ok(_) => state.running = true,
             Err(error) => state.status.error = Some(error.to_string()),
         }
+    }
+
+    /// Stops reading after the file it's at, until [`Library::update`]: a
+    /// phone gives an app that isn't open only a moment.
+    pub fn pause(&self) {
+        self.state().paused = true;
     }
 
     /// Waits until everything is read, or `most` has passed. Says whether
@@ -306,7 +322,7 @@ impl Shared {
         loop {
             let folders = {
                 let mut state = self.state();
-                if !state.stale {
+                if !state.stale || state.paused {
                     state.running = false;
                     state.status.reading = None;
                     self.done.notify_all();
@@ -329,11 +345,16 @@ impl Shared {
         let mut index = Index::open(&self.index)?;
         let known = index.known()?;
         let known: HashMap<_, _> = known.iter().map(|file| (&file.path, file)).collect();
+        // The ones that aren't here now stay as they were read before.
         let there = documents(folders);
         let paths: BTreeSet<_> = there.iter().map(|file| &file.path).collect();
         // A folder that isn't there now is probably on a disk that isn't
-        // plugged in: what's known of it stays, until you remove it.
-        let away: Vec<_> = folders.iter().filter(|folder| !folder.is_dir()).collect();
+        // plugged in, or iOS doesn't let Anvil in yet: what's known of it
+        // stays, until you remove it.
+        let away: Vec<_> = folders
+            .iter()
+            .filter(|folder| std::fs::read_dir(folder).is_err())
+            .collect();
         let gone: Vec<_> = known
             .values()
             .filter(|file| !paths.contains(&file.path))
@@ -342,24 +363,26 @@ impl Shared {
             .collect();
         index.remove(&gone)?;
         self.count(&index, None)?;
-        let new: Vec<_> = there
+        let (new, waiting): (Vec<_>, Vec<_>) = there
             .iter()
-            .filter(|file| {
-                let same =
-                    |known: &&Known| known.modified == file.modified && known.size == file.size;
-                !known.get(&file.path).is_some_and(same)
-            })
-            .collect();
+            .filter(|file| !known.get(&file.path).is_some_and(|known| file.is(known)))
+            .partition(|file| file.here);
+        self.state().status.waiting = waiting.iter().map(|file| file.path.clone()).collect();
         for (done, file) in new.iter().enumerate() {
-            // You changed the folders: start again with those.
-            if self.state().folders != folders {
-                return Ok(());
+            {
+                let mut state = self.state();
+                // You changed the folders: start again with those.
+                if state.folders != folders || state.paused {
+                    return Ok(());
+                }
+                state.status.reading = Some((done, new.len()));
             }
-            self.state().status.reading = Some((done, new.len()));
             let about = (file.path.as_path(), file.modified, file.size);
             let name = words_of_name(&name_in(folders, &file.path));
-            // If this file brings Anvil down, it isn't tried again.
-            index.put(about, "", &[], Some("Anvil stopped while it read this"))?;
+            let before = known.get(&file.path).filter(|known| file.unchanged(known));
+            let stopped = before.is_some_and(|known| known.problem.as_deref() == Some(STOPPED));
+            let mark = if stopped { STOPPED_AGAIN } else { STOPPED };
+            index.put(about, "", &[], Some(mark))?;
             match read(&file.path, file.kind, file.size) {
                 Ok(pages) => index.put(about, &name, &split::passages(&pages), None)?,
                 Err(why) => index.put(about, "", &[], Some(&why))?,
@@ -385,8 +408,25 @@ impl Shared {
 struct Document {
     path: PathBuf,
     kind: Kind,
+    /// 0 if that isn't known.
     modified: i64,
     size: i64,
+    /// On this device, and not only in the cloud.
+    here: bool,
+}
+
+impl Document {
+    /// It's the same as when it was read.
+    fn unchanged(&self, known: &Known) -> bool {
+        known.modified == self.modified && known.size == self.size
+    }
+
+    /// `known` is what there is to know of it: nothing to read.
+    fn is(&self, known: &Known) -> bool {
+        // Of a placeholder, only the name is known.
+        let placeholder = !self.here && self.size == 0;
+        placeholder || self.unchanged(known) && known.problem.as_deref() != Some(STOPPED)
+    }
 }
 
 /// The documents in the folders, without the hidden ones, and without what
@@ -398,10 +438,15 @@ fn documents(folders: &[PathBuf]) -> Vec<Document> {
     for folder in folders {
         let walk = ignore::WalkBuilder::new(folder)
             .standard_filters(false)
-            .hidden(true)
+            // On Apple's systems hidden files are left out below, but not the
+            // ones that stand for a file in iCloud.
+            .hidden(!APPLE)
             .filter_entry(|entry| {
                 let name = entry.file_name().to_string_lossy();
                 let folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+                if APPLE && entry.depth() > 0 && name.starts_with('.') {
+                    return !folder && in_icloud(entry.path()).is_some();
+                }
                 // "Photos.photoslibrary" and "Mail.app" are folders to a Mac.
                 let package = [".app", ".photoslibrary", ".bundle", ".framework"];
                 !folder
@@ -409,7 +454,11 @@ fn documents(folders: &[PathBuf]) -> Vec<Document> {
             })
             .build();
         for entry in walk.flatten() {
-            let Some(kind) = Kind::of(entry.path()) else {
+            let placeholder = in_icloud(entry.path()).filter(|_| APPLE);
+            let path = placeholder
+                .clone()
+                .unwrap_or_else(|| entry.path().to_path_buf());
+            let Some(kind) = Kind::of(&path) else {
                 continue;
             };
             // What Office keeps next to a file that's open.
@@ -417,11 +466,11 @@ fn documents(folders: &[PathBuf]) -> Vec<Document> {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if !meta.is_file() || temporary || in_the_cloud(&meta) {
+            if !meta.is_file() || temporary {
                 continue;
             }
             // One folder can be inside the other.
-            if !seen.insert(entry.path().to_path_buf()) {
+            if !seen.insert(path.clone()) {
                 continue;
             }
             let modified = meta
@@ -429,11 +478,20 @@ fn documents(folders: &[PathBuf]) -> Vec<Document> {
                 .ok()
                 .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
                 .and_then(|time| i64::try_from(time.as_millis()).ok());
+            // A placeholder's own time and size say nothing about the file.
+            let (modified, size) = match placeholder {
+                Some(_) => (0, 0),
+                None => (
+                    modified.unwrap_or(0),
+                    i64::try_from(meta.len()).unwrap_or(i64::MAX),
+                ),
+            };
             all.push(Document {
-                path: entry.into_path(),
+                path,
                 kind,
-                modified: modified.unwrap_or(0),
-                size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
+                modified,
+                size,
+                here: placeholder.is_none() && !only_in_the_cloud(&meta),
             });
             if all.len() == MOST_FILES {
                 tracing::warn!(MOST_FILES, "there are more documents than Anvil reads");
@@ -444,16 +502,30 @@ fn documents(folders: &[PathBuf]) -> Vec<Document> {
     all
 }
 
-/// Only its name is on this Mac, and the rest in iCloud: opening it would
-/// download it. (`SF_DATALESS`)
-#[cfg(target_os = "macos")]
-fn in_the_cloud(meta: &std::fs::Metadata) -> bool {
+/// Where files can be in iCloud and not here. Tests look at that everywhere.
+const APPLE: bool = cfg!(any(target_os = "macos", target_os = "ios", test));
+
+/// The file that ".Lease.pdf.icloud" stands for, "Lease.pdf" beside it: one
+/// that's in iCloud and not here.
+fn in_icloud(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let name = name.strip_prefix('.')?.strip_suffix(".icloud")?;
+    (!name.is_empty()).then(|| path.with_file_name(name))
+}
+
+/// Only its name is here, and the rest in iCloud or the like: opening it
+/// would download it. (`SF_DATALESS`)
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn only_in_the_cloud(meta: &std::fs::Metadata) -> bool {
+    #[cfg(target_os = "ios")]
+    use std::os::ios::fs::MetadataExt;
+    #[cfg(target_os = "macos")]
     use std::os::macos::fs::MetadataExt;
     meta.st_flags() & 0x4000_0000 != 0
 }
 
-#[cfg(not(target_os = "macos"))]
-fn in_the_cloud(_meta: &std::fs::Metadata) -> bool {
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn only_in_the_cloud(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
@@ -461,7 +533,8 @@ fn in_the_cloud(_meta: &std::fs::Metadata) -> bool {
 /// in circles, or bring it down.
 fn read(path: &Path, kind: Kind, size: i64) -> Result<Vec<text::Page>, String> {
     if size as u64 > text::BIGGEST {
-        return Err("it's too big: Anvil reads files up to 50 MB".into());
+        let most = text::BIGGEST / 1024 / 1024;
+        return Err(format!("it's too big: Anvil reads files up to {most} MB"));
     }
     let (send, result) = mpsc::channel();
     let own = path.to_path_buf();

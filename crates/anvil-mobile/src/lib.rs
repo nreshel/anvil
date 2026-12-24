@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 uniffi::setup_scaffolding!();
 
 mod cards;
+mod documents;
 mod easing;
 mod github;
 mod measure;
@@ -41,6 +42,7 @@ mod remote;
 mod review;
 use cards::Cards;
 pub use cards::{Card, CardState};
+pub use documents::{DocumentProblem, Documents, DocumentsReading, DocumentsStatus};
 pub use easing::{Easing, Heat, easing};
 pub use github::{
     ChangedFile, FileChange, GitHubOrigin, github_branch_for, github_changes, github_has_token,
@@ -378,7 +380,7 @@ pub struct ChatMessage {
     pub text: String,
     /// Photos with it, as JPEG or PNG files, for a model that sees
     /// (`ModelDetails::sees`). A conversation with photos is answered without
-    /// memory and plugins, which read words only.
+    /// memory, plugins and documents, which read words only.
     #[uniffi(default = [])]
     pub pictures: Vec<Vec<u8>>,
 }
@@ -419,6 +421,10 @@ pub struct ReplyOptions {
     /// free, with a limit.
     #[uniffi(default = None)]
     pub web_key: Option<String>,
+    /// Your documents, to answer from. Once the model has read some of them,
+    /// a web search asks first (`ReplyListener::ask`). None: it doesn't look.
+    #[uniffi(default = None)]
+    pub documents: Option<Arc<Documents>>,
 }
 
 /// How to work in a project (`Model::work`), as Developer mode on a computer.
@@ -740,11 +746,16 @@ impl Model {
             .memory
             .clone()
             .or_else(|| plugins.map(|on| on.folder.clone()));
+        let home = home.map(PathBuf::from).or_else(|| {
+            let documents = options.documents.as_ref();
+            documents
+                .filter(|documents| !documents.library.folders().is_empty())
+                .map(|documents| documents.home.clone())
+        });
         let pictured = conversation
             .iter()
             .any(|message| !message.pictures.is_empty());
         if let Some(folder) = home.filter(|_| !pictured) {
-            let folder = PathBuf::from(folder);
             let answered = runtime()?.block_on(assist(
                 engine,
                 engine.info().context,
@@ -1018,6 +1029,12 @@ async fn assist<B: Backend + Sync>(
     let agent = Agent::new(engine, toolbox, settings)
         .as_assistant(true)
         .with_memory(options.memory.as_ref().map(|_| Memory::at(folder)))
+        .with_documents(
+            options
+                .documents
+                .as_ref()
+                .map(|documents| documents.library.clone()),
+        )
         .with_plugins(plugins, choices)
         .with_store(store)
         .with_web(
@@ -1828,6 +1845,7 @@ mod tests {
             attachments: Vec::new(),
             plugins: None,
             web_key: None,
+            documents: None,
         };
         let reply = model
             .reply(
@@ -1888,6 +1906,7 @@ mod tests {
             attachments: Vec::new(),
             plugins: None,
             web_key: None,
+            documents: None,
         };
         let listener = Box::new(Arc::new(Heard::default()));
         let reply = model.reply(vec![question], options, listener, Stop::new());
@@ -1986,6 +2005,83 @@ mod tests {
         }
     }
 
+    /// What it asked, how that's answered, and the cards.
+    #[derive(Default)]
+    struct Asked(std::sync::Mutex<Vec<String>>, bool, Shown);
+
+    impl ReplyListener for Arc<Asked> {
+        fn text(&self, _: String) {}
+        fn thinking(&self, _: String) {}
+        fn card(&self, index: u32, card: Card) {
+            self.2.put(index, card);
+        }
+        fn ask(&self, question: String, detail: String) -> bool {
+            self.0.lock().unwrap().push(format!("{question} {detail}"));
+            self.1
+        }
+    }
+
+    /// The assistant answers from your documents without asking, but asks
+    /// before a search takes words of them to the web.
+    #[test]
+    fn your_documents_are_answered_from_on_the_phone() {
+        let script = Script(std::sync::Mutex::new(vec![
+            r#"{"tool": "web_search", "query": "notice period Elm Street 12"}"#,
+            r#"{"tool": "answer"}"#,
+            "Two months, says lease.md.",
+        ]));
+        let home = tempfile::tempdir().unwrap();
+        let notes = home.path().join("Notes");
+        std::fs::create_dir(&notes).unwrap();
+        std::fs::write(
+            notes.join("lease.md"),
+            "# Lease\n\nElm Street 12. The notice period is two months.\n",
+        )
+        .unwrap();
+        let index = home.path().join("index");
+        let documents = Documents::new(index.to_string_lossy().into());
+        documents.set_folders(vec![notes.to_string_lossy().into()]);
+        assert!(documents.library.wait(Duration::from_secs(30)));
+        let status = documents.status();
+        assert_eq!((status.files, status.reading), (1, None));
+        assert!(status.problems.is_empty() && status.waiting.is_empty());
+
+        let asked = Arc::new(Asked::default());
+        let conversation = vec![ChatMessage {
+            role: Role::User,
+            text: "What is the notice period in my lease?".into(),
+            pictures: Vec::new(),
+        }];
+        let options = ReplyOptions {
+            web: Some(Search::Exa),
+            documents: Some(documents),
+            ..ReplyOptions::default()
+        };
+        let answered = runtime().unwrap().block_on(assist(
+            &script,
+            16384,
+            conversation,
+            &options,
+            &index,
+            &asked,
+            &CancellationToken::new(),
+        ));
+        assert_eq!(
+            answered.unwrap().unwrap().content,
+            "Two months, says lease.md."
+        );
+        let questions = asked.0.lock().unwrap().clone();
+        assert_eq!(questions, ["Search the web? notice period Elm Street 12"]);
+        let first = asked.2.0.lock().unwrap()[0].clone();
+        assert_eq!(
+            (&*first.tool, &*first.meta),
+            ("search_documents", "lease.md")
+        );
+        assert!(first.detail.contains("two months"), "{first:?}");
+        // Without memory on, nothing about you is written down.
+        assert!(!index.join("memory.md").exists());
+    }
+
     fn remembering(answer: bool) -> (Reply, Vec<String>, String) {
         let script = Script(std::sync::Mutex::new(vec![
             r#"{"tool": "remember", "fact": "Is vegetarian."}"#,
@@ -1999,19 +2095,6 @@ mod tests {
             "- Lives in Delft.\n".into(),
         )
         .unwrap();
-        #[derive(Default)]
-        struct Asked(std::sync::Mutex<Vec<String>>, bool, Shown);
-        impl ReplyListener for Arc<Asked> {
-            fn text(&self, _: String) {}
-            fn thinking(&self, _: String) {}
-            fn card(&self, index: u32, card: Card) {
-                self.2.put(index, card);
-            }
-            fn ask(&self, question: String, detail: String) -> bool {
-                self.0.lock().unwrap().push(format!("{question} {detail}"));
-                self.1
-            }
-        }
         let asked = Arc::new(Asked(std::sync::Mutex::default(), answer, Shown::default()));
         let conversation = vec![ChatMessage {
             role: Role::User,
@@ -2552,6 +2635,7 @@ mod tests {
             attachments: Vec::new(),
             plugins: None,
             web_key: None,
+            documents: None,
         };
         let heard = Box::new(Arc::new(Heard::default()));
         let reply = model
@@ -2610,6 +2694,7 @@ mod tests {
             attachments: Vec::new(),
             plugins: None,
             web_key: None,
+            documents: None,
         };
         let stop = Stop::new();
         let impatient = Arc::new(Impatient {
