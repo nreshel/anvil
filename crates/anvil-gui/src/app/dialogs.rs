@@ -440,6 +440,11 @@ impl App {
                 },
             );
             divider(ui);
+            let help = "On battery, models think as little as they allow";
+            setting(ui, "Save battery", help, |ui| {
+                widgets::switch(ui, &mut self.prefs.save_battery, "Save battery");
+            });
+            divider(ui);
         }
         if self.models_root.is_some() {
             self.check_model_news(ctx);

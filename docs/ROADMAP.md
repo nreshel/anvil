@@ -97,7 +97,7 @@ perplexity check of a downloaded file against its published numbers.
 | **Measure two candidates** instead of one | Today setup estimates speed and only measures the winner. For the top two settings, time a short reply (with `--cache-ram`, a reload is quick) and keep the faster one. | M |
 | **Expert placement on discrete GPUs** (`--n-cpu-moe N`) | `--fit` already moves experts to RAM first. Compare its choice with an explicit N on a 8–12 GB card running a 30B MoE, and add the knob only if it's faster. | S |
 | **Draft-model speculative decoding** | The same idea as MTP, for models without it: a 0.5–1.5B model from the same family drafts tokens. List entries would gain a `draft` like `mtp_file`. | M |
-| **Laptop and phone profiles** | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). | M |
+| **Laptop and phone profiles** (started) | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). Started: on battery, a laptop's models think as little as they allow (`anvil-setup/src/power.rs`, `thinking::think_least`), with a note in the status bar and a switch in Settings. Still to do: a smaller quantization or a shorter context on battery, which means a second setup profile and a reload. | M |
 | **Long-context quality check** | Since contexts up to 128K are now offered, add an eval task that needs something from far back in the context, run it with a Q4 cache, and adjust `Kv::loss` from the result. | S |
 
 ## Mobile: iOS and Android
@@ -153,7 +153,7 @@ Next:
 | Run it on real iPhones | **Started**: *Measure* on the Models screen records memory and speed, and the tuner's phone overhead follows what it measured. Still to do: run it on 6, 8 and 12 GB phones and fold the shared results into the defaults; ship llama.cpp's Metal shaders built (a `.metallib`) to end the first-launch wait | S |
 | Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
-| Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
+| Heat and battery | **Started**: when the phone is hot (iOS's `.serious` or `.critical`) or in Low Power Mode, replies are capped at 512 tokens (256 when very hot) and the model thinks as little as it allows, with a note above the message box (`anvil-mobile/src/easing.rs`). Still to do: a smaller model or a shorter context when hot, and laptops on battery | S |
 
 ## Features for everyday use
 
@@ -195,13 +195,14 @@ model's projector file).
    so the first launch doesn't wait.
 2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
    workspace, and only on one branch or by hand.
-3. **Remote mode's rough edges** (started): the phone connects again when it changes network,
-   finds the computer by its mDNS name when its address changes, and reviews, applies or
-   discards a chat's changes. Still to do: undo a part from the phone, and Tailscale's own
-   names (MagicDNS) for when the phone isn't on the same network.
+3. **Remote mode's rough edges** (done, to be tried over Tailscale): the phone connects again
+   when it changes network, finds the computer by its mDNS or Tailscale name (MagicDNS) when its
+   address changes, and reviews a chat's changes: it applies the parts you keep, or discards
+   everything.
 4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
    tuning visible and keep a hot phone or a laptop on battery responsive. llama.cpp now runs
    on the fast cores only.
+   A hot phone, or one in Low Power Mode, now replies shorter and thinks less.
 5. **The rest of the model manager** (done, to be tried on a computer): "update" when the
    list has a newer file, and "a better model for your computer is out".
 6. **Developer mode quality**: a language server's diagnostics after edits (a quick check

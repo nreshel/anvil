@@ -236,6 +236,43 @@ impl Review {
         }));
     }
 
+    /// Applies what was chosen on a phone, which reviewed the sandbox as it
+    /// was at `revision`: each changed file's path, and which of its parts
+    /// to keep. `done` hears whether it worked, from another thread.
+    pub fn apply_chosen(
+        &mut self,
+        sandbox: &Sandbox,
+        servers: &RunningServers,
+        runtime: &Handle,
+        (revision, chosen): (String, Vec<(String, Vec<bool>)>),
+        done: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        let (sandbox, servers, handle) = (sandbox.clone(), servers.clone(), runtime.clone());
+        self.settling = true;
+        self.working = Some(background(runtime, move || {
+            let work = || {
+                handle.block_on(servers.close_in(&sandbox.project()));
+                sandbox.snapshot("Last changes")?;
+                let (now, mut files) = load(&sandbox)?;
+                if now != revision || !choose(&mut files, chosen) {
+                    return Ok(Finished::Changed);
+                }
+                let decisions: Vec<_> = files.iter().filter_map(FileChange::decision).collect();
+                settle(&sandbox, &decisions)?;
+                Ok(Finished::Applied(sandbox.apply()?))
+            };
+            let result: Result<Finished, SandboxError> = work();
+            done(match &result {
+                Ok(Finished::Changed) => {
+                    Err("Its changes aren't what you reviewed any more: look at them again.".into())
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error.to_string()),
+            });
+            result
+        }));
+    }
+
     pub fn discard(&mut self, sandbox: &Sandbox, servers: &RunningServers, runtime: &Handle) {
         let sandbox = sandbox.clone();
         let (servers, handle) = (servers.clone(), runtime.clone());
@@ -363,12 +400,32 @@ fn carry(before: &[FileChange], now: &mut [FileChange]) -> Vec<String> {
     lost
 }
 
-/// Each changed file, before and after.
-/// What the sandbox changed, file by file, as the panel shows it.
-pub fn changed_files(sandbox: &Sandbox) -> Result<Vec<FileChange>, SandboxError> {
-    load(sandbox).map(|(_, files)| files)
+/// Puts choices made elsewhere on the files. False: they were made for other
+/// changes than these.
+fn choose(files: &mut [FileChange], chosen: Vec<(String, Vec<bool>)>) -> bool {
+    if files.len() != chosen.len() {
+        return false;
+    }
+    chosen.into_iter().all(|(path, kept)| {
+        let file = files.iter_mut().find(|file| file.path == path);
+        file.filter(|file| file.accepted.len() == kept.len())
+            .map(|file| file.accepted = kept)
+            .is_some()
+    })
 }
 
+/// What the sandbox changed, file by file, as the panel shows it, and the
+/// snapshot that is. The choices made in `before` stay.
+pub fn changed_files(
+    sandbox: &Sandbox,
+    before: &[FileChange],
+) -> Result<(String, Vec<FileChange>), SandboxError> {
+    let (revision, mut files) = load(sandbox)?;
+    carry(before, &mut files);
+    Ok((revision, files))
+}
+
+/// Each changed file, before and after.
 fn load(sandbox: &Sandbox) -> Result<(String, Vec<FileChange>), SandboxError> {
     let revision = sandbox.checkpoint()?;
     let by_hand = sandbox.by_hand(None)?;

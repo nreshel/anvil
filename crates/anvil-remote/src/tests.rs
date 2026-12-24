@@ -45,6 +45,8 @@ struct Window {
     sent: Vec<Message>,
     /// Its changes were applied (true) or discarded (false).
     settled: Option<bool>,
+    /// What the phone kept of them, if it said.
+    choices: Option<Choices>,
 }
 
 impl Window {
@@ -150,16 +152,22 @@ impl Window {
                         before: "fn a() {}\n".into(),
                         after: "fn a() {}\nfn b() {}\n".into(),
                         left_out: false,
+                        kept: vec![true],
                     }]
                 };
                 let can_settle = self.settled.is_none();
-                let _ = reply.send(Ok(Changes { files, can_settle }));
+                let _ = reply.send(Ok(Changes {
+                    files,
+                    can_settle,
+                    revision: Some("abc".into()),
+                }));
             }
             Call::Apply { reply, .. } | Call::Discard { reply, .. } if self.settled.is_some() => {
                 let _ = reply.send(Err("Its changes were applied or discarded already.".into()));
             }
-            Call::Apply { reply, .. } => {
+            Call::Apply { choices, reply, .. } => {
                 self.settled = Some(true);
+                self.choices = choices;
                 let _ = reply.send(Ok(()));
             }
             Call::Discard { reply, .. } => {
@@ -349,7 +357,15 @@ async fn a_phone_learns_where_the_computer_is_and_reviews_its_changes() {
     assert!(changes.can_settle);
     assert_eq!(changes.files[0].path, "src/lib.rs");
     assert!(changes.files[0].after.contains("fn b"));
-    phone.apply(7).await.unwrap();
+    let choices = Choices {
+        revision: changes.revision.unwrap(),
+        files: vec![Kept {
+            path: "src/lib.rs".into(),
+            kept: vec![false],
+        }],
+    };
+    phone.apply(7, Some(&choices)).await.unwrap();
+    assert_eq!(window.lock().unwrap().choices, Some(choices));
     assert_eq!(window.lock().unwrap().settled, Some(true));
     assert!(phone.view(7, 0, None).await.unwrap().settled);
     assert!(phone.changes(7).await.unwrap().files.is_empty());
@@ -377,6 +393,36 @@ fn a_phone_keeps_a_few_addresses_and_the_one_that_answers() {
     assert_eq!(hosts[0], "10.0.0.2");
     // The newest are kept: the computer said them last.
     assert_eq!(hosts.last().unwrap(), "10.0.0.19");
+
+    // Several told of at once: the ones it had make room, not each other.
+    let names = ["mac.tail1234.ts.net", "anvil-abcd1234.local"].map(String::from);
+    client.learn(&names);
+    let hosts = client.computer().hosts;
+    assert_eq!((hosts.len(), hosts[0].as_str()), (8, "10.0.0.2"));
+    assert_eq!(hosts[6..], names);
+}
+
+/// An older phone says nothing about parts, and an older computer nothing
+/// about revisions: each is told from one that does.
+#[tokio::test(flavor = "multi_thread")]
+async fn older_phones_and_computers_still_apply_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let (server, desk) = Server::start(dir.path(), 0, "Test Mac", || {}, &runtime).unwrap();
+    let window = Arc::new(Mutex::new(Window::default()));
+    run(desk, Arc::clone(&window));
+    let mut link = server.pairing().unwrap();
+    here(&mut link);
+    let phone = Client::new(Client::pair(&link.to_url(), "Phone").await.unwrap()).unwrap();
+    phone.apply(7, None).await.unwrap();
+    assert_eq!(window.lock().unwrap().settled, Some(true));
+    assert_eq!(window.lock().unwrap().choices, None);
+
+    let old = r#"{"files": [{"path": "a", "kind": "added", "before": "", "after": "x",
+        "left_out": false}], "can_settle": true}"#;
+    let old: Changes = serde_json::from_str(old).unwrap();
+    assert_eq!(old.revision, None);
+    assert!(old.files[0].kept.is_empty());
 }
 
 /// Asks the local network for the computer's name, as a phone's system
