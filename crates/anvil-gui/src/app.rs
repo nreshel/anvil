@@ -47,7 +47,7 @@ use crate::attachments::Attachments;
 use crate::changes::{Finished, Request};
 use crate::models::{self, Models, Offers, State};
 use crate::palette::{Command, Palette};
-use crate::status::{Gpu, ServerMemory};
+use crate::status::{Gpu, Power, ServerMemory};
 use crate::task::{Always, SavedChat, Task, Turn};
 use crate::thread::Item;
 use crate::{demo, theme};
@@ -145,6 +145,8 @@ pub struct Prefs {
     pub remember: bool,
     /// Your phone may use Anvil here.
     pub remote: remote::Preferences,
+    /// On battery, models think as little as they allow.
+    pub save_battery: bool,
 }
 
 fn remember_by_default() -> bool {
@@ -182,6 +184,7 @@ impl Default for Prefs {
             developer: false,
             remember: true,
             remote: Default::default(),
+            save_battery: true,
         }
     }
 }
@@ -327,6 +330,8 @@ pub struct App {
     gpu: Gpu,
     /// The model server's RAM, for the status bar where the GPU's isn't known.
     server_memory: Option<ServerMemory>,
+    /// Whether this computer runs on its battery.
+    power: Power,
     /// Phones using Anvil here.
     remote: remote::Remote,
 }
@@ -483,6 +488,7 @@ impl App {
             offers,
             gpu: Gpu::watch(ctx),
             server_memory,
+            power: Power::watch(ctx),
             remote: remote::Remote::new(),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
@@ -919,6 +925,7 @@ impl App {
         // only known once the run has started: see `prepare`.
         let (mut prefs, roles, offers) = (self.prefs.clone(), self.roles(), self.offers.clone());
         prefs.mode = mode;
+        let save_battery = self.saving_battery();
         let pick = match models::pick(config, prefs.profile.as_deref()) {
             // Everyday questions get the everyday model.
             Pick::Auto if prefs.mode == Mode::Chat || !prefs.developer => Pick::Everyday,
@@ -972,12 +979,24 @@ impl App {
             let events = kept_models::timed(events, profile, anvil_setup::first_run::home().ok());
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
+            let root = with
+                .as_ref()
+                .map_or_else(|| source.clone(), Sandbox::project);
+            choose_check(&mut settings, &prefs, &source, &root);
             let known = offers.of(name);
             let stops_thinking = known.as_ref().is_some_and(|offer| {
                 let levels = &offer.thinking.levels;
                 levels.iter().any(|level| level == "off")
             });
+            let offer = known.clone();
             thinking::apply(&mut settings, (name, profile), &prefs.thinking, known).await;
+            if save_battery {
+                let offer = match offer {
+                    Some(offer) => Some(offer),
+                    None => anvil_setup::thinking::offer(profile).await,
+                };
+                anvil_setup::thinking::think_least(&mut settings, profile, offer.as_ref());
+            }
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
@@ -1119,6 +1138,12 @@ impl App {
             }
             _ => models.load(&name),
         }
+    }
+
+    /// Tasks think as little as their model allows now: on battery, unless
+    /// you switched that off.
+    pub(super) fn saving_battery(&self) -> bool {
+        self.prefs.save_battery && self.power.battery().is_some()
     }
 
     /// Shows the chat at `index`, in its project. False if its project
@@ -1510,6 +1535,32 @@ impl eframe::App for App {
     }
 }
 
+/// "none" or "off" in Settings → Verify command: no check after edits, not
+/// even one Anvil would choose.
+fn no_check(verify: &str) -> bool {
+    ["none", "off"]
+        .iter()
+        .any(|word| verify.eq_ignore_ascii_case(word))
+}
+
+/// Without a check of yours, the project's own quick one (`quick_check`):
+/// only in a sandbox, where it runs without asking you, as edits do.
+fn choose_check(settings: &mut Settings, prefs: &Prefs, project: &Path, root: &Path) {
+    if settings.verify_command.is_none()
+        && settings.approval == Approval::Auto
+        && !no_check(prefs.verify.trim())
+        && let Some(found) = anvil_agent::quick_check(project, root)
+    {
+        tracing::info!(
+            command = found.command,
+            because = found.because,
+            "check after edits"
+        );
+        settings.verify_command = Some(found.command);
+        settings.verify_automatic = true;
+    }
+}
+
 /// The agent's settings for a task: anvil.toml's, with the window's on top.
 fn task_settings(
     config: &Config,
@@ -1521,8 +1572,11 @@ fn task_settings(
     if let Some(steps) = prefs.max_steps {
         settings.max_steps = steps;
     }
-    if !prefs.verify.trim().is_empty() {
-        settings.verify_command = Some(prefs.verify.trim().to_string());
+    let verify = prefs.verify.trim();
+    if no_check(verify) {
+        settings.verify_command = None;
+    } else if !verify.is_empty() {
+        settings.verify_command = Some(verify.to_string());
     }
     settings.approval = match (prefs.mode, sandboxed) {
         (Mode::Chat | Mode::Ask, _) => Approval::ReadOnly,
@@ -1653,6 +1707,41 @@ mod tests {
         let mut text = "look at @src/ma".to_string();
         complete(&mut text, "src/main.rs");
         assert_eq!(text, "look at @src/main.rs ");
+    }
+
+    /// Your check, or anvil.toml's, always wins; without one, a sandboxed
+    /// task checks with the project's own; "none" turns checking off.
+    #[test]
+    fn a_task_checks_with_the_project_s_own_unless_you_chose() {
+        let text = include_str!("../../../anvil.toml");
+        let config = Config::from_toml(text, Path::new(".")).unwrap();
+        let profile = config.profiles.values().next().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("Cargo.toml"), "[package]").unwrap();
+        let installed = anvil_agent::quick_check(project.path(), project.path()).is_some();
+        let check = |verify: &str, sandboxed: bool| {
+            let prefs = Prefs {
+                mode: Mode::Auto,
+                verify: verify.into(),
+                ..Prefs::default()
+            };
+            let mut settings = task_settings(&config, profile, &prefs, sandboxed).unwrap();
+            settings.verify_command = settings
+                .verify_command
+                .filter(|_| !verify.is_empty() || !sandboxed);
+            choose_check(&mut settings, &prefs, project.path(), project.path());
+            (settings.verify_command, settings.verify_automatic)
+        };
+        // anvil.toml's (this repository's has one) is cleared above to act as
+        // a config without one.
+        let automatic = installed.then(|| "cargo check --quiet".to_string());
+        assert_eq!(check("", true), (automatic.clone(), installed));
+        assert_eq!(check("make test", true), (Some("make test".into()), false));
+        assert_eq!(check("none", true), (None, false));
+        assert_eq!(check("Off", true), (None, false));
+        // Without a sandbox every command asks first: Anvil adds none.
+        let toml = config.agent.verify_command.trim().to_string();
+        assert_eq!(check("", false), (Some(toml), false));
     }
 
     #[test]

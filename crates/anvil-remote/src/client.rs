@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 
 use crate::pairing::{Computer, Link};
 use crate::protocol::{
-    About, Answer, Changes, ChatSummary, ChatView, Message, PairRequest, Paired, Refusal, Sent,
-    VERSION,
+    About, Answer, Changes, ChatSummary, ChatView, Choices, Message, PairRequest, Paired, Refusal,
+    Sent, VERSION,
 };
 use crate::{RemoteError, tls};
 
@@ -20,6 +20,8 @@ const CONNECT: Duration = Duration::from_secs(4);
 /// How long the computer keeps a request for a chat's news open.
 const LONG_POLL: Duration = Duration::from_secs(40);
 const REQUEST: Duration = Duration::from_secs(20);
+/// Applying closes what runs in the sandbox and writes the files first.
+const APPLY: Duration = Duration::from_secs(40);
 /// The most addresses kept for a computer: each one that doesn't answer
 /// costs `CONNECT`.
 const MOST_HOSTS: usize = 8;
@@ -79,10 +81,14 @@ impl Client {
                 continue;
             }
             if computer.hosts.len() >= MOST_HOSTS {
-                // Make room, but keep the one that answers.
+                // Make room, but keep the one that answers, and those just
+                // told of while an older one can go.
                 let good = self.good.load(Ordering::Relaxed);
                 let last = computer.hosts.len() - 1;
-                let drop = if good == last { last - 1 } else { last };
+                let drop = (0..=last)
+                    .rev()
+                    .find(|at| *at != good && !hosts.contains(&computer.hosts[*at]))
+                    .unwrap_or(if good == last { last - 1 } else { last });
                 computer.hosts.remove(drop);
                 if good > drop {
                     self.good.store(good - 1, Ordering::Relaxed);
@@ -177,11 +183,13 @@ impl Client {
         self.get(&format!("/v1/chats/{chat}/changes")).await
     }
 
-    /// Applies the chat's changes to its project, as Apply in the window.
-    pub async fn apply(&self, chat: u64) -> Result<(), RemoteError> {
+    /// Applies the chat's changes to its project, as Apply in the window:
+    /// the parts `choices` keep, or, with None, what the window keeps. With
+    /// choices the answer comes once it's done, or says why it isn't.
+    pub async fn apply(&self, chat: u64, choices: Option<&Choices>) -> Result<(), RemoteError> {
         let path = format!("/v1/chats/{chat}/apply");
         let _: serde_json::Value = self
-            .call::<(), _>(reqwest::Method::POST, &path, None, REQUEST)
+            .call(reqwest::Method::POST, &path, choices, APPLY)
             .await?;
         Ok(())
     }

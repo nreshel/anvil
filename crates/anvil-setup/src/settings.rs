@@ -167,6 +167,7 @@ pub fn agent_settings(
         allowed_commands: agent.allowed_commands.clone(),
         // `bool::then`: Some(...) if true, None if false.
         verify_command: (!verify.is_empty()).then(|| verify.to_string()),
+        verify_automatic: false,
         strategy: profile_strategy(profile),
         sampling: sampling_for(profile, None, None, reasoning_effort)?,
         router: Router {

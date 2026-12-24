@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 uniffi::setup_scaffolding!();
 
 mod cards;
+mod easing;
 mod github;
 mod measure;
 mod plugins;
@@ -40,6 +41,7 @@ mod remote;
 mod review;
 use cards::Cards;
 pub use cards::{Card, CardState};
+pub use easing::{Easing, Heat, easing};
 pub use github::{
     ChangedFile, FileChange, GitHubOrigin, github_branch_for, github_changes, github_has_token,
     github_name, github_open, github_origin, github_send,
@@ -1541,6 +1543,7 @@ fn lookup_settings(sampling: Sampling, context: u32) -> anvil_agent::Settings {
         approval: Approval::ReadOnly,
         allowed_commands: Vec::new(),
         verify_command: None,
+        verify_automatic: false,
         strategy: Strategy::Schema,
         sampling,
         router: Router::default(),

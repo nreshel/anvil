@@ -83,8 +83,10 @@ certificate (its fingerprint was in the QR code) and has a key of its own, which
 **Forget** takes back. Anvil answers phones only while it's open. Hidden in the Dock is fine.
 When the computer's address changes, the phone still finds it on the same network: Anvil
 answers for a name of its own there (`anvil-<8 letters of its certificate>.local`, over mDNS),
-and tells the phone its addresses each time they talk. A chat's changes can be reviewed on the
-phone too, and applied or discarded; the window then shows that chat.
+and tells the phone its addresses each time they talk. Away from home the phone also knows the
+computer by its Tailscale name (`macbook.tail1234.ts.net`), if MagicDNS is on there. A chat's
+changes can be reviewed on the phone too: reject the parts you don't want and apply the rest, or
+discard everything; the window then shows that chat.
 
 ## Set up a model
 
@@ -131,6 +133,11 @@ them: they're theirs to delete. The speed of each reply is kept
 learn from it. While a model runs, the status bar shows its
 speed, how much came from the cache and how full the context is, with the graphics card's
 memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
+
+On a laptop running on its battery, models think as little as they allow (`low`, or `off`
+for a model with only on and off), since thinking is most of what a reply costs. The status
+bar then says **On battery: thinking less**. **Settings → Models → Save battery** switches
+it off.
 
 This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
 yet (the lines about the computer are cut off):
@@ -284,9 +291,17 @@ The agent writes a short plan, then takes one action per step: a tool call, `don
 After every edit the `verify_command` runs (default `cargo check --quiet`), and `done` is
 only accepted once it passes. Every step is printed; an edit always shows its diff.
 
+In the window, a task in a sandbox checks its edits even without a verify command: Anvil
+uses the project's own quick check, if its tool is installed. That's `cargo check` for a
+`Cargo.toml` (with the project's build, so the sandbox doesn't build every dependency
+again), `go vet` for a `go.mod`, and `ruff` for a Python project, kept to what breaks code
+(syntax errors and names that don't exist), not style. If it can't run at all, the task
+goes on unchecked and says so. Yours, or anvil.toml's, always comes first; `none` in
+Settings → Verify command turns checking off.
+
 A failed check doesn't go back to the model as raw output. Anvil picks out the problems
-itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, and the
-`file:line:col: error:` form of most compilers) and sends a short numbered list, each with
+itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, `go vet`
+and Go's compiler, ruff, and the `file:line:col: error:` form of most compilers) and sends a short numbered list, each with
 its file, line and line of code. Output it doesn't recognise goes back as its last 40
 lines. When the check fails `max_fix_attempts` times in a row without fewer problems, the
 agent stops and asks whether to let the model keep trying. To see what the model would

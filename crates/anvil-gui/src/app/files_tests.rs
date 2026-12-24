@@ -17,7 +17,7 @@ use super::{App, Ask, Command, Options};
 use crate::task::Turn;
 use crate::thread::Item;
 
-const LIB: &str = "\
+pub(super) const LIB: &str = "\
 //! Text spans.
 
 pub struct Span {
@@ -64,7 +64,7 @@ fn write(root: &Path, path: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-fn read(root: &Path, path: &str) -> String {
+pub(super) fn read(root: &Path, path: &str) -> String {
     let text = std::fs::read_to_string(root.join(path)).unwrap();
     text.replace("\r\n", "\n")
 }
@@ -82,7 +82,7 @@ fn git(root: &Path, args: &[&str]) {
 
 /// The project as a repository, with a sandbox in `folder` where "the agent"
 /// changed two lines far apart.
-fn with_sandbox(folder: &Path) -> (tempfile::TempDir, Sandbox) {
+pub(super) fn with_sandbox(folder: &Path) -> (tempfile::TempDir, Sandbox) {
     let project = project();
     git(
         project.path(),
@@ -101,7 +101,7 @@ fn with_sandbox(folder: &Path) -> (tempfile::TempDir, Sandbox) {
 }
 
 /// The window on a real project: no demo, and no anvil.toml, so no model.
-fn real<'a>(project: &Path) -> Harness<'a, App> {
+pub(super) fn real<'a>(project: &Path) -> Harness<'a, App> {
     let options = Options {
         demo: false,
         config: Some(project.join("missing.toml")),
@@ -576,12 +576,12 @@ async fn phone_reviews(link: String) -> Result<Reviewed, anvil_remote::RemoteErr
     let chat = client.chats().await?[0].id;
     let changes = client.changes(chat).await?;
     // The window may still be reading the sandbox when it opens.
-    let mut applied = client.apply(chat).await;
+    let mut applied = client.apply(chat, None).await;
     for _ in 0..50 {
         match &applied {
             Err(error) if error.to_string().contains("try again") => {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                applied = client.apply(chat).await;
+                applied = client.apply(chat, None).await;
             }
             _ => break,
         }
