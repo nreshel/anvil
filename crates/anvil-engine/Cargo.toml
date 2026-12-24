@@ -16,15 +16,16 @@ minijinja-contrib = { workspace = true, features = ["pycompat"] }
 tracing.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
-# llama.cpp, built from source by cmake. "common" brings JSON schema → grammar.
+# llama.cpp, built from source by cmake. "common" brings JSON schema → grammar,
+# "mtmd" its library for pictures (a model's projector, mmproj).
 # Not on Windows, where llama-server runs the models: its Rust side is made with
 # libclang, which Windows computers seldom have. There this crate is empty.
 [target.'cfg(not(any(windows, target_os = "macos", target_os = "ios")))'.dependencies]
-llama-cpp-2 = { workspace = true, default-features = false, features = ["common"] }
+llama-cpp-2 = { workspace = true, default-features = false, features = ["common", "mtmd"] }
 
 # On a Mac, iPhone and iPad the GPU runs it, through Metal.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-llama-cpp-2 = { workspace = true, default-features = false, features = ["common", "metal"] }
+llama-cpp-2 = { workspace = true, default-features = false, features = ["common", "metal", "mtmd"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }

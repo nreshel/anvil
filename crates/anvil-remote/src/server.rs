@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::pairing::Link;
 use crate::protocol::{
-    About, Answer, ChatSummary, ChatView, Message, PairRequest, Paired, Refusal, Sent,
+    About, Answer, Changes, ChatSummary, ChatView, Message, PairRequest, Paired, Refusal, Sent,
 };
 use crate::{RemoteError, tls};
 
@@ -59,6 +59,22 @@ pub enum Call {
         reply: Reply<Result<(), String>>,
     },
     Stop {
+        chat: u64,
+        reply: Reply<Result<(), String>>,
+    },
+    /// What the chat changed. The reply may be sent from another thread:
+    /// reading a sandbox takes a moment.
+    Changes {
+        chat: u64,
+        reply: Reply<Result<Changes, String>>,
+    },
+    /// Apply the chat's changes to its project, as the window's Apply does.
+    Apply {
+        chat: u64,
+        reply: Reply<Result<(), String>>,
+    },
+    /// Throw the chat's changes away. The phone asked you already.
+    Discard {
         chat: u64,
         reply: Reply<Result<(), String>>,
     },
@@ -111,11 +127,61 @@ pub struct Server {
     shared: Arc<Shared>,
     port: u16,
     stop: CancellationToken,
+    /// Answers for `local_name` on the local network; None if it can't.
+    announcer: Option<mdns_sd::ServiceDaemon>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.cancel();
+        if let Some(announcer) = self.announcer.take() {
+            let _ = announcer.shutdown();
+        }
+    }
+}
+
+/// How phones find Anvil on the local network (DNS-SD).
+const SERVICE: &str = "_anvil._tcp.local.";
+
+/// The name this computer answers to on the local network, whatever address
+/// it has now: from its certificate, so it's this Anvil's alone. A phone
+/// still checks the certificate itself, so a name taken by another device
+/// gets nothing.
+pub fn local_name(fingerprint: &str) -> String {
+    let short = fingerprint.get(..8).unwrap_or(fingerprint);
+    format!("anvil-{short}.local")
+}
+
+/// Where a phone can reach this computer: its addresses, then its name on
+/// the local network, for when those change.
+fn hosts(fingerprint: &str) -> Vec<String> {
+    let mut hosts = addresses();
+    hosts.truncate(6);
+    hosts.push(local_name(fingerprint));
+    hosts
+}
+
+/// Answers for `local_name` on the local network, with the addresses this
+/// computer has at the time, and offers Anvil there. Nothing breaks
+/// without it: the phone then has the addresses it was given.
+fn announce(computer: &str, port: u16, fingerprint: &str) -> Option<mdns_sd::ServiceDaemon> {
+    let announced = || -> Result<mdns_sd::ServiceDaemon, mdns_sd::Error> {
+        let daemon = mdns_sd::ServiceDaemon::new()?;
+        let host = format!("{}.", local_name(fingerprint));
+        let ips = addresses().join(",");
+        let properties = [("fp", fingerprint)];
+        let service =
+            mdns_sd::ServiceInfo::new(SERVICE, computer, &host, ips, port, &properties[..])?
+                .enable_addr_auto();
+        daemon.register(service)?;
+        Ok(daemon)
+    };
+    match announced() {
+        Ok(daemon) => Some(daemon),
+        Err(error) => {
+            tracing::warn!(%error, "Anvil can't answer for its name on the local network");
+            None
+        }
     }
 }
 
@@ -176,7 +242,16 @@ impl Server {
             Arc::clone(&shared),
             stop.clone(),
         ));
-        Ok((Self { shared, port, stop }, Desk { calls, changed }))
+        let announcer = announce(computer, port, &shared.fingerprint);
+        Ok((
+            Self {
+                shared,
+                port,
+                stop,
+                announcer,
+            },
+            Desk { calls, changed },
+        ))
     }
 
     pub fn port(&self) -> u16 {
@@ -196,13 +271,12 @@ impl Server {
     pub fn pairing(&self) -> Result<Link, RemoteError> {
         let code = tls::random(16).map_err(other)?;
         *lock(&self.shared.code) = Some((code.clone(), Instant::now()));
-        let mut hosts = addresses();
-        if hosts.is_empty() {
+        if addresses().is_empty() {
             return Err(RemoteError::Other(
                 "This computer isn't on a network: connect it to Wi-Fi or Tailscale.".into(),
             ));
         }
-        hosts.truncate(6);
+        let hosts = hosts(&self.shared.fingerprint);
         Ok(Link {
             computer: lock(&self.shared.computer).clone(),
             hosts,
@@ -423,7 +497,11 @@ async fn route(shared: &Shared, request: Request<Incoming>) -> Result<Answered, 
     };
     let refused = |error: String| refuse(StatusCode::CONFLICT, error);
     match (request.method().clone(), parts.as_slice()) {
-        (Method::GET, ["v1", "about"]) => ok(&ask(shared, Call::About).await?),
+        (Method::GET, ["v1", "about"]) => {
+            let mut about = ask(shared, Call::About).await?;
+            about.hosts = hosts(&shared.fingerprint);
+            ok(&about)
+        }
         (Method::GET, ["v1", "chats"]) => ok(&ask(shared, Call::Chats).await?),
         (Method::POST, ["v1", "chats"]) => {
             let message: Message = body(request).await?;
@@ -453,6 +531,25 @@ async fn route(shared: &Shared, request: Request<Incoming>) -> Result<Answered, 
         (Method::POST, ["v1", "chats", id, "stop"]) => {
             let chat = chat(id)?;
             ask(shared, |reply| Call::Stop { chat, reply })
+                .await?
+                .map_err(refused)?;
+            ok(&serde_json::json!({}))
+        }
+        (Method::GET, ["v1", "chats", id, "changes"]) => {
+            let chat = chat(id)?;
+            let changes = ask(shared, |reply| Call::Changes { chat, reply }).await?;
+            ok(&changes.map_err(refused)?)
+        }
+        (Method::POST, ["v1", "chats", id, "apply"]) => {
+            let chat = chat(id)?;
+            ask(shared, |reply| Call::Apply { chat, reply })
+                .await?
+                .map_err(refused)?;
+            ok(&serde_json::json!({}))
+        }
+        (Method::POST, ["v1", "chats", id, "discard"]) => {
+            let chat = chat(id)?;
+            ask(shared, |reply| Call::Discard { chat, reply })
                 .await?
                 .map_err(refused)?;
             ok(&serde_json::json!({}))

@@ -8,6 +8,13 @@ struct UserBubble: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
+            if !line.photos.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(line.photos, id: \.self) { photo in
+                        PhotoThumb(name: photo, side: line.photos.count == 1 ? 160 : 96)
+                    }
+                }
+            }
             if !line.files.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(line.files, id: \.self) { file in
@@ -15,19 +22,21 @@ struct UserBubble: View {
                     }
                 }
             }
-            Text(line.text)
-                .font(.inter(16))
-                .foregroundStyle(Anvil.text)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    Anvil.raised,
-                    in: UnevenRoundedRectangle(
-                        topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5,
-                        topTrailingRadius: 16, style: .continuous
+            if !line.text.isEmpty {
+                Text(line.text)
+                    .font(.inter(16))
+                    .foregroundStyle(Anvil.text)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        Anvil.raised,
+                        in: UnevenRoundedRectangle(
+                            topLeadingRadius: 16, bottomLeadingRadius: 16, bottomTrailingRadius: 5,
+                            topTrailingRadius: 16, style: .continuous
+                        )
                     )
-                )
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 40)

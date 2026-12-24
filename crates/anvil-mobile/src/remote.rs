@@ -176,10 +176,32 @@ pub struct RemoteChatView {
     pub turns: Vec<RemoteTurn>,
     pub total: u64,
     pub waiting: Option<RemoteWaiting>,
-    /// The files it changed, to review on the computer.
+    /// The files it changed, to review (`Remote::changes`).
     pub changed: Vec<String>,
+    /// Its changes were applied or discarded: nothing is left to review.
+    pub settled: bool,
     /// Pass it back to `view` to wait for news.
     pub revision: u64,
+}
+
+/// One file a chat changed, as it was and as it is in the chat's sandbox.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteFileDiff {
+    pub path: String,
+    /// "added", "modified" or "deleted".
+    pub kind: String,
+    pub before: String,
+    pub after: String,
+    /// Not text, or too large to show here: only its name.
+    pub left_out: bool,
+}
+
+/// What a chat changed on the computer, to review.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteChanges {
+    pub files: Vec<RemoteFileDiff>,
+    /// Apply and Discard can be done now.
+    pub can_settle: bool,
 }
 
 fn turn(turn: wire::Turn) -> RemoteTurn {
@@ -232,6 +254,7 @@ fn view(view: wire::ChatView) -> RemoteChatView {
             choices: waiting.choices,
         }),
         changed: view.changed,
+        settled: view.settled,
         revision: view.revision,
     }
 }
@@ -260,9 +283,10 @@ impl Remote {
         Ok(Arc::new(Self { client }))
     }
 
-    /// The computer, with the address that answered last first: keep it.
+    /// The computer, with the address that answered last first, and those
+    /// it told of since: keep it.
     pub fn computer(&self) -> RemoteComputer {
-        self.client.computer().clone().into()
+        self.client.computer().into()
     }
 
     pub fn about(&self) -> Result<RemoteAbout, MobileError> {
@@ -350,6 +374,40 @@ impl Remote {
 
     pub fn stop(&self, chat: u64) -> Result<(), MobileError> {
         runtime()?.block_on(self.client.stop(chat)).map_err(failed)
+    }
+
+    /// What the chat changed in its sandbox, file by file.
+    pub fn changes(&self, chat: u64) -> Result<RemoteChanges, MobileError> {
+        let changes = runtime()?
+            .block_on(self.client.changes(chat))
+            .map_err(failed)?;
+        Ok(RemoteChanges {
+            files: changes
+                .files
+                .into_iter()
+                .map(|file| RemoteFileDiff {
+                    path: file.path,
+                    kind: file.kind,
+                    before: file.before,
+                    after: file.after,
+                    left_out: file.left_out,
+                })
+                .collect(),
+            can_settle: changes.can_settle,
+        })
+    }
+
+    /// Applies the chat's changes to its project, as Apply in the
+    /// computer's window, which then shows that chat.
+    pub fn apply(&self, chat: u64) -> Result<(), MobileError> {
+        runtime()?.block_on(self.client.apply(chat)).map_err(failed)
+    }
+
+    /// Throws the chat's changes away. Ask first.
+    pub fn discard(&self, chat: u64) -> Result<(), MobileError> {
+        runtime()?
+            .block_on(self.client.discard(chat))
+            .map_err(failed)
     }
 }
 

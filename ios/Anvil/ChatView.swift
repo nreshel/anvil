@@ -1,4 +1,5 @@
 import PDFKit
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -11,6 +12,11 @@ struct ChatView: View {
     @State private var askingWeb = false
     @State private var files: [ChatSession.Attached] = []
     @State private var attaching = false
+    /// Photos for the next message, as `Photos` keeps them.
+    @State private var photos: [String] = []
+    @State private var pickingPhotos = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var takingPhoto = false
     @State private var unreadable: String?
     @State private var showingProjects = false
     @State private var showingPlugins = false
@@ -28,6 +34,8 @@ struct ChatView: View {
                 UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: "draft.\(old)")
                 draft = UserDefaults.standard.string(forKey: "draft.\(new)") ?? ""
                 files = []
+                Photos.forget(photos)
+                photos = []
             }
             .alert("Let the model search the web?", isPresented: $askingWeb) {
                 Button("Cancel", role: .cancel) {}
@@ -151,8 +159,30 @@ struct ChatView: View {
             .alert("That file can't be read", isPresented: failed) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("\(unreadable ?? "") isn't text or a PDF with text in it. Photos and scans need a "
-                    + "model that sees, which the phone doesn't run yet.")
+                Text("\(unreadable ?? "") isn't text or a PDF with text in it. To ask about a photo or a "
+                    + "scan, use a model that sees photos, then + and Photo library.")
+            }
+            .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: 4, matching: .images)
+            .onChange(of: picked) {
+                let items = picked
+                picked = []
+                Task {
+                    for item in items {
+                        if let data = try? await item.loadTransferable(type: Data.self),
+                           let name = await Task.detached(operation: { Photos.keep(data: data) }).value {
+                            photos.append(name)
+                        }
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $takingPhoto) {
+                Camera { image in
+                    takingPhoto = false
+                    if let image, let name = Photos.keep(image) {
+                        photos.append(name)
+                    }
+                }
+                .ignoresSafeArea()
             }
     }
 
@@ -293,6 +323,21 @@ struct ChatView: View {
     /// The desktop's composer: the text, then a row of what goes with it.
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !photos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(photos, id: \.self) { photo in
+                            PhotoThumb(name: photo, side: 56) {
+                                photos.removeAll { $0 == photo }
+                                Photos.forget([photo])
+                            }
+                        }
+                    }
+                    // Room for the remove buttons, which stick out.
+                    .padding(.top, 6)
+                    .padding(.trailing, 6)
+                }
+            }
             if !files.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -312,8 +357,7 @@ struct ChatView: View {
             // One row a phone has room for: what you add, how it works, send.
             // The model is in the line under the box.
             HStack(spacing: 2) {
-                Button("Attach files", systemImage: "plus") { attaching = true }
-                    .buttonStyle(IconButton())
+                add
                 if chat.developer {
                     modes
                 }
@@ -334,8 +378,33 @@ struct ChatView: View {
         .shadow(color: .black.opacity(0.18), radius: 12, y: 2)
     }
 
+    /// What you add to a message: files, and photos for a model that sees.
+    @ViewBuilder
+    private var add: some View {
+        if chat.sees {
+            Menu {
+                Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhotos = true }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Take a photo", systemImage: "camera") { takingPhoto = true }
+                }
+                Button("Attach files", systemImage: "doc") { attaching = true }
+            } label: {
+                // As the other buttons in the row (`IconButton`).
+                Image(systemName: "plus")
+                    .font(.system(size: 17))
+                    .foregroundStyle(Anvil.text2)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Add photos or files")
+        } else {
+            Button("Attach files", systemImage: "plus") { attaching = true }
+                .buttonStyle(IconButton())
+        }
+    }
+
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (chat.sees && !photos.isEmpty)
     }
 
     /// The round button: send, or stop while it answers.
@@ -357,8 +426,9 @@ struct ChatView: View {
             Button {
                 let sent = draft
                 draft = ""
-                chat.send(sent, files: files)
+                chat.send(sent, files: files, photos: chat.sees ? photos : [])
                 files = []
+                photos = []
                 UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
                 // The keyboard may hand back what it was still finishing (a
                 // word it was correcting, dictation) after the box was
@@ -589,6 +659,7 @@ struct ChatView: View {
                 if let line = chat.rewind(to: line) {
                     draft = line.text
                     files = line.files
+                    photos = line.photos
                     typing = true
                 }
             }

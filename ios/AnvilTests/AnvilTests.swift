@@ -1,4 +1,5 @@
 import CryptoKit
+import UIKit
 import XCTest
 @testable import Anvil
 
@@ -198,6 +199,46 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(read, last)
         XCTAssertEqual(read.settings.context, 8192)
         XCTAssertEqual(read.settings.cacheBits, 8)
+    }
+
+    /// A photo is kept smaller, as a JPEG file, and a chat keeps its name:
+    /// what the model reads of it comes from that file.
+    func testAPhotoIsKeptSmallAndItsChatNamesIt() throws {
+        let big = UIGraphicsImageRenderer(size: CGSize(width: 3000, height: 2000)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 3000, height: 2000))
+        }
+        let name = try XCTUnwrap(Photos.keep(big))
+        defer { Photos.forget([name]) }
+        let data = try XCTUnwrap(Photos.data(name))
+        XCTAssertEqual(Array(data.prefix(3)), [0xFF, 0xD8, 0xFF])
+        let kept = try XCTUnwrap(UIImage(data: data))
+        XCTAssertEqual(max(kept.size.width * kept.scale, kept.size.height * kept.scale), Photos.side)
+
+        var mine = ChatSession.Line(role: .user, text: "What is it?")
+        mine.photos = [name]
+        let chat = SavedChat(id: UUID(), title: "Photo", updated: Date(), lines: [mine])
+        let back = try JSONDecoder().decode(SavedChat.self, from: JSONEncoder().encode(chat))
+        XCTAssertEqual(back.lines[0].photos, [name])
+        // Kept before there were photos: none.
+        let old = Data(#"{"id":"\#(UUID().uuidString)","role":"user","text":"Hi"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(ChatSession.Line.self, from: old).photos, [])
+        // The last model as it was kept before: no projector.
+        let before = Data(#"{"file":"a.gguf","name":"A","context":4096,"cacheBits":8}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(LastModel.self, from: before).projector)
+    }
+
+    /// A model loaded without its projector can't see; asking it about a
+    /// photo says why.
+    func testAModelWithoutItsProjectorDoesNotSee() throws {
+        XCTAssertThrowsError(
+            try Model.loadSeeing(
+                path: "/nowhere/model.gguf", settings: LoadSettings(context: 4096, cacheBits: 8),
+                projector: "/nowhere/mmproj.gguf"
+            )
+        )
+        let message = ChatMessage(role: .user, text: "Hi")
+        XCTAssertEqual(message.pictures, [])
     }
 
     /// What the keyboard hands back of a sent message is cleared; what you

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Network
 import Observation
 import SwiftUI
 import UIKit
@@ -24,8 +25,10 @@ final class ComputerSession {
     private(set) var project = ""
     private(set) var turns: [RemoteTurn] = []
     private(set) var waiting: RemoteWaiting?
-    /// The files it changed, to review on the computer.
+    /// The files it changed, to review (`RemoteReviewView`).
     private(set) var changed: [String] = []
+    /// Its changes were applied or discarded: nothing is left to review.
+    private(set) var settled = false
     var error: String?
     private(set) var sending = false
     /// How a new message works there, with Developer mode on there.
@@ -39,11 +42,40 @@ final class ComputerSession {
     private var remote: Remote?
     private var revision: UInt64?
     private var watching: Task<Void, Never>?
+    /// Watches which network the phone is on.
+    private var monitor: NWPathMonitor?
+    /// The network it was on last: its interfaces; empty with none.
+    private var network: String?
 
     private static let account = "computer"
 
     init() {
         computer = Self.load()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let network = path.status == .satisfied
+                ? path.availableInterfaces.map(\.name).joined(separator: ",")
+                : ""
+            Task { @MainActor in
+                self?.networkChanged(to: network)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Anvil network"))
+        self.monitor = monitor
+    }
+
+    /// On another network (Wi-Fi to cellular, another Wi-Fi, Tailscale on or
+    /// off), connections made on the last one hang until they time out: start
+    /// afresh, with the addresses the computer told of, its name on the
+    /// local network among them.
+    private func networkChanged(to network: String) {
+        let before = self.network
+        self.network = network
+        guard let before, before != network, !network.isEmpty else {
+            return
+        }
+        remote = nil
+        resume()
     }
 
     var name: String { about?.computer ?? computer?.name ?? "your computer" }
@@ -202,6 +234,7 @@ final class ComputerSession {
         turns = []
         waiting = nil
         changed = []
+        settled = false
         revision = nil
     }
 
@@ -280,6 +313,46 @@ final class ComputerSession {
         }
     }
 
+    /// What the chat changed on the computer, to review here; or why it
+    /// can't be had.
+    func changes() async -> (RemoteChanges?, String?) {
+        guard let remote = connect(), let chat = chatID else {
+            return (nil, "\(name) isn't connected.")
+        }
+        do {
+            let found = try await Task.detached(priority: .userInitiated) {
+                try remote.changes(chat: chat)
+            }.value
+            return (found, nil)
+        } catch {
+            return (nil, message(error))
+        }
+    }
+
+    /// Applies the chat's changes to its project, or throws them away, as the
+    /// computer's window does: it shows this chat then. Nil when it's done;
+    /// otherwise why not.
+    func settle(apply: Bool) async -> String? {
+        guard let remote = connect(), let chat = chatID else {
+            return "\(name) isn't connected."
+        }
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                if apply {
+                    try remote.apply(chat: chat)
+                } else {
+                    try remote.discard(chat: chat)
+                }
+            }.value
+            settled = true
+            revision = nil
+            watch()
+            return nil
+        } catch {
+            return message(error)
+        }
+    }
+
     /// Follows the chat: each answer waits on the computer until something
     /// changes, half a minute at most. It stops once the chat is done.
     private func watch() {
@@ -326,6 +399,7 @@ final class ComputerSession {
         project = view.project
         waiting = view.waiting
         changed = view.changed
+        settled = view.settled
         revision = view.revision
     }
 
@@ -393,6 +467,8 @@ struct ComputerView: View {
     @State private var draft = ""
     @State private var showingChats = false
     @FocusState private var typing: Bool
+    /// Its changes on screen, to apply or discard.
+    @State private var reviewing = false
 
     private var computer: ComputerSession { library.computer }
 
@@ -414,7 +490,7 @@ struct ComputerView: View {
                         .id(line.id)
                     }
                     waiting
-                    if !computer.changed.isEmpty && !computer.working {
+                    if !computer.changed.isEmpty && !computer.working && !computer.settled {
                         changes
                     }
                 }
@@ -441,6 +517,7 @@ struct ComputerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { buttons }
         .sheet(isPresented: $showingChats) { ComputerChatsView() }
+        .sheet(isPresented: $reviewing) { RemoteReviewView() }
     }
 
     private var welcome: some View {
@@ -496,8 +573,8 @@ struct ComputerView: View {
         }
     }
 
-    /// What it changed: reviewed in the computer's window, where the
-    /// sandbox is.
+    /// What it changed, in its sandbox on the computer: reviewed here or
+    /// there, then applied to the project or thrown away.
     private var changes: some View {
         let count = computer.changed.count
         let files = count == 1 ? computer.changed[0] : "\(count) files"
@@ -510,10 +587,13 @@ struct ComputerView: View {
                     .font(.inter(15, semibold: true))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("Review it on \(computer.name): keep it, or undo any part.")
+                Text("Apply it to the project, or discard it. To undo a part, use \(computer.name).")
                     .font(.inter(13))
                     .foregroundStyle(Anvil.text3)
             }
+            Spacer(minLength: 0)
+            Button("Review") { reviewing = true }
+                .buttonStyle(SecondaryButton())
         }
         .card(padding: 12, radius: 10)
     }
