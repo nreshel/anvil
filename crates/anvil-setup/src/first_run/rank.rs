@@ -15,7 +15,7 @@ const WORKSPACE: u64 = GIB / 2;
 /// Contexts to try, never longer than the model learned. Without a GPU, reading
 /// a longer prompt than `USEFUL` would take minutes; beyond `LONG`, only a model
 /// all on the GPU reads it quickly enough.
-const CONTEXTS: [u32; 6] = [131_072, 65536, LONG, 16384, USEFUL, SMALLEST];
+pub(super) const CONTEXTS: [u32; 6] = [131_072, 65536, LONG, 16384, USEFUL, SMALLEST];
 /// The longest context for a model that isn't all on the GPU.
 const LONG: u32 = 32768;
 /// Scratch space a larger batch takes beside `WORKSPACE`: mostly the logits of
@@ -312,7 +312,7 @@ impl Assessment {
 
     /// What a model must at least have room for here. Only a Mac leaves a
     /// mixture's experts in the file: a phone's system ends an app sooner.
-    fn least(&self, shape: Option<&Shape>) -> Setting {
+    pub(super) fn least(&self, shape: Option<&Shape>) -> Setting {
         let apart = UNIFIED && !self.phone && shape.is_some_and(|shape| shape.expert_share > 0.0);
         Setting {
             apart,
@@ -394,7 +394,7 @@ impl Assessment {
     }
 
     /// The same, with the estimated speed multiplied by `correction`.
-    fn plan_at(
+    pub(super) fn plan_at(
         &self,
         bytes: u64,
         shape: Option<&Shape>,
@@ -428,7 +428,12 @@ impl Assessment {
     }
 
     /// Where a model runs here and how fast, from its size and shape.
-    fn speed(&self, bytes: u64, shape: Option<&Shape>, setting: Setting) -> (Place, f64) {
+    pub(super) fn speed(
+        &self,
+        bytes: u64,
+        shape: Option<&Shape>,
+        setting: Setting,
+    ) -> (Place, f64) {
         let shape = shape.copied().unwrap_or_default();
         let room = self.spare_vram().saturating_sub(setting.beside(&shape)) as f64;
         let bytes = bytes as f64;
@@ -474,7 +479,7 @@ impl Assessment {
     }
 
     /// What this model usually did here, if it ran here.
-    fn measured_speed(&self, model: &Local) -> Option<f64> {
+    pub(super) fn measured_speed(&self, model: &Local) -> Option<f64> {
         let file = model.path.file_name()?.to_str()?;
         self.measured.get(file).copied()
     }

@@ -109,6 +109,12 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
 6. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
    temporary file with Anvil's own tools.
 
+**Tuning → Adjust…** shows how setup runs its models: the context, the cache's precision
+(16, 8 or 4 bits), the larger prompt batch and, on a Mac, a mixture's experts left in the
+file. Beside them are where the model would run, about how fast, and the memory it would take
+on this computer as it is now. A choice that doesn't fit says so and can't be saved; setup's
+own choice is a click away. Saving rewrites setup's file and the model loads with it next.
+
 Below it, **Downloaded models** lists what setup downloaded into its folder
 (`~/.anvil/model-setup/models`): each model's size and parts, how fast it ran here, the profile
 that uses it, and downloads that never finished. The trash button deletes one, after asking;

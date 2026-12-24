@@ -92,7 +92,7 @@ perplexity check of a downloaded file against its published numbers.
 | --- | --- | --- |
 | **Threads on hybrid CPUs**: `--threads` = performance cores only | Intel 12th gen+ and Apple chips slow down when llama.cpp also uses efficiency cores. | S |
 | **Split K/V cache types** (K in 8 bits, V in 4) | K is more sensitive than V. This needs a llama.cpp built with `GGML_CUDA_FA_ALL_QUANTS`; Anvil pins the release in `runtimes.json`, so check it there first. | S |
-| **A "Tuning" panel** in Settings → Models | Show the chosen context, cache, batch, quantization and placement, with the estimated memory for each, and let the user override them. LEARNING.md already notes this as your idea. | M |
+| **A "Tuning" panel** in Settings → Models (started) | Done: setup's models show their context, cache, batch and placement with the estimated memory and speed, and can be changed with a fit check. Still to do: choosing another quantization (that means a download), and the iPhone app. | M |
 | **Re-tune on change** | When free memory, the GPU or the driver changes, offer to tune again instead of failing to load. Reuse `Assessment::plan` with the new numbers. | M |
 | **Measure two candidates** instead of one | Today setup estimates speed and only measures the winner. For the top two settings, time a short reply (with `--cache-ram`, a reload is quick) and keep the faster one. | M |
 | **Expert placement on discrete GPUs** (`--n-cpu-moe N`) | `--fit` already moves experts to RAM first. Compare its choice with an explicit N on a 8–12 GB card running a 30B MoE, and add the knob only if it's faster. | S |
@@ -199,7 +199,8 @@ delete, Measure on the iPhone, plugin servers that stay running, and the project
 4. **Remote mode's rough edges**: reconnect after the phone sleeps or changes network, find
    the computer on the network, and review its changes on the phone.
 5. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
-   tuning visible and keep a hot phone or a laptop on battery responsive.
+   tuning visible and keep a hot phone or a laptop on battery responsive. The panel is
+   started on the desktop (Settings → Models → Tuning).
 6. **The rest of the model manager**: "update" when the list has a newer file, and "a better
    model for your computer is out".
 7. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.

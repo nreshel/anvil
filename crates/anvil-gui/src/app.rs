@@ -21,6 +21,7 @@ mod plugins;
 mod remote;
 mod talk;
 mod thinking;
+mod tuning;
 mod web;
 mod workspace;
 
@@ -273,6 +274,8 @@ pub struct App {
     deleting_model: Option<anvil_setup::first_run::Kept>,
     /// Why the last one couldn't be deleted.
     kept_error: Option<String>,
+    /// Settings → Models → Tuning, while it's open.
+    tuning: Option<tuning::Tuning>,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -432,6 +435,7 @@ impl App {
             kept_models: None,
             deleting_model: None,
             kept_error: None,
+            tuning: None,
             config,
             config_error,
             config_path_missing,
@@ -1424,6 +1428,7 @@ impl eframe::App for App {
         self.restore_dialog(&ctx);
         self.delete_dialog(&ctx);
         self.delete_model_dialog(&ctx);
+        self.tuning_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);

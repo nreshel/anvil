@@ -408,6 +408,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tree-sitter",
  "vt100",
