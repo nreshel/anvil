@@ -278,9 +278,17 @@ The agent writes a short plan, then takes one action per step: a tool call, `don
 After every edit the `verify_command` runs (default `cargo check --quiet`), and `done` is
 only accepted once it passes. Every step is printed; an edit always shows its diff.
 
+In the window, a task in a sandbox checks its edits even without a verify command: Anvil
+uses the project's own quick check, if its tool is installed. That's `cargo check` for a
+`Cargo.toml` (with the project's build, so the sandbox doesn't build every dependency
+again), `go vet` for a `go.mod`, and `ruff` for a Python project, kept to what breaks code
+(syntax errors and names that don't exist), not style. If it can't run at all, the task
+goes on unchecked and says so. Yours, or anvil.toml's, always comes first; `none` in
+Settings → Verify command turns checking off.
+
 A failed check doesn't go back to the model as raw output. Anvil picks out the problems
-itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, and the
-`file:line:col: error:` form of most compilers) and sends a short numbered list, each with
+itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, `go vet`
+and Go's compiler, ruff, and the `file:line:col: error:` form of most compilers) and sends a short numbered list, each with
 its file, line and line of code. Output it doesn't recognise goes back as its last 40
 lines. When the check fails `max_fix_attempts` times in a row without fewer problems, the
 agent stops and asks whether to let the model keep trying. To see what the model would

@@ -39,7 +39,9 @@ allowed_commands = [
     "cargo check", "cargo test", "cargo build", "cargo fmt", "cargo clippy",
     "git status", "git diff", "git log", "ls", "pwd",
 ]
-verify_command = "cargo check --quiet"
+# Run after each edit; a failure goes back to the model. Empty: each project's own
+# quick check (cargo check, go vet or ruff, if installed), in a sandbox.
+verify_command = ""
 
 [sandbox]
 enabled = true
