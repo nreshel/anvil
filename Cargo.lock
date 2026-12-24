@@ -417,6 +417,7 @@ dependencies = [
 name = "anvil-llm"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "reqwest",
  "schemars",
  "serde",

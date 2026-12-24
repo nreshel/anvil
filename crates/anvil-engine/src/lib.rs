@@ -58,6 +58,10 @@ pub struct Settings {
     pub experts_in_file: bool,
     /// Threads for the processor's part. `None`: llama.cpp decides.
     pub threads: Option<u32>,
+    /// The file that lets the model see pictures (its projector, mmproj).
+    /// It's loaded with the first picture, so a chat in words doesn't take
+    /// its memory. Without it the model reads text only.
+    pub projector: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -69,6 +73,7 @@ impl Default for Settings {
             gpu_layers: None,
             experts_in_file: false,
             threads: None,
+            projector: None,
         }
     }
 }
@@ -99,6 +104,8 @@ pub struct ModelInfo {
     pub name: Option<String>,
     /// Its chat template (Jinja): what it says about thinking.
     pub template: Option<String>,
+    /// It can see pictures: it has its projector. Loaded with the first one.
+    pub sees: bool,
 }
 
 /// llama.cpp is set up once per process.
@@ -171,6 +178,10 @@ impl LocalEngine {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::channel();
         let shared = Arc::clone(&model);
+        let sees = settings
+            .projector
+            .as_ref()
+            .is_some_and(|file| file.is_file());
         let settings = settings.clone();
         let answer_now = AnswerNow::default();
         let asked = answer_now.clone();
@@ -189,6 +200,7 @@ impl LocalEngine {
                 .chat_template(None)
                 .ok()
                 .and_then(|template| template.to_string().ok()),
+            sees,
         };
         Ok(Self {
             jobs,

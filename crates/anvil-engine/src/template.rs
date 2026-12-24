@@ -26,6 +26,10 @@ pub(crate) struct Template {
     eos: String,
     /// The tokenizer puts BOS first itself: the template's mustn't double it.
     adds_bos: bool,
+    /// It reads a message's content only as parts (`[{"type": "text", ...}]`),
+    /// as templates of models that see often do. llama-server finds this the
+    /// same way.
+    typed: bool,
 }
 
 impl Template {
@@ -35,12 +39,25 @@ impl Template {
                 tracing::warn!(%error, "the chat template can't be run here: llama.cpp's own is used");
             })
             .ok();
-        Self {
+        let mut template = Self {
             jinja,
             bos,
             eos,
             adds_bos,
+            typed: false,
+        };
+        let probe = "anvil-probe-8b1e";
+        let says = |template: &Self| {
+            let said = [("user", probe.to_owned())];
+            template
+                .render(&said, None)
+                .is_some_and(|prompt| prompt.contains(probe))
+        };
+        if !says(&template) {
+            template.typed = true;
+            template.typed = says(&template);
         }
+        template
     }
 
     /// The prompt for `messages`, ending where the model's answer starts.
@@ -50,7 +67,14 @@ impl Template {
         let jinja = self.jinja.as_ref()?;
         let messages: Vec<Value> = messages
             .iter()
-            .map(|(role, content)| context! { role => *role, content => content.as_str() })
+            .map(|(role, content)| {
+                if self.typed {
+                    let parts = [context! { type => "text", text => content.as_str() }];
+                    context! { role => *role, content => parts }
+                } else {
+                    context! { role => *role, content => content.as_str() }
+                }
+            })
             .collect();
         let values = context! {
             messages => messages,
@@ -307,6 +331,29 @@ mod tests {
         let prompt = qwen3().render(&messages, None).unwrap();
         assert!(prompt.contains("<|im_start|>assistant\nHello!<|im_end|>"));
         assert!(!prompt.contains("Greet back"));
+    }
+
+    #[test]
+    fn a_template_that_reads_only_parts_gets_parts() {
+        // SmolVLM's.
+        let source = "<|im_start|>{% for message in messages %}{{message['role'] | capitalize}}\
+            {% if message['content'][0]['type'] == 'image' %}{{':'}}{% else %}{{': '}}{% endif %}\
+            {% for line in message['content'] %}{% if line['type'] == 'text' %}{{line['text']}}\
+            {% elif line['type'] == 'image' %}{{ '<image>' }}{% endif %}{% endfor %}\
+            <end_of_utterance>\n{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}";
+        let template = Template::new(source, String::new(), String::new(), false);
+        let messages = said(&[("user", "<__media__>\nWhat is it?")]);
+        assert_eq!(
+            template.render(&messages, None).unwrap(),
+            "<|im_start|>User: <__media__>\nWhat is it?<end_of_utterance>\nAssistant:"
+        );
+        // One that reads text is given text.
+        assert!(
+            qwen3()
+                .render(&messages, None)
+                .unwrap()
+                .contains("user\n<__media__>")
+        );
     }
 
     #[test]
