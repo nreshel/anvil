@@ -156,8 +156,7 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         let batch = setting.big_batch.then_some(rank::BIG_BATCH);
         (profile.batch_size, profile.ubatch_size) = (batch, batch);
     }
-    // Rounded up to a tenth, so the file is pleasant to read.
-    profile.min_free_ram_gb = Some((ram_needed as f64 / GIB as f64 * 10.0).ceil() / 10.0);
+    profile.min_free_ram_gb = Some(rounded_gb(ram_needed));
     profile
 }
 
@@ -266,7 +265,17 @@ pub(super) fn configuration(
     for profile in config.profiles.values_mut() {
         profile.base_url.clone_from(&url);
     }
-    // Both models share these limits, so the smaller context sets them.
+    limits(&mut config);
+    Ok(config)
+}
+
+/// RAM in GB rounded up to a tenth, so the file is pleasant to read.
+pub(super) fn rounded_gb(bytes: u64) -> f64 {
+    (bytes as f64 / GIB as f64 * 10.0).ceil() / 10.0
+}
+
+/// The limits both models share: the smaller context sets them.
+pub(super) fn limits(config: &mut Config) {
     let smallest = config.profiles.values().filter_map(|p| p.ctx_size).min();
     let smallest = smallest.unwrap_or(rank::SMALLEST);
     config.agent.reply_max_tokens = (smallest / 4).clamp(1024, 4096);
@@ -279,7 +288,6 @@ pub(super) fn configuration(
         everyday: Purpose::Chat.key().into(),
         coding: Purpose::Coding.key().into(),
     });
-    Ok(config)
 }
 
 /// Writes the settings file in one step, so a crash leaves the old one whole.

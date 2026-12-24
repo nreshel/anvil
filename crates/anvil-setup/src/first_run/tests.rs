@@ -1309,3 +1309,70 @@ fn the_tuned_cache_and_batch_reach_llama_server() {
         assert_eq!(Kv::from_cache_type(kv.cache_type()), kv);
     }
 }
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_setting_you_choose_is_estimated_and_saved_with_its_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let scan = fixture(root);
+    let model = local(root, "qwen-7b", 4.4);
+    let candidate = Candidate::Existing(model.clone());
+
+    // What setup chose fits, on the card.
+    let chosen = scan.best_setting(&candidate, Purpose::Coding);
+    assert_eq!(chosen.ctx, 32768);
+    let estimate = scan.estimate(&candidate, chosen);
+    assert!(estimate.fits);
+    assert_eq!(estimate.place, Place::Gpu);
+    assert!(estimate.gpu > model.bytes, "{estimate:?}");
+    // The model learned 32K at most, so that's the longest offered.
+    assert_eq!(scan.contexts(&candidate), [32768, 16384, 8192, 4096]);
+    assert!(scan.can_batch());
+    assert!(!scan.can_keep_apart(&candidate));
+
+    // A longer cache than the card holds spills into RAM and goes slower.
+    let mut big = fixture(root);
+    big.vram = 5 * GIB;
+    let tight = big.estimate(&candidate, chosen);
+    assert!(
+        tight.place != Place::Gpu && tight.speed < estimate.speed,
+        "{tight:?}"
+    );
+    let smaller = Setting {
+        kv: Kv::Q4,
+        ..chosen
+    };
+    assert!(big.estimate(&candidate, smaller).ram < tight.ram);
+    // With too little RAM, it doesn't fit.
+    let mut short = fixture(root);
+    short.available = 2 * GIB;
+    assert!(!short.estimate(&candidate, chosen).fits);
+
+    // Saved: the profile says it, and both models' limits follow the context.
+    let made = profile(&model, Trial::Automatic(chosen), Purpose::Coding, GIB);
+    let config = configuration(
+        root,
+        &server(Path::new("llama-server")),
+        made,
+        Purpose::Coding,
+    );
+    save(root, &config.unwrap()).unwrap();
+    let mine = Setting {
+        ctx: 8192,
+        kv: Kv::Q8,
+        apart: false,
+        big_batch: true,
+    };
+    let path = tuning::tune(&scan, Purpose::Coding, mine).unwrap();
+    let config = Config::load(&path).unwrap();
+    let profile = &config.profiles["local-coding"];
+    assert_eq!(tuning::setting_of(profile), Some(mine));
+    assert_eq!(profile.cache_type_v.as_deref(), Some("q8_0"));
+    assert_eq!(profile.batch_size, Some(2048));
+    assert_eq!(config.context.budget_tokens, 6144);
+    assert!(profile.min_free_ram_gb.unwrap() > 0.0);
+    // Setup has no everyday model here.
+    let error = tuning::tune(&scan, Purpose::Chat, mine).unwrap_err();
+    assert!(error.to_string().contains("no General chat"), "{error}");
+}
