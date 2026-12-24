@@ -38,6 +38,17 @@ enum Device {
         return "Anvil \(version) (\(build))"
     }
 
+    /// How warm it is: iOS slows a hot device down.
+    static var heat: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: "cool"
+        case .fair: "warm"
+        case .serious: "hot"
+        case .critical: "very hot"
+        @unknown default: "unknown"
+        }
+    }
+
     static func info(folder: URL) -> DeviceInfo {
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
         let free = try? folder.resourceValues(forKeys: keys).volumeAvailableCapacityForImportantUsage

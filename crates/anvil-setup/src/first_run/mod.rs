@@ -9,6 +9,7 @@ mod computer;
 #[cfg(test)]
 mod device_tests;
 mod failures;
+mod footprints;
 mod gguf;
 #[cfg(feature = "desktop")]
 mod install;
@@ -28,6 +29,7 @@ use anyhow::{Context, Result, ensure};
 #[cfg(feature = "desktop")]
 pub use computer::{free_disk, has_model, home};
 pub use failures::note_check;
+pub use footprints::record_footprint;
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};
 #[cfg(feature = "desktop")]
@@ -324,6 +326,9 @@ pub struct Assessment {
     measured: BTreeMap<String, f64>,
     /// How much faster than estimated other models ran here.
     correction: f64,
+    /// What llama.cpp took beside the model and its cache, as a phone
+    /// measured it (`footprints`). None: not measured, so `overhead` assumes.
+    measured_overhead: Option<u64>,
     /// The models that failed their check here (`failures`).
     failed: Vec<failures::Failure>,
     /// A phone's llama.cpp, which is in its app (`Device::engine`).
@@ -434,6 +439,7 @@ impl Assessment {
             ram_speed,
             measured: BTreeMap::new(),
             correction: 1.0,
+            measured_overhead: None,
             failed: failures::read(&root),
             engine: device.engine,
             disk: device.disk,

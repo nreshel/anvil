@@ -109,6 +109,9 @@ struct ModelsView: View {
         .refreshable {
             await library.retune()
         }
+        .sheet(item: $library.measured) { measured in
+            MeasuredView(measured: measured)
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { picked in
             guard case .success(let files) = picked, !files.isEmpty else {
                 return
@@ -119,6 +122,52 @@ struct ModelsView: View {
                 all = true
             }
         }
+    }
+}
+
+/// What Measure found: memory and speed, to read and to share.
+struct MeasuredView: View {
+    @Environment(\.dismiss) private var dismiss
+    let measured: Measured
+
+    var body: some View {
+        let r = measured.result
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(measured.name).font(.inter(20, semibold: true))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Fact(name: "Memory taken", value: r.memoryTaken.map(\.bytes) ?? "Can't be read here")
+                        Fact(name: "Reading a prompt", value: Self.rate(r.promptTokensPerSecond))
+                        Fact(name: "Writing", value: Self.rate(r.tokensPerSecond))
+                        Fact(name: "Loading", value: String(format: "%.1f s", r.loadSeconds))
+                        Fact(name: "Context", value: "\(r.context / 1024)K, \(r.cacheBits)-bit cache")
+                        Fact(name: "Heat", value: measured.heat)
+                    }
+                    .card(padding: 14, radius: 10)
+                    Text("Anvil now uses this to choose models for this device: their speed, "
+                        + "and the memory they take beside their file.")
+                        .font(.inter(14))
+                        .foregroundStyle(Anvil.text2)
+                    ShareLink(item: measured.report) {
+                        Label("Share the results", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(SecondaryButton())
+                }
+                .padding(18)
+            }
+            .background(Anvil.bg)
+            .foregroundStyle(Anvil.text)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    static func rate(_ tokensPerSecond: Double?) -> String {
+        tokensPerSecond.map { String(format: "%.0f tokens/s", $0) } ?? "Not measured"
     }
 }
 
@@ -225,6 +274,15 @@ struct ModelRow: View {
                 Button("Cancel") { library.stopChecking() }
                     .buttonStyle(SecondaryButton())
             }
+        } else if library.measuring == model.name {
+            // Loading it, reading a long prompt, and writing a reply.
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Measuring memory and speed…").font(.inter(14)).foregroundStyle(Anvil.text2)
+                Spacer()
+                Button("Cancel") { library.stopMeasuring() }
+                    .buttonStyle(SecondaryButton())
+            }
         } else if library.loading == model.name {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
@@ -234,7 +292,10 @@ struct ModelRow: View {
             HStack {
                 Button("Use") { Task { await library.load(model, checking: true) } }
                     .buttonStyle(PrimaryButton())
-                    .disabled(model.problem != nil || library.loading != nil)
+                    .disabled(model.problem != nil || library.loading != nil || library.measuring != nil)
+                Button("Measure") { Task { await library.measureModel(model) } }
+                    .buttonStyle(SecondaryButton())
+                    .disabled(model.problem != nil || library.loading != nil || library.measuring != nil)
                 Spacer()
                 Button("Delete", role: .destructive) { Task { await library.delete(model) } }
                     .buttonStyle(.plain)

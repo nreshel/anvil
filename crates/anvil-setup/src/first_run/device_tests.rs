@@ -150,3 +150,52 @@ fn a_phone_remembers_a_model_that_failed_until_another_app_runs_it() {
     let after = scan();
     assert!(!after.failed(&here(&after), Purpose::Chat));
 }
+
+#[test]
+fn what_a_phone_measured_corrects_what_llama_cpp_takes_beside_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    fs::create_dir_all(&models).unwrap();
+    let path = models.join("qwen-7b.gguf");
+    fs::write(
+        &path,
+        gguf::tests::header("qwen2", "", gguf::tests::QWEN_7B),
+    )
+    .unwrap();
+    let scan = || phone(dir.path(), 12 * GIB, 8 * GIB);
+    let before = scan();
+    let assumed = before.overhead();
+    let model = &before.local[0];
+    let setting = Setting {
+        ctx: 8192,
+        kv: Kv::Q8,
+        apart: false,
+        big_batch: false,
+    };
+    let expected = model.bytes + setting.beside(model.about.shape.as_ref().unwrap());
+    let here = Candidate::Existing(model.clone());
+    let needed = before.ram_for(here.bytes(), here.shape(), setting);
+
+    // Less than the model itself: the system didn't count its file, so this
+    // says nothing.
+    record_footprint(dir.path(), &path, 8192, 8, model.bytes / 2).unwrap();
+    assert_eq!(scan().overhead(), assumed);
+
+    // llama.cpp took 1.5 GiB beside the model and its cache, twice.
+    for _ in 0..2 {
+        record_footprint(dir.path(), &path, 8192, 8, expected + 3 * GIB / 2).unwrap();
+    }
+    let after = scan();
+    assert_eq!(after.overhead(), 3 * GIB / 2);
+    let here = Candidate::Existing(after.local[0].clone());
+    assert_eq!(
+        after.ram_for(here.bytes(), here.shape(), setting),
+        needed - assumed + 3 * GIB / 2
+    );
+
+    // However far off a measurement is, the amount stays sensible.
+    for _ in 0..5 {
+        record_footprint(dir.path(), &path, 8192, 8, expected + 40 * GIB).unwrap();
+    }
+    assert_eq!(scan().overhead(), footprints::MOST);
+}
