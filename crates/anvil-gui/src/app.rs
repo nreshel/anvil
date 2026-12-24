@@ -46,7 +46,7 @@ use crate::attachments::Attachments;
 use crate::changes::{Finished, Request};
 use crate::models::{self, Models, Offers, State};
 use crate::palette::{Command, Palette};
-use crate::status::{Gpu, ServerMemory};
+use crate::status::{Gpu, Power, ServerMemory};
 use crate::task::{Always, SavedChat, Task, Turn};
 use crate::thread::Item;
 use crate::{demo, theme};
@@ -144,6 +144,8 @@ pub struct Prefs {
     pub remember: bool,
     /// Your phone may use Anvil here.
     pub remote: remote::Preferences,
+    /// On battery, models think as little as they allow.
+    pub save_battery: bool,
 }
 
 fn remember_by_default() -> bool {
@@ -181,6 +183,7 @@ impl Default for Prefs {
             developer: false,
             remember: true,
             remote: Default::default(),
+            save_battery: true,
         }
     }
 }
@@ -322,6 +325,8 @@ pub struct App {
     gpu: Gpu,
     /// The model server's RAM, for the status bar where the GPU's isn't known.
     server_memory: Option<ServerMemory>,
+    /// Whether this computer runs on its battery.
+    power: Power,
     /// Phones using Anvil here.
     remote: remote::Remote,
 }
@@ -476,6 +481,7 @@ impl App {
             offers,
             gpu: Gpu::watch(ctx),
             server_memory,
+            power: Power::watch(ctx),
             remote: remote::Remote::new(),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
@@ -912,6 +918,7 @@ impl App {
         // only known once the run has started: see `prepare`.
         let (mut prefs, roles, offers) = (self.prefs.clone(), self.roles(), self.offers.clone());
         prefs.mode = mode;
+        let save_battery = self.saving_battery();
         let pick = match models::pick(config, prefs.profile.as_deref()) {
             // Everyday questions get the everyday model.
             Pick::Auto if prefs.mode == Mode::Chat || !prefs.developer => Pick::Everyday,
@@ -960,7 +967,15 @@ impl App {
                 let levels = &offer.thinking.levels;
                 levels.iter().any(|level| level == "off")
             });
+            let offer = known.clone();
             thinking::apply(&mut settings, (name, profile), &prefs.thinking, known).await;
+            if save_battery {
+                let offer = match offer {
+                    Some(offer) => Some(offer),
+                    None => anvil_setup::thinking::offer(profile).await,
+                };
+                anvil_setup::thinking::think_least(&mut settings, profile, offer.as_ref());
+            }
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
@@ -1102,6 +1117,12 @@ impl App {
             }
             _ => models.load(&name),
         }
+    }
+
+    /// Tasks think as little as their model allows now: on battery, unless
+    /// you switched that off.
+    pub(super) fn saving_battery(&self) -> bool {
+        self.prefs.save_battery && self.power.battery().is_some()
     }
 
     /// Applies the current chat's changes, yours included. Unsaved edits

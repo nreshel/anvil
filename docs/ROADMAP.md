@@ -97,7 +97,7 @@ perplexity check of a downloaded file against its published numbers.
 | **Measure two candidates** instead of one | Today setup estimates speed and only measures the winner. For the top two settings, time a short reply (with `--cache-ram`, a reload is quick) and keep the faster one. | M |
 | **Expert placement on discrete GPUs** (`--n-cpu-moe N`) | `--fit` already moves experts to RAM first. Compare its choice with an explicit N on a 8–12 GB card running a 30B MoE, and add the knob only if it's faster. | S |
 | **Draft-model speculative decoding** | The same idea as MTP, for models without it: a 0.5–1.5B model from the same family drafts tokens. List entries would gain a `draft` like `mtp_file`. | M |
-| **Laptop and phone profiles** | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). | M |
+| **Laptop and phone profiles** (started) | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). Started: on battery, a laptop's models think as little as they allow (`anvil-setup/src/power.rs`, `thinking::think_least`), with a note in the status bar and a switch in Settings. Still to do: a smaller quantization or a shorter context on battery, which means a second setup profile and a reload. | M |
 | **Long-context quality check** | Since contexts up to 128K are now offered, add an eval task that needs something from far back in the context, run it with a Q4 cache, and adjust `Kv::loss` from the result. | S |
 
 ## Mobile: iOS and Android

@@ -1498,3 +1498,38 @@ fn a_downloaded_model_is_deleted_from_settings_after_you_say_yes() {
     assert!(harness.query_by_label("Delete tiny-model").is_none());
     assert!(harness.query_by_label("Delete big.gguf.1.part").is_some());
 }
+
+#[test]
+fn on_battery_the_status_bar_says_models_think_less_unless_you_switched_it_off() {
+    let project = tempfile::tempdir().unwrap();
+    let mut harness = demo(project.path());
+    let battery = anvil_setup::power::Battery {
+        percent: Some(54),
+        saver: false,
+    };
+    harness.state_mut().power = crate::status::Power::fixed(Some(battery));
+    frames(&mut harness, 3);
+    assert!(harness.state().saving_battery());
+    assert!(
+        harness
+            .query_by_label("On battery: thinking less")
+            .is_some()
+    );
+    harness.state_mut().prefs.save_battery = false;
+    frames(&mut harness, 3);
+    assert!(
+        harness
+            .query_by_label("On battery: thinking less")
+            .is_none()
+    );
+    // Plugged in: nothing to save.
+    harness.state_mut().prefs.save_battery = true;
+    harness.state_mut().power = crate::status::Power::fixed(None);
+    frames(&mut harness, 3);
+    assert!(!harness.state().saving_battery());
+    assert!(
+        harness
+            .query_by_label("On battery: thinking less")
+            .is_none()
+    );
+}

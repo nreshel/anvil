@@ -97,6 +97,50 @@ impl ServerMemory {
     }
 }
 
+/// Whether this computer runs on its battery, every 30 seconds.
+pub struct Power {
+    battery: Arc<Mutex<Option<anvil_setup::power::Battery>>>,
+}
+
+impl Power {
+    pub fn watch(ctx: &egui::Context) -> Self {
+        let battery = Arc::new(Mutex::new(anvil_setup::power::on_battery()));
+        // Weak: once the window is gone, so is the watcher.
+        let (seen, ctx) = (Arc::downgrade(&battery), ctx.clone());
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(30));
+                let now = anvil_setup::power::on_battery();
+                let Some(seen) = seen.upgrade() else {
+                    return;
+                };
+                let before = std::mem::replace(&mut *lock(&seen), now);
+                // Only plugging in or out is worth a frame, and Low Power Mode.
+                let state = |battery: Option<anvil_setup::power::Battery>| {
+                    battery.map(|battery| battery.saver)
+                };
+                if state(before) != state(now) {
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Self { battery }
+    }
+
+    /// The battery, while it runs on it.
+    pub fn battery(&self) -> Option<anvil_setup::power::Battery> {
+        *lock(&self.battery)
+    }
+
+    /// Always this, for tests.
+    #[cfg(test)]
+    pub fn fixed(battery: Option<anvil_setup::power::Battery>) -> Self {
+        Self {
+            battery: Arc::new(Mutex::new(battery)),
+        }
+    }
+}
+
 /// "5123, 16311" (the first GPU's line) → (5123, 16311).
 pub fn parse_memory(text: &str) -> Option<(u32, u32)> {
     let line = text.lines().next()?;
