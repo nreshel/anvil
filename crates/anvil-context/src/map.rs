@@ -26,9 +26,16 @@ use crate::tokens::TokenCounts;
 /// shouldn't spend the whole map on them.
 const MAX_PACKAGES: usize = 40;
 
-const HEADER: &str = "Repo map: the project's packages, and the definitions most likely to \
-matter for this task, with their line numbers when the task started. Bodies are left out; \
-read_file shows them.";
+const HEADER: &str = "Repo map: the project's packages, and its most used definitions, with \
+their line numbers when the task started. Bodies are left out; read_file shows them.";
+
+/// Before the definitions that matter most for this task, and aren't above.
+const FOR_TASK: &str = "For this task, also:";
+
+/// The share of the map's budget for the part that's the same for every task.
+/// That part comes first in the prompt, so llama-server keeps it cached from
+/// one task to the next; only what follows it is read again.
+const GENERAL_SHARE: f64 = 0.75;
 
 /// Settings for [`RepoMap::scan`], from anvil.toml.
 #[derive(Debug, Clone)]
@@ -39,12 +46,15 @@ pub struct MapSettings {
     pub max_signature_chars: usize,
 }
 
-/// Everything the map could show, ranked for one task.
+/// Everything the map could show, ranked for one task, and for none.
 #[derive(Debug, Default)]
 pub struct RepoMap {
     packages: Vec<String>,
     files: Vec<FileSymbols>,
+    /// For this task.
     ranked: Vec<Scored>,
+    /// By use alone: the same for every task, until the files change.
+    general: Vec<Scored>,
 }
 
 /// The map as it goes into the prompt, and numbers about it.
@@ -98,10 +108,12 @@ impl RepoMap {
             }
         }
         let ranked = rank(&files, task);
+        let general = rank(&files, "");
         Self {
             packages,
             files,
             ranked,
+            general,
         }
     }
 
@@ -110,31 +122,72 @@ impl RepoMap {
         self.ranked.len()
     }
 
-    /// The map with the `top` best definitions (and the `impl`s or classes
-    /// they sit in, so a method never shows up without its owner).
-    pub fn render(&self, top: usize) -> String {
-        let top = top.min(self.ranked.len());
-        let mut chosen: HashSet<(usize, usize)> = HashSet::new();
-        // Files in the order of their best definition.
-        let mut file_order: Vec<usize> = Vec::new();
-        for scored in &self.ranked[..top] {
-            if !file_order.contains(&scored.file) {
-                file_order.push(scored.file);
-            }
-            // The definition and every one it sits in.
-            let defs = &self.files[scored.file].defs;
-            let mut current = Some(scored.def);
-            while let Some(index) = current {
-                chosen.insert((scored.file, index));
-                current = defs[index].parent;
-            }
-        }
+    /// The map with the `general` most used definitions, then the `task` best
+    /// for this task that aren't among them (and the `impl`s or classes they
+    /// sit in, so a method never shows up without its owner).
+    ///
+    /// Everything up to the task's part depends only on the project's files,
+    /// never on the task: two tasks' prompts start the same.
+    pub fn render(&self, general: usize, task: usize) -> String {
+        self.rendered(general, task).0
+    }
 
+    /// The map, and how many definitions it shows.
+    fn rendered(&self, general: usize, task: usize) -> (String, usize) {
         let mut out = String::from(HEADER);
         if !self.packages.is_empty() {
             out.push_str("\n\nPackages:");
             for package in &self.packages {
                 out.push_str(&format!("\n- {package}"));
+            }
+        }
+        let general = &self.general[..general.min(self.general.len())];
+        let mut shown = HashSet::new();
+        self.section(&mut out, general, &mut shown);
+        let before = shown.len();
+        let mut part = String::new();
+        let extra: Vec<Scored> = self
+            .ranked
+            .iter()
+            .filter(|scored| !shown.contains(&(scored.file, scored.def)))
+            .take(task)
+            .copied()
+            .collect();
+        self.section(&mut part, &extra, &mut shown);
+        if shown.len() > before {
+            out.push_str(&format!("\n\n{FOR_TASK}"));
+            out.push_str(&part);
+        }
+        let hidden = self.total().saturating_sub(shown.len());
+        if hidden > 0 {
+            let what = if hidden == 1 {
+                "definition"
+            } else {
+                "definitions"
+            };
+            out.push_str(&format!(
+                "\n\n({hidden} more {what} not shown; search finds them.)"
+            ));
+        }
+        (out, shown.len())
+    }
+
+    /// `picks` and the definitions they sit in, by file, in the order of each
+    /// file's best pick. Leaves out what `shown` has, and adds what it shows.
+    fn section(&self, out: &mut String, picks: &[Scored], shown: &mut HashSet<(usize, usize)>) {
+        let mut chosen: HashSet<(usize, usize)> = HashSet::new();
+        let mut file_order: Vec<usize> = Vec::new();
+        for scored in picks {
+            if !file_order.contains(&scored.file) {
+                file_order.push(scored.file);
+            }
+            let defs = &self.files[scored.file].defs;
+            let mut current = Some(scored.def);
+            while let Some(index) = current {
+                if !shown.contains(&(scored.file, index)) {
+                    chosen.insert((scored.file, index));
+                }
+                current = defs[index].parent;
             }
         }
         for &file_index in &file_order {
@@ -147,23 +200,13 @@ impl RepoMap {
                 }
             }
         }
-        let hidden = self.total().saturating_sub(chosen.len());
-        if hidden > 0 {
-            let what = if hidden == 1 {
-                "definition"
-            } else {
-                "definitions"
-            };
-            out.push_str(&format!(
-                "\n\n({hidden} more {what} not shown; search finds them.)"
-            ));
-        }
-        out
+        shown.extend(chosen);
     }
 
-    /// The biggest map that fits in `budget` tokens. Binary search on how
-    /// many definitions to show: each try renders the map and counts it, so a
-    /// map of 1000 definitions takes about 11 counts, not 1000.
+    /// The biggest map that fits in `budget` tokens: three quarters for the
+    /// part every task shares, the rest for this task's. Binary search on
+    /// how many definitions to show: each try renders the map and counts it,
+    /// so a map of 1000 definitions takes about 11 counts, not 1000.
     pub async fn fit<B: Backend>(
         &self,
         budget: usize,
@@ -178,28 +221,66 @@ impl RepoMap {
         if budget == 0 || (total == 0 && self.packages.is_empty()) {
             return empty;
         }
-        // Small projects fit whole: one count. (Checking this first also
-        // matters because the "N more not shown" line appears only below
-        // `total`, so one definition less can be longer than all of them.)
-        let everything = self.render(total);
+        // Small projects fit whole: one count, and the same for every task.
+        // (Checking this first also matters because the "N more not shown"
+        // line appears only below `total`, so one definition less can be
+        // longer than all of them.)
+        let everything = self.render(total, 0);
         if counts.count(backend, &everything).await <= budget {
             return self.fitted(everything, total, counts, backend).await;
         }
-        if counts.count(backend, &self.render(0)).await > budget {
+        if counts.count(backend, &self.render(0, 0)).await > budget {
             return empty; // not even the packages fit
         }
-        // Invariant: `low` definitions fit; more than `high` don't.
-        let (mut low, mut high) = (0, total - 1);
+        let general_budget = (budget as f64 * GENERAL_SHARE) as usize;
+        let general = self
+            .most(
+                total - 1,
+                budget,
+                counts,
+                backend,
+                |n| self.render(n, 0),
+                general_budget,
+            )
+            .await;
+        let task = self
+            .most(
+                total - general,
+                budget,
+                counts,
+                backend,
+                |n| self.render(general, n),
+                budget,
+            )
+            .await;
+        let (text, shown) = self.rendered(general, task);
+        self.fitted(text, shown, counts, backend).await
+    }
+
+    /// The most `n` up to `high` whose `render(n)` fits in `limit` tokens
+    /// (at most `budget`). 0 if none does.
+    async fn most<B: Backend>(
+        &self,
+        high: usize,
+        budget: usize,
+        counts: &mut TokenCounts,
+        backend: &B,
+        render: impl Fn(usize) -> String,
+        limit: usize,
+    ) -> usize {
+        let limit = limit.min(budget);
+        // Invariant: `low` fit (0 is assumed to); more than `high` don't.
+        let (mut low, mut high) = (0, high);
         while low < high {
             // Round up, or `low = middle` could loop forever.
             let middle = (low + high).div_ceil(2);
-            if counts.count(backend, &self.render(middle)).await <= budget {
+            if counts.count(backend, &render(middle)).await <= limit {
                 low = middle;
             } else {
                 high = middle - 1;
             }
         }
-        self.fitted(self.render(low), low, counts, backend).await
+        low
     }
 
     async fn fitted<B: Backend>(
@@ -276,7 +357,7 @@ mod tests {
     fn the_map_shows_packages_and_ranked_definitions() {
         let dir = project();
         let map = RepoMap::scan(dir.path(), "parse_config is wrong", &settings());
-        let text = map.render(1);
+        let text = map.render(0, 1);
         assert!(text.starts_with(HEADER), "{text}");
         assert!(
             text.contains(
@@ -289,7 +370,7 @@ mod tests {
         // The best definition, with the impl it sits in. Nothing else.
         assert!(
             text.contains(
-                "crates/config/src/lib.rs\n  5: impl Config\n  6:   pub fn parse_config(text: &str) -> Config\n\n"
+                "For this task, also:\n\ncrates/config/src/lib.rs\n  5: impl Config\n  6:   pub fn parse_config(text: &str) -> Config\n\n"
             ),
             "{text}"
         );
@@ -309,7 +390,7 @@ mod tests {
         let backend = FakeBackend::new(Mode::PerChar); // 1 token = 1 character
         let mut counts = TokenCounts::new();
 
-        let everything = map.render(map.total());
+        let everything = map.render(map.total(), 0);
         let all = map
             .fit(everything.chars().count(), &mut counts, &backend)
             .await;
@@ -322,7 +403,7 @@ mod tests {
         let less = map.fit(budget, &mut counts, &backend).await;
         assert!(less.shown < 5 && less.shown > 0, "{less:?}");
         assert!(less.tokens <= budget);
-        assert_eq!(less.text, map.render(less.shown));
+        assert!(less.text.starts_with(HEADER), "{}", less.text);
 
         // Too small for even the header: no map at all, rather than half of one.
         let none = map.fit(10, &mut counts, &backend).await;
@@ -333,9 +414,43 @@ mod tests {
     #[test]
     fn the_same_project_and_task_give_the_same_map() {
         let dir = project();
-        let first = RepoMap::scan(dir.path(), "app", &settings()).render(3);
-        let second = RepoMap::scan(dir.path(), "app", &settings()).render(3);
+        let first = RepoMap::scan(dir.path(), "app", &settings()).render(2, 3);
+        let second = RepoMap::scan(dir.path(), "app", &settings()).render(2, 3);
         assert_eq!(first, second);
+    }
+
+    /// The map's start doesn't depend on the task, so llama-server keeps it
+    /// cached from one task to the next; the task's part comes after it.
+    #[tokio::test]
+    async fn two_tasks_maps_start_the_same() {
+        let dir = project();
+        let backend = FakeBackend::new(Mode::PerChar);
+        let mut counts = TokenCounts::new();
+        let fit = |task: &str| RepoMap::scan(dir.path(), task, &settings());
+        let (a, b) = (fit("parse_config is wrong"), fit("main should print"));
+        let whole = a.render(a.total(), 0).chars().count();
+        let a = a.fit(whole - 1, &mut counts, &backend).await;
+        let b = b.fit(whole - 1, &mut counts, &backend).await;
+        let shared = |text: &str| text.split(FOR_TASK).next().unwrap_or(text).to_owned();
+        assert!(
+            a.text.contains(FOR_TASK) && b.text.contains(FOR_TASK),
+            "{}\n---\n{}",
+            a.text,
+            b.text
+        );
+        assert_eq!(shared(&a.text), shared(&b.text));
+        assert_ne!(a.text, b.text);
+        // Each task's own best is shown, in its part.
+        assert!(a.text.contains("parse_config"), "{}", a.text);
+        assert!(
+            b.text.split(FOR_TASK).nth(1).unwrap().contains("fn main"),
+            "{}",
+            b.text
+        );
+        // A project that fits whole is the same map for every task.
+        let all = fit("anything").fit(whole, &mut counts, &backend).await;
+        assert!(!all.text.contains(FOR_TASK));
+        assert_eq!(all.shown, all.total);
     }
 
     #[test]
@@ -349,7 +464,7 @@ mod tests {
         let map = RepoMap::scan(dir.path(), "", &small);
         assert_eq!(map.total(), 1);
         assert!(
-            map.render(1)
+            map.render(1, 0)
                 .contains("crates/app/src/main.rs\n  3: fn main()")
         );
     }

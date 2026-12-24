@@ -111,6 +111,10 @@ allowed_commands = [
 # (cargo check, go vet or ruff, if installed); elsewhere, no check. Override with
 # `anvil run --verify "<command>"`.
 verify_command = "cargo check --quiet"
+# After each edit, the errors the file's language server finds, with their lines:
+# rust-analyzer, pyright or typescript-language-server, where it's installed.
+# It starts at the first edit of a file in its language and stops with the task.
+diagnostics = true
 
 [sandbox]
 # A sandbox per task (Milestone 7): `anvil run` works in a git worktree of your
