@@ -617,13 +617,17 @@ impl App {
             }
         });
         divider(ui);
+        // Without one of yours, Anvil's choice for the project, in a sandbox.
         let default = defaults
             .map(|(_, verify)| verify.as_str())
             .filter(|verify| !verify.is_empty())
-            .unwrap_or("none");
-        let help = "Run after each edit; the model fixes what fails.";
+            .map_or_else(
+                || AUTOMATIC.to_string(),
+                |verify| format!("anvil.toml: {verify}"),
+            );
+        let help = "After each edit; the model fixes what fails. none: off";
         setting(ui, "Verify command", help, |ui| {
-            let hint = RichText::new(format!("anvil.toml: {default}")).color(t.text_3);
+            let hint = RichText::new(default).color(t.text_3);
             ui.add(
                 TextEdit::singleline(&mut prefs.verify)
                     .hint_text(hint)
@@ -641,6 +645,9 @@ impl App {
         ui.add_space(14.0);
     }
 }
+
+/// What an empty Verify command means without one in anvil.toml.
+const AUTOMATIC: &str = "The project's own";
 
 /// The commands you said always to allow, each with a way to take it back.
 fn commands_that_never_ask(ui: &mut Ui, always: &mut Vec<String>) {

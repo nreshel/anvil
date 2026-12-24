@@ -975,6 +975,10 @@ impl App {
             let events = kept_models::timed(events, profile, anvil_setup::first_run::home().ok());
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
+            let root = with
+                .as_ref()
+                .map_or_else(|| source.clone(), Sandbox::project);
+            choose_check(&mut settings, &prefs, &source, &root);
             let known = offers.of(name);
             let stops_thinking = known.as_ref().is_some_and(|offer| {
                 let levels = &offer.thinking.levels;
@@ -1513,6 +1517,32 @@ impl eframe::App for App {
     }
 }
 
+/// "none" or "off" in Settings → Verify command: no check after edits, not
+/// even one Anvil would choose.
+fn no_check(verify: &str) -> bool {
+    ["none", "off"]
+        .iter()
+        .any(|word| verify.eq_ignore_ascii_case(word))
+}
+
+/// Without a check of yours, the project's own quick one (`quick_check`):
+/// only in a sandbox, where it runs without asking you, as edits do.
+fn choose_check(settings: &mut Settings, prefs: &Prefs, project: &Path, root: &Path) {
+    if settings.verify_command.is_none()
+        && settings.approval == Approval::Auto
+        && !no_check(prefs.verify.trim())
+        && let Some(found) = anvil_agent::quick_check(project, root)
+    {
+        tracing::info!(
+            command = found.command,
+            because = found.because,
+            "check after edits"
+        );
+        settings.verify_command = Some(found.command);
+        settings.verify_automatic = true;
+    }
+}
+
 /// The agent's settings for a task: anvil.toml's, with the window's on top.
 fn task_settings(
     config: &Config,
@@ -1524,8 +1554,11 @@ fn task_settings(
     if let Some(steps) = prefs.max_steps {
         settings.max_steps = steps;
     }
-    if !prefs.verify.trim().is_empty() {
-        settings.verify_command = Some(prefs.verify.trim().to_string());
+    let verify = prefs.verify.trim();
+    if no_check(verify) {
+        settings.verify_command = None;
+    } else if !verify.is_empty() {
+        settings.verify_command = Some(verify.to_string());
     }
     settings.approval = match (prefs.mode, sandboxed) {
         (Mode::Chat | Mode::Ask, _) => Approval::ReadOnly,
@@ -1656,6 +1689,41 @@ mod tests {
         let mut text = "look at @src/ma".to_string();
         complete(&mut text, "src/main.rs");
         assert_eq!(text, "look at @src/main.rs ");
+    }
+
+    /// Your check, or anvil.toml's, always wins; without one, a sandboxed
+    /// task checks with the project's own; "none" turns checking off.
+    #[test]
+    fn a_task_checks_with_the_project_s_own_unless_you_chose() {
+        let text = include_str!("../../../anvil.toml");
+        let config = Config::from_toml(text, Path::new(".")).unwrap();
+        let profile = config.profiles.values().next().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("Cargo.toml"), "[package]").unwrap();
+        let installed = anvil_agent::quick_check(project.path(), project.path()).is_some();
+        let check = |verify: &str, sandboxed: bool| {
+            let prefs = Prefs {
+                mode: Mode::Auto,
+                verify: verify.into(),
+                ..Prefs::default()
+            };
+            let mut settings = task_settings(&config, profile, &prefs, sandboxed).unwrap();
+            settings.verify_command = settings
+                .verify_command
+                .filter(|_| !verify.is_empty() || !sandboxed);
+            choose_check(&mut settings, &prefs, project.path(), project.path());
+            (settings.verify_command, settings.verify_automatic)
+        };
+        // anvil.toml's (this repository's has one) is cleared above to act as
+        // a config without one.
+        let automatic = installed.then(|| "cargo check --quiet".to_string());
+        assert_eq!(check("", true), (automatic.clone(), installed));
+        assert_eq!(check("make test", true), (Some("make test".into()), false));
+        assert_eq!(check("none", true), (None, false));
+        assert_eq!(check("Off", true), (None, false));
+        // Without a sandbox every command asks first: Anvil adds none.
+        let toml = config.agent.verify_command.trim().to_string();
+        assert_eq!(check("", false), (Some(toml), false));
     }
 
     #[test]

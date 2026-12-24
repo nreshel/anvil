@@ -13,7 +13,8 @@
 //! ```
 //!
 //! It knows rustc and cargo test, pytest and Python tracebacks, TypeScript's
-//! tsc, and the `file:line:col: error:` form most other compilers use. Output
+//! tsc, `go vet` and Go's compiler, ruff, and the `file:line:col: error:` form
+//! most other compilers use. Output
 //! it doesn't recognise goes back as it is, cut to its last lines: a check
 //! never fails *silently* because the parser didn't understand it.
 
@@ -80,6 +81,11 @@ struct Patterns {
     tsc_pretty: Regex,
     /// `main.c:3:5: error: ...` (gcc, clang, and many others)
     generic: Regex,
+    /// `./main.go:5:2: undefined: x` (go vet, go build)
+    go: Regex,
+    /// `app.py:3:7: F821 Undefined name `x`` and
+    /// `app.py:5:1: invalid-syntax: unexpected EOF while parsing`
+    ruff: Regex,
     /// `exit code 101`, from run_command's output.
     exit_code: Regex,
 }
@@ -103,6 +109,8 @@ impl Patterns {
             tsc: Regex::new(r"^(.+?)\((\d+),\d+\): error (TS\d+): (.+)$")?,
             tsc_pretty: Regex::new(r"^(.+?):(\d+):\d+ - error (TS\d+): (.+)$")?,
             generic: Regex::new(r"^(.+?):(\d+):\d+: (?:fatal )?error: (.+)$")?,
+            go: Regex::new(r"^(?:vet: )?(?:\./)?(\S+\.go):(\d+):\d+: (.+)$")?,
+            ruff: Regex::new(r"^(?:\./)?(\S+\.pyi?):(\d+):\d+: (.+)$")?,
             exit_code: Regex::new(r"(?m)^exit code (-?\d+)$")?,
         })
     }
@@ -213,6 +221,13 @@ pub fn problems(output: &str) -> Vec<Problem> {
                 Some(c[1].to_string()),
                 c[2].parse().ok(),
                 message,
+            );
+        } else if let Some(c) = p.go.captures(line).or_else(|| p.ruff.captures(line)) {
+            push(
+                &mut found,
+                Some(c[1].to_string()),
+                c[2].parse().ok(),
+                c[3].to_string(),
             );
         }
     }
@@ -612,5 +627,43 @@ main.c:3:5: error: expected ';' before 'return'";
             condensed.text
         );
         assert!(condensed.text.ends_with("line 60"));
+    }
+
+    #[test]
+    fn go_and_ruff_problems_are_read() {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(
+            project.path().join("main.go"),
+            "package main\n\nfunc main() {\n\tx()\n}\n",
+        )
+        .unwrap();
+        let output = "# example\nvet: ./main.go:4:2: undefined: x\nexit code 1";
+        let condensed = condense("go vet ./...", output, project.path(), 8);
+        assert_eq!(condensed.count, 1, "{}", condensed.text);
+        assert!(
+            condensed.text.contains("1. main.go:4: undefined: x"),
+            "{}",
+            condensed.text
+        );
+
+        std::fs::write(project.path().join("app.py"), "print(y)\n").unwrap();
+        let output = "app.py:1:7: F821 Undefined name `y`\n\
+                      ./b.py:5:1: invalid-syntax: unexpected EOF while parsing\nexit code 1";
+        let condensed = condense("ruff check .", output, project.path(), 8);
+        assert_eq!(condensed.count, 2, "{}", condensed.text);
+        assert!(
+            condensed
+                .text
+                .contains("2. b.py:5: invalid-syntax: unexpected EOF"),
+            "{}",
+            condensed.text
+        );
+        assert!(
+            condensed
+                .text
+                .contains("1. app.py:1: F821 Undefined name `y`\n     1\tprint(y)"),
+            "{}",
+            condensed.text
+        );
     }
 }
