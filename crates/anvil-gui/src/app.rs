@@ -22,6 +22,7 @@ mod plugins;
 mod remote;
 mod talk;
 mod thinking;
+mod tuning;
 mod web;
 mod workspace;
 
@@ -281,6 +282,8 @@ pub struct App {
     model_news: Option<model_news::ModelNews>,
     /// A newer model file downloading in place of one you have.
     updating: Option<model_news::Updating>,
+    /// Settings → Models → Tuning, while it's open.
+    tuning: Option<tuning::Tuning>,
     /// Settings → Models: the models elsewhere on this computer.
     elsewhere: Option<kept_models::Elsewhere>,
     config: Option<(Config, PathBuf)>,
@@ -446,6 +449,7 @@ impl App {
             kept_error: None,
             model_news: None,
             updating: None,
+            tuning: None,
             elsewhere: None,
             config,
             config_error,
@@ -1489,6 +1493,7 @@ impl eframe::App for App {
         self.delete_dialog(&ctx);
         self.delete_model_dialog(&ctx);
         self.poll_model_news();
+        self.tuning_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);

@@ -23,6 +23,8 @@ mod speeds;
 #[cfg(test)]
 #[cfg(feature = "desktop")]
 mod tests;
+#[cfg(feature = "desktop")]
+mod tuning;
 
 use anvil_config::Profile;
 #[cfg(feature = "desktop")]
@@ -47,6 +49,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
+pub use tuning::{Estimate, setting_of, tune};
 pub const GIB: u64 = 1 << 30;
 
 /// Apple silicon, and phones: the GPU uses the same memory as everything else.
@@ -487,7 +491,7 @@ impl Assessment {
 
     /// RAM to keep free, for other programs to grow. A little more than the test
     /// after loading insists on (`probe::TIGHT`). On a phone, for the app itself.
-    fn reserve(&self) -> u64 {
+    pub(super) fn reserve(&self) -> u64 {
         if self.phone {
             GIB / 2
         } else {
@@ -496,18 +500,18 @@ impl Assessment {
     }
 
     /// True where the GPU shares the memory of everything else.
-    fn unified(&self) -> bool {
+    pub(super) fn unified(&self) -> bool {
         UNIFIED || self.phone
     }
 
     /// RAM a model may use.
-    fn spare_ram(&self) -> u64 {
+    pub(super) fn spare_ram(&self) -> u64 {
         self.available.saturating_sub(self.reserve())
     }
 
     /// Graphics memory a model may use, with some left for the screen and
     /// other programs. 0 where the GPU shares the computer's RAM.
-    fn spare_vram(&self) -> u64 {
+    pub(super) fn spare_vram(&self) -> u64 {
         if self.unified() {
             0
         } else {

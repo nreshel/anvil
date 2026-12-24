@@ -446,6 +446,9 @@ impl App {
             });
             divider(ui);
         }
+        if sets_up {
+            self.tuning_settings(ui, ctx);
+        }
         if self.models_root.is_some() {
             self.check_model_news(ctx);
             self.better_models_settings(ui, ctx);
