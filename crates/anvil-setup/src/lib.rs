@@ -8,6 +8,7 @@
 //! Without the `desktop` feature only the model list and the tuner are left
 //! (`first_run`), for a phone: there the model runs inside the app.
 
+pub mod cores;
 pub mod first_run;
 #[cfg(feature = "desktop")]
 pub mod models;

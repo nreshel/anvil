@@ -302,6 +302,11 @@ pub fn server_command(
         add("--spec-draft-n-max", Some(tokens.to_string()));
         add("--model-draft", file.map(|file| file.display().to_string()));
     }
+    // The fast cores only, where llama.cpp would use the slow ones too.
+    let cores = crate::cores::performance_cores();
+    if let Some(threads) = crate::cores::threads_argument(&server.extra_args, cores) {
+        args.extend(threads);
+    }
     args.extend(server.extra_args.split_whitespace().map(str::to_string));
     Ok((server.binary.clone(), args))
 }
