@@ -287,6 +287,7 @@ struct ChatView: View {
 
     private var bottom: some View {
         VStack(spacing: 6) {
+            ReadingBar()
             if chat.developer && chat.mode != .chat && chat.project == nil {
                 Button("Works in Scratch · open a project", systemImage: "folder.badge.plus") {
                     showingProjects = true
@@ -306,7 +307,6 @@ struct ChatView: View {
                     typing = true
                 }
             }
-            ReadingBar()
             composer
             statusLine
         }
