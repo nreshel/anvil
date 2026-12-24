@@ -16,6 +16,7 @@ mod files;
 mod github;
 mod kept_models;
 mod layout;
+mod model_news;
 mod model_setup;
 mod plugins;
 mod remote;
@@ -277,6 +278,10 @@ pub struct App {
     deleting_model: Option<anvil_setup::first_run::Kept>,
     /// Why the last one couldn't be deleted.
     kept_error: Option<String>,
+    /// What today's model list has that's new here.
+    model_news: Option<model_news::ModelNews>,
+    /// A newer model file downloading in place of one you have.
+    updating: Option<model_news::Updating>,
     /// Settings → Models → Tuning, while it's open.
     tuning: Option<tuning::Tuning>,
     /// Settings → Models: the models elsewhere on this computer.
@@ -442,6 +447,8 @@ impl App {
             kept_models: None,
             deleting_model: None,
             kept_error: None,
+            model_news: None,
+            updating: None,
             tuning: None,
             elsewhere: None,
             config,
@@ -1485,6 +1492,7 @@ impl eframe::App for App {
         self.restore_dialog(&ctx);
         self.delete_dialog(&ctx);
         self.delete_model_dialog(&ctx);
+        self.poll_model_news();
         self.tuning_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);

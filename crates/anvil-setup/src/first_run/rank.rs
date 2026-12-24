@@ -69,7 +69,7 @@ pub struct Outlook {
     pub measured: bool,
     /// How to run it.
     pub setting: Setting,
-    score: f64,
+    pub(super) score: f64,
 }
 
 /// What setup decides about running a model. llama.cpp divides it between GPU

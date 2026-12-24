@@ -26,7 +26,7 @@ enum Event {
 }
 
 pub(super) struct Setup {
-    purpose: Purpose,
+    pub(super) purpose: Purpose,
     scan: Option<Arc<Assessment>>,
     choices: Vec<Candidate>,
     /// A better model, and how much memory it lacks.
@@ -45,6 +45,8 @@ pub(super) struct Setup {
     freeing: Option<Vec<(OpenApp, bool)>>,
     /// Go there after the rescan.
     free_next: bool,
+    /// The model to select once the list is there: a better one that's out.
+    pub(super) prefer: Option<String>,
 }
 
 impl Drop for Setup {
@@ -265,6 +267,7 @@ impl App {
             downloaded: None,
             freeing: None,
             free_next: false,
+            prefer: None,
         });
     }
 
@@ -276,6 +279,13 @@ impl App {
             match event {
                 Event::Scanned(Ok(scan)) => {
                     setup.choose_from(&scan);
+                    // A better model that's out, as Settings said.
+                    if let Some(name) = setup.prefer.take() {
+                        let same = |c: &Candidate| !c.existing() && c.name() == name;
+                        if let Some(index) = setup.choices.iter().position(same) {
+                            setup.selected = index;
+                        }
+                    }
                     // After a download and a rescan, go on with that model.
                     if let Some(file) = setup.downloaded.take() {
                         let same = |c: &Candidate| matches!(c, Candidate::Existing(model) if model.path == file);

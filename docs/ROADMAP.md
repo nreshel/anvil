@@ -163,7 +163,7 @@ Next:
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
-| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
+| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Done since: **Update** when the list has a newer version of a downloaded file, and "a better model is out" (clearly better, by the tuner's 15-point margin, and runs here now) with **Set it up…**, both from today's list when Settings opens (`first_run/news.rs`). | S |
 | **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
 | **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
 | **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |
@@ -204,8 +204,8 @@ model's projector file).
    on the fast cores only.
    A hot phone, or one in Low Power Mode, now replies shorter and thinks less.
    The panel is started on the desktop (Settings → Models → Tuning).
-5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
-   model for your computer is out".
+5. **The rest of the model manager** (done, to be tried on a computer): "update" when the
+   list has a newer file, and "a better model for your computer is out".
 6. **Developer mode quality** (started): a language server's diagnostics after edits (a
    quick check already runs) and keeping the project's prompt cached.
 7. **Voice**, then **your documents**.
