@@ -152,6 +152,14 @@ pub struct AgentConfig {
     /// Checks the work after each edit and before "done". Empty: no check.
     #[serde(default)]
     pub verify_command: String,
+    /// After each edit, the errors the language's server finds in the file
+    /// (rust-analyzer, pyright, typescript-language-server), where it's installed.
+    #[serde(default = "yes")]
+    pub diagnostics: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// `[sandbox]`: a git worktree per task (Milestone 7).

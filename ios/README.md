@@ -50,6 +50,10 @@ What the app does, as Anvil does on a computer:
   by *Thinking…*, ends it straight away.
 - **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
   shows it for models that ran, and corrects its estimates for the others with it.
+- **Heat and Low Power Mode**: when iOS says the device is hot, or Low Power Mode is on,
+  answers in words are kept shorter (512 tokens, or 256 when very hot) and the model thinks as
+  little as it allows, until it cools down or Low Power Mode is off. A line above the message
+  box says so. A task's steps keep their length, since they write files.
 - **Measure**: on the Models screen, *Measure* by a model you have loads it, reads a long
   prompt and writes a reply, then shows what that took: memory, reading and writing speed,
   loading time and how warm the device was. *Share the results* sends them as text. The

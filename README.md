@@ -115,6 +115,12 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
 6. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
    temporary file with Anvil's own tools.
 
+**Tuning → Adjust…** shows how setup runs its models: the context, the cache's precision
+(16, 8 or 4 bits), the larger prompt batch and, on a Mac, a mixture's experts left in the
+file. Beside them are where the model would run, about how fast, and the memory it would take
+on this computer as it is now. A choice that doesn't fit says so and can't be saved; setup's
+own choice is a click away. Saving rewrites setup's file and the model loads with it next.
+
 Below it, **Downloaded models** lists what setup downloaded into its folder
 (`~/.anvil/model-setup/models`): each model's size and parts, how fast it ran here, the profile
 that uses it, and downloads that never finished. A model's projector (the file that lets it see
@@ -124,7 +130,11 @@ uses can't be deleted until you set up another. **Elsewhere on this computer** l
 Ollama, LM Studio and Hugging Face keep, and the files your settings name, with **Show** to find
 them: they're theirs to delete. The speed of each reply is kept
 (`~/.anvil/model-setup/speeds.json`, the latest 100), and setup's estimates for this computer
-learn from it. While a model runs, the status bar shows its
+learn from it. When Settings opens, Anvil looks at today's model list (once an hour at most). A
+downloaded model whose file the list has in a newer version gets an **Update** button: the
+new file downloads beside it and replaces it once it's whole and checked. If a model clearly
+better than setup's is out for this computer, **A better model is out** names it, and **Set
+it up…** opens setup with it chosen. While a model runs, the status bar shows its
 speed, how much came from the cache and how full the context is, with the graphics card's
 memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
 
@@ -292,6 +302,21 @@ again), `go vet` for a `go.mod`, and `ruff` for a Python project, kept to what b
 (syntax errors and names that don't exist), not style. If it can't run at all, the task
 goes on unchecked and says so. Yours, or anvil.toml's, always comes first; `none` in
 Settings → Verify command turns checking off.
+
+Before any check, if the file's language server is installed (rust-analyzer, pyright or
+basedpyright, typescript-language-server), the edit's result says the errors it finds in the
+file, each with its line of code: a quicker and more precise signal than a whole build.
+Errors that only say a package isn't installed (an import it can't find) are left out: a
+sandbox has no `node_modules` or virtual environment, and the edit didn't cause them. The
+server starts at the task's first edit of a file in its language and stops with the task;
+rust-analyzer's own `cargo check` is off, so it doesn't wait on the verify command's.
+`[agent] diagnostics = false` turns this off.
+
+Each task's prompt starts the same: the system prompt, then the repo map's part that's ranked
+by how widely each definition is used, which changes only when the files do. The definitions
+the task's own words point to follow in a short "For this task" part. llama-server keeps the
+shared start cached from one task to the next, so only what follows it is read again, and it
+starts with `--cache-reuse 256` to reuse matching pieces after the first difference too.
 
 A failed check doesn't go back to the model as raw output. Anvil picks out the problems
 itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, `go vet`

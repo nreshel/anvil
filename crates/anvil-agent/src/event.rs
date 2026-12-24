@@ -117,7 +117,8 @@ pub enum AgentEvent {
     /// A snapshot of the sandbox was saved after step `step` (Milestone 7):
     /// these files changed. That step can now be undone on its own.
     Saved { step: u32, files: Vec<String> },
-    /// The verify command ran.
+    /// A check ran: the verify command, or a language server's diagnostics
+    /// after an edit (`command` is then the server's name).
     Verified {
         command: String,
         passed: bool,

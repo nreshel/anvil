@@ -17,6 +17,7 @@
 mod action;
 mod agent;
 mod check;
+mod diagnostics;
 mod event;
 mod extras;
 pub mod helpers;

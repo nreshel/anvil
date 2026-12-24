@@ -1309,3 +1309,111 @@ fn the_tuned_cache_and_batch_reach_llama_server() {
         assert_eq!(Kv::from_cache_type(kv.cache_type()), kv);
     }
 }
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_newer_file_and_a_clearly_better_model_are_news() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut scan = fixture(root);
+    // Setup downloaded the small one; the list's is 1.2 GiB now, not 1.1.
+    let models = root.join("models");
+    fs::create_dir_all(&models).unwrap();
+    let mut small = local(&models, "Small 2B-Q4_K_M", 1.1);
+    scan.local.push(small.clone());
+    let updates = scan.updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].file, small.path);
+    assert_eq!(updates[0].newer.file_name(), Some("Small 2B-Q4_K_M.gguf"));
+    assert!(updates[0].newer.bytes() > updates[0].bytes);
+    // The same file: nothing new. One of yours elsewhere isn't setup's.
+    small.bytes = scan.updates()[0].newer.bytes();
+    scan.local = vec![small.clone()];
+    assert!(scan.updates().is_empty());
+    let mut yours = local(root, "Small 2B-Q4_K_M", 1.1);
+    yours.path = root.join("elsewhere/Small 2B-Q4_K_M.gguf");
+    scan.local = vec![yours];
+    assert!(scan.updates().is_empty());
+
+    // Against the small one, a larger model in the list is clearly better
+    // here: the mixture of experts, with its experts in RAM.
+    scan.local = vec![small.clone()];
+    let better = scan.better_than(&small.path, Purpose::Coding).unwrap();
+    assert!(better.name().starts_with("Mixture"), "{}", better.name());
+    assert!(!better.existing());
+    // Not a model that isn't here, nor when it's the best already.
+    assert!(
+        scan.better_than(&root.join("gone.gguf"), Purpose::Coding)
+            .is_none()
+    );
+    scan.list
+        .models
+        .retain(|model| model.name.starts_with("Small"));
+    assert!(scan.better_than(&small.path, Purpose::Coding).is_none());
+}
+
+#[test]
+fn a_setting_you_choose_is_estimated_and_saved_with_its_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let scan = fixture(root);
+    let model = local(root, "qwen-7b", 4.4);
+    let candidate = Candidate::Existing(model.clone());
+
+    // What setup chose fits, on the card.
+    let chosen = scan.best_setting(&candidate, Purpose::Coding);
+    assert_eq!(chosen.ctx, 32768);
+    let estimate = scan.estimate(&candidate, chosen);
+    assert!(estimate.fits);
+    assert_eq!(estimate.place, Place::Gpu);
+    assert!(estimate.gpu > model.bytes, "{estimate:?}");
+    // The model learned 32K at most, so that's the longest offered.
+    assert_eq!(scan.contexts(&candidate), [32768, 16384, 8192, 4096]);
+    assert!(scan.can_batch());
+    assert!(!scan.can_keep_apart(&candidate));
+
+    // A longer cache than the card holds spills into RAM and goes slower.
+    let mut big = fixture(root);
+    big.vram = 5 * GIB;
+    let tight = big.estimate(&candidate, chosen);
+    assert!(
+        tight.place != Place::Gpu && tight.speed < estimate.speed,
+        "{tight:?}"
+    );
+    let smaller = Setting {
+        kv: Kv::Q4,
+        ..chosen
+    };
+    assert!(big.estimate(&candidate, smaller).ram < tight.ram);
+    // With too little RAM, it doesn't fit.
+    let mut short = fixture(root);
+    short.available = 2 * GIB;
+    assert!(!short.estimate(&candidate, chosen).fits);
+
+    // Saved: the profile says it, and both models' limits follow the context.
+    let made = profile(&model, Trial::Automatic(chosen), Purpose::Coding, GIB);
+    let config = configuration(
+        root,
+        &server(Path::new("llama-server")),
+        made,
+        Purpose::Coding,
+    );
+    save(root, &config.unwrap()).unwrap();
+    let mine = Setting {
+        ctx: 8192,
+        kv: Kv::Q8,
+        apart: false,
+        big_batch: true,
+    };
+    let path = tuning::tune(&scan, Purpose::Coding, mine).unwrap();
+    let config = Config::load(&path).unwrap();
+    let profile = &config.profiles["local-coding"];
+    assert_eq!(tuning::setting_of(profile), Some(mine));
+    assert_eq!(profile.cache_type_v.as_deref(), Some("q8_0"));
+    assert_eq!(profile.batch_size, Some(2048));
+    assert_eq!(config.context.budget_tokens, 6144);
+    assert!(profile.min_free_ram_gb.unwrap() > 0.0);
+    // Setup has no everyday model here.
+    let error = tuning::tune(&scan, Purpose::Chat, mine).unwrap_err();
+    assert!(error.to_string().contains("no General chat"), "{error}");
+}

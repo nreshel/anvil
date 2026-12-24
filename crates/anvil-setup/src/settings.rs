@@ -175,6 +175,7 @@ pub fn agent_settings(
             fix: profile.fix_reasoning_effort.clone(),
         },
         write_answer: true,
+        diagnostics: agent.diagnostics,
     })
 }
 
@@ -312,8 +313,26 @@ pub fn server_command(
     if let Some(threads) = crate::cores::threads_argument(&server.extra_args, cores) {
         args.extend(threads);
     }
+    // A task's prompt starts as the last one did (system prompt, repo map),
+    // and `cache_prompt` reuses that much. After the first difference, this
+    // reuses pieces of 256 tokens or more that match further on, moved into
+    // place, instead of reading them again.
+    if !mentions(&server.extra_args, "--cache-reuse") {
+        args.extend(["--cache-reuse".into(), CACHE_REUSE.to_string()]);
+    }
     args.extend(server.extra_args.split_whitespace().map(str::to_string));
     Ok((server.binary.clone(), args))
+}
+
+/// The smallest matching piece of a prompt that llama-server moves into place
+/// rather than reads again, in tokens.
+const CACHE_REUSE: u32 = 256;
+
+/// Whether `extra_args` sets `flag` itself (`--flag 1` or `--flag=1`).
+fn mentions(extra_args: &str, flag: &str) -> bool {
+    extra_args
+        .split_whitespace()
+        .any(|word| word == flag || word.starts_with(&format!("{flag}=")))
 }
 
 #[cfg(test)]
@@ -390,7 +409,26 @@ cache_type_k = "q8_0"
         );
         // Settings the profile leaves out aren't passed at all.
         assert!(!line.contains("--n-gpu-layers"), "{line}");
-        assert!(line.ends_with("--metrics --no-webui"), "{line}");
+        assert!(
+            line.ends_with("--cache-reuse 256 --metrics --no-webui"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_prompt_is_reused_in_pieces_unless_your_arguments_say_otherwise() {
+        let mut config = Config::from_toml(CONFIG, std::path::Path::new(".")).unwrap();
+        let line = |config: &Config| {
+            let (name, profile) = config.profile(None).unwrap();
+            server_command(config, name, profile).unwrap().1.join(" ")
+        };
+        assert_eq!(line(&config).matches("--cache-reuse").count(), 1);
+        for yours in ["--cache-reuse 64", "--cache-reuse=0"] {
+            config.server.extra_args = yours.into();
+            let line = line(&config);
+            assert_eq!(line.matches("--cache-reuse").count(), 1, "{line}");
+            assert!(line.ends_with(yours), "{line}");
+        }
     }
 
     #[test]

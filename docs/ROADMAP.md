@@ -92,7 +92,7 @@ perplexity check of a downloaded file against its published numbers.
 | --- | --- | --- |
 | **Threads on hybrid CPUs**: `--threads` = performance cores only (done, to be measured) | Intel 12th gen+ and Apple chips slow down when llama.cpp also uses efficiency cores. Done (`anvil-setup/src/cores.rs`): on macOS, iOS and Windows, llama-server gets `--threads` with the fast cores' count unless `extra_args` sets one, and the phone app uses them too; llama.cpp already does this itself on Linux. Still to do: time it with a model partly on the processor (or with experts in the file). | S |
 | **Split K/V cache types** (K in 8 bits, V in 4) | K is more sensitive than V. This needs a llama.cpp built with `GGML_CUDA_FA_ALL_QUANTS`; Anvil pins the release in `runtimes.json`, so check it there first. | S |
-| **A "Tuning" panel** in Settings → Models | Show the chosen context, cache, batch, quantization and placement, with the estimated memory for each, and let the user override them. LEARNING.md already notes this as your idea. | M |
+| **A "Tuning" panel** in Settings → Models (started) | Done: setup's models show their context, cache, batch and placement with the estimated memory and speed, and can be changed with a fit check. Still to do: choosing another quantization (that means a download), and the iPhone app. | M |
 | **Re-tune on change** | When free memory, the GPU or the driver changes, offer to tune again instead of failing to load. Reuse `Assessment::plan` with the new numbers. | M |
 | **Measure two candidates** instead of one | Today setup estimates speed and only measures the winner. For the top two settings, time a short reply (with `--cache-ram`, a reload is quick) and keep the faster one. | M |
 | **Expert placement on discrete GPUs** (`--n-cpu-moe N`) | `--fit` already moves experts to RAM first. Compare its choice with an explicit N on a 8–12 GB card running a 30B MoE, and add the knob only if it's faster. | S |
@@ -153,7 +153,7 @@ Next:
 | Run it on real iPhones | **Started**: *Measure* on the Models screen records memory and speed, and the tuner's phone overhead follows what it measured. Still to do: run it on 6, 8 and 12 GB phones and fold the shared results into the defaults; ship llama.cpp's Metal shaders built (a `.metallib`) to end the first-launch wait | S |
 | Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
-| Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
+| Heat and battery | **Started**: when the phone is hot (iOS's `.serious` or `.critical`) or in Low Power Mode, replies are capped at 512 tokens (256 when very hot) and the model thinks as little as it allows, with a note above the message box (`anvil-mobile/src/easing.rs`). Still to do: a smaller model or a shorter context when hot, and laptops on battery | S |
 
 ## Features for everyday use
 
@@ -164,7 +164,7 @@ Next:
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Make plugins and bundles in the chat**, on the computer and the phone | Say what you want and the model makes it. **Started**: asked for a plugin, it writes one, shows you all of it, and adds it once you agree; then it adds the other parts one at a time (more skills, `/commands`, instructions for every message, the tools of a suggested server that needs no key), and it changes one you have, showing the lines that differ (`add_plugin`, `read_plugin`, `change_plugin`): in Agent and Auto, and in the everyday chat. Still to do: the same in Developer mode's Chat and Ask, which now can't; suggested servers that need a key or a folder, with a form for them in the chat; removing a part by asking; and sharing one as a file, from the phone to the computer and back. | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
-| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
+| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Done since: **Update** when the list has a newer version of a downloaded file, and "a better model is out" (clearly better, by the tuner's 15-point margin, and runs here now) with **Set it up…**, both from today's list when Settings opens (`first_run/news.rs`). | S |
 | **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
 | **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
 | **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |
@@ -173,13 +173,13 @@ Next:
 
 | Feature | Why | Size |
 | --- | --- | --- |
-| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. **Started**: without a verify command of yours, a sandboxed task checks each edit with the project's own quick check (`cargo check` sharing the project's build, `go vet`, `ruff` for errors only), and the problems go back to the model. Left: a language server kept running, for TypeScript and type-checked Python, whose checkers need the project's installed packages. | M |
+| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. **Done**: without a verify command of yours, a sandboxed task checks each edit with the project's own quick check (`cargo check` sharing the project's build, `go vet`, `ruff` for errors only). And where a language server is installed, it runs for the task and the edit's result has the file's errors with their lines (`anvil-agent/src/diagnostics.rs`; tried with pyright). Errors that only say a package isn't installed are left out: a sandbox has none. Still to do: try rust-analyzer and typescript-language-server on a computer, and a switch in the window's settings. | M |
 | **Tab completion in the editor** (fill-in-the-middle) with a small coder model, loaded beside the main one when memory allows | It's the coding feature people use most. The router and the tuner already handle two models. | M |
 | **Project rules file** read into every task in a project | **Done**: the project's `AGENTS.md` (or `AGENTS.override.md`) is read into every task. | S |
 | **Git end to end**: a branch per task, a written commit message, and a PR through `gh` | The sandbox already uses git, so this is mostly glue. | S |
 | **Semantic code search** beside the repo map | Embeddings for "where do we handle X" in large projects. Shares its index with "Your documents". | M |
 | **Try N approaches** in parallel sandboxes (worktrees) and keep the one whose tests pass | It trades local compute for quality, which suits small models. | M |
-| **Keep the project's prompt cached** (`--cache-reuse`, slot save and restore) | The repo map and files at the start of every task are read once, not on every task. | S |
+| **Keep the project's prompt cached** (`--cache-reuse`, slot save and restore) | **Started**: the repo map's first part is the same for every task (ranked by use; the task's own definitions follow it), it comes before anything else in the first message, and llama-server runs with `--cache-reuse 256`. The repo map and files at the start of every task are read once, not on every task. Still to do: slot save and restore, so the cache outlives a model reload. | S |
 | **"Explain or fix this"** from the terminal: an error in the terminal tab becomes a task in one click | S |
 | **Containers for commands** (Docker or devcontainer) as a stricter sandbox, as an option | S |
 | **Eval dashboard**: `anvil eval` results over time, per model and setting, in the window | It shows whether a new model or tuning change actually helped. | S |
@@ -203,9 +203,11 @@ model's projector file).
 4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
    tuning visible and keep a hot phone or a laptop on battery responsive. llama.cpp now runs
    on the fast cores only.
-5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
-   model for your computer is out".
-6. **Developer mode quality**: a language server's diagnostics after edits (a quick check
-   already runs) and keeping the project's prompt cached.
+   A hot phone, or one in Low Power Mode, now replies shorter and thinks less.
+   The panel is started on the desktop (Settings → Models → Tuning).
+5. **The rest of the model manager** (done, to be tried on a computer): "update" when the
+   list has a newer file, and "a better model for your computer is out".
+6. **Developer mode quality** (started): a language server's diagnostics after edits (a
+   quick check already runs) and keeping the project's prompt cached.
 7. **Voice**, then **your documents**.
 8. Android on the same mobile library; organization and learning on top of the mobile apps.

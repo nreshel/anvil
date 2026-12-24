@@ -56,6 +56,8 @@ sysinfo.workspace = true
 anvil-mcp = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 egui_kittest.workspace = true
+# Writes a settings file as setup does.
+toml.workspace = true
 
 [lints]
 workspace = true
