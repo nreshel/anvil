@@ -450,8 +450,34 @@ impl Client {
     }
 }
 
+/// Errors that say only that a package isn't installed: an import pyright
+/// or TypeScript can't find, a test runner's or Node's types missing. A
+/// sandbox has no `node_modules` or virtual environment, and the edit didn't
+/// cause them, so they'd send the model after the wrong thing.
+const NOT_INSTALLED: [&str; 9] = [
+    "reportMissingImports",
+    "reportMissingModuleSource",
+    // Cannot find module, or its types.
+    "2307",
+    "2792",
+    "7016",
+    // Cannot find name `describe`, `require` or `process`: types not installed.
+    "2580",
+    "2582",
+    "2591",
+    "2593",
+];
+
 /// The errors (not warnings or hints) in a list of diagnostics, by line.
 fn problems(diagnostics: &Value) -> Vec<Problem> {
+    let not_installed = |diagnostic: &Value| {
+        let code = match &diagnostic["code"] {
+            Value::Number(number) => number.to_string(),
+            Value::String(text) => text.clone(),
+            _ => return false,
+        };
+        NOT_INSTALLED.contains(&code.as_str())
+    };
     let mut problems: Vec<Problem> = diagnostics
         .as_array()
         .into_iter()
@@ -462,6 +488,7 @@ fn problems(diagnostics: &Value) -> Vec<Problem> {
                 .as_u64()
                 .is_none_or(|severity| severity == 1)
         })
+        .filter(|diagnostic| !not_installed(diagnostic))
         .map(|diagnostic| {
             let line = diagnostic["range"]["start"]["line"].as_u64().unwrap_or(0);
             let message: String = diagnostic["message"]
@@ -728,7 +755,9 @@ mod tests {
             "{}",
             found.text
         );
-        std::fs::write(project.path().join("a.py"), "x: int = 1\n").unwrap();
+        // An import of a package that isn't installed isn't the edit's error.
+        let fixed = "import not_installed_here\nx: int = 1\n";
+        std::fs::write(project.path().join("a.py"), fixed).unwrap();
         let fixed = diagnostics
             .after_edit("a.py", &cancel)
             .await
@@ -793,5 +822,13 @@ mod tests {
         let long =
             problems(&json!([{ "range": { "start": { "line": 0 } }, "message": "x".repeat(400) }]));
         assert_eq!(long[0].message.chars().count(), MAX_MESSAGE_CHARS + 1);
+        // A package that isn't installed isn't the edit's error.
+        let missing = problems(&json!([
+            { "range": { "start": { "line": 0 } }, "severity": 1, "code": 2307, "message": "Cannot find module 'react'" },
+            { "range": { "start": { "line": 1 } }, "severity": 1, "code": "reportMissingImports", "message": "Import \"numpy\" could not be resolved" },
+            { "range": { "start": { "line": 2 } }, "severity": 1, "code": 2322, "message": "Type 'string' is not assignable to type 'number'." },
+        ]));
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].line, 3);
     }
 }

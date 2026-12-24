@@ -26,6 +26,7 @@ mod memory;
 mod plugins;
 mod project;
 mod prompt;
+mod quick_check;
 mod running;
 mod sort;
 
@@ -53,6 +54,7 @@ pub use plugins::{Lifted, lift_keys};
 pub use plugins::{ToolInfo, catalog, fit, keys, registry};
 pub use project::{project_files, project_skills};
 pub use prompt::shell_name;
+pub use quick_check::{QuickCheck, quick_check};
 pub use running::{IDLE, RunningServers};
 pub use sort::{
     Needs, Sorted, TaskKind, Weighed, needs, needs_request, needs_tools_anyway, sort, sort_request,

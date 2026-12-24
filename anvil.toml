@@ -107,7 +107,9 @@ allowed_commands = [
 ]
 # Run after each edit and before the agent may say it's done; a failure goes back
 # to the model. Runs in [tools] shell, in the project folder, and never asks (you
-# wrote it). Empty: no check. Override with `anvil run --verify "<command>"`.
+# wrote it). Empty: in the window, a sandboxed task uses the project's own quick check
+# (cargo check, go vet or ruff, if installed); elsewhere, no check. Override with
+# `anvil run --verify "<command>"`.
 verify_command = "cargo check --quiet"
 # After each edit, the errors the file's language server finds, with their lines:
 # rust-analyzer, pyright or typescript-language-server, where it's installed.

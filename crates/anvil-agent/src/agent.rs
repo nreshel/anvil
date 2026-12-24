@@ -76,6 +76,10 @@ pub struct Settings {
     /// command: a command line that starts with one of these (Milestone 7).
     pub allowed_commands: Vec<String>,
     pub verify_command: Option<String>,
+    /// Anvil chose `verify_command` (`quick_check`), you didn't: if it can't
+    /// run here (not installed, too slow), the task goes on unchecked rather
+    /// than asking the model to fix what isn't broken.
+    pub verify_automatic: bool,
     pub strategy: Strategy,
     pub sampling: Sampling,
     /// Another reasoning effort for some phases (Milestone 10).
@@ -186,6 +190,9 @@ struct Check {
     problems: usize,
     /// For you: the command's summary, and the first problem if it failed.
     summary: String,
+    /// Why a check Anvil chose couldn't run at all: it isn't installed, or
+    /// didn't finish in time. Not the edit's fault.
+    unusable: Option<String>,
 }
 
 /// Failed checks in a row that didn't bring the number of problems down.
@@ -478,10 +485,12 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
     ) -> Result<Outcome, AgentError> {
         let read_only = self.settings.approval == Approval::ReadOnly;
         // Read-only: nothing can change, so there's nothing to check.
-        let verify = if read_only {
+        // `None` from the start in a read-only task, or once a check Anvil
+        // chose turns out not to run here.
+        let mut verify = if read_only {
             None
         } else {
-            self.settings.verify_command.as_deref()
+            self.settings.verify_command.clone()
         };
 
         // 0. The fixed start: the system prompt, then one message with the repo
@@ -500,7 +509,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             .map_err(schema)?;
         let tool_tokens = counts.count(&self.backend, &instructions).await;
         let budget = self.settings.budget_tokens;
-        let mut system = prompt::system(&self.toolbox.settings().shell, verify, read_only);
+        let mut system =
+            prompt::system(&self.toolbox.settings().shell, verify.as_deref(), read_only);
         system.push_str(&self.extras.guidance());
         if !self.project.guidance.is_empty() {
             system.push_str(
@@ -681,12 +691,16 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     let asked_once = !edited_any && refused_unedited;
                     if unverified
                         && !asked_once
-                        && let Some(command) = verify
+                        && let Some(command) = verify.clone()
                     {
+                        let command = command.as_str();
                         let Some(check) = self.verify(command, events, cancel).await else {
                             return Ok(Outcome::Cancelled);
                         };
-                        if !check.passed && !edited_any {
+                        if check.unusable.is_some() {
+                            // It can't tell: done stands.
+                            verify = None;
+                        } else if !check.passed && !edited_any {
                             refused_unedited = true;
                             history.push_step(finished(
                                 prompt::not_done_unedited(&check.report),
@@ -695,8 +709,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                                 &format!("refused, nothing changed and `{command}` failed"),
                             ));
                             continue;
-                        }
-                        if !check.passed {
+                        } else if !check.passed {
                             if !self.keep_fixing(&mut fixes, check.problems, events).await {
                                 return Ok(Outcome::Stuck {
                                     reason: prompt::fix_limit(command, fixes.tries),
@@ -919,27 +932,35 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             if edited {
                 unverified = true;
                 edited_any = true;
-                if let Some(command) = verify {
+                if let Some(command) = verify.clone() {
+                    let command = command.as_str();
                     let Some(check) = self.verify(command, events, cancel).await else {
                         return Ok(Outcome::Cancelled);
                     };
-                    unverified = !check.passed;
-                    if check.passed {
-                        fixes = Fixes::default();
-                    } else if !self.keep_fixing(&mut fixes, check.problems, events).await {
-                        return Ok(Outcome::Stuck {
-                            reason: prompt::fix_limit(command, fixes.tries),
-                        });
-                    }
-                    text.push_str(&prompt::verified(command, check.passed, &check.report));
-                    let verdict = if check.passed {
-                        "passed".to_string()
-                    } else if check.problems == 0 {
-                        "failed".to_string()
+                    if let Some(why) = &check.unusable {
+                        verify = None;
+                        unverified = false;
+                        text.push_str(&prompt::check_dropped(command, why));
+                        outcome.push_str(&format!("; `{command}` couldn't run"));
                     } else {
-                        format!("failed with {} problems", check.problems)
-                    };
-                    outcome.push_str(&format!("; `{command}` {verdict}"));
+                        unverified = !check.passed;
+                        if check.passed {
+                            fixes = Fixes::default();
+                        } else if !self.keep_fixing(&mut fixes, check.problems, events).await {
+                            return Ok(Outcome::Stuck {
+                                reason: prompt::fix_limit(command, fixes.tries),
+                            });
+                        }
+                        text.push_str(&prompt::verified(command, check.passed, &check.report));
+                        let verdict = if check.passed {
+                            "passed".to_string()
+                        } else if check.problems == 0 {
+                            "failed".to_string()
+                        } else {
+                            format!("failed with {} problems", check.problems)
+                        };
+                        outcome.push_str(&format!("; `{command}` {verdict}"));
+                    }
                 }
             }
             if may_change {
@@ -1243,7 +1264,40 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         let call = ToolCall::RunCommand {
             command: command.to_string(),
         };
-        let (passed, output, summary) = match self.execute(&call, events, cancel).await {
+        let result = self.execute(&call, events, cancel).await;
+        let unusable = match &result {
+            _ if !self.settings.verify_automatic => None,
+            Err(ToolError::Cancelled) => None,
+            Err(error) => Some(error.to_string()),
+            // 127: sh's "not found"; 9009: cmd's.
+            Ok(output) if matches!(output.exit_code, Some(127 | 9009)) => {
+                Some("its program isn't installed here".to_string())
+            }
+            Ok(output) if output.exit_code.is_none() => Some(output.summary.clone()),
+            // cmd /C exits 1 for a program it can't find, like any failure.
+            Ok(output)
+                if output.exit_code != Some(0) && !crate::quick_check::program_found(command) =>
+            {
+                Some("its program isn't installed here".to_string())
+            }
+            Ok(_) => None,
+        };
+        if let Some(why) = unusable {
+            send(
+                events,
+                AgentEvent::Problem(format!(
+                    "Edits aren't checked in this task: `{command}` couldn't run ({why})."
+                )),
+            );
+            return Some(Check {
+                passed: false,
+                report: String::new(),
+                problems: 0,
+                summary: why.clone(),
+                unusable: Some(why),
+            });
+        }
+        let (passed, output, summary) = match result {
             Ok(output) => (output.exit_code == Some(0), output.text, output.summary),
             Err(ToolError::Cancelled) => return None,
             // The shell itself is missing, say. The model can't fix that, but it
@@ -1256,6 +1310,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 report: String::new(),
                 problems: 0,
                 summary,
+                unusable: None,
             }
         } else {
             let condensed = check::condense(
@@ -1269,6 +1324,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 report: condensed.text,
                 problems: condensed.count,
                 summary: format!("{summary} · {}", condensed.headline),
+                unusable: None,
             }
         };
         send(

@@ -77,6 +77,7 @@ fn settings() -> Settings {
         approval: Approval::Full,
         allowed_commands: Vec::new(),
         verify_command: None,
+        verify_automatic: false,
         strategy: Strategy::Schema,
         sampling: Sampling::default(),
         router: Router::default(),
@@ -761,6 +762,57 @@ async fn a_failing_check_blocks_done() {
     );
     assert!(run.told(2).contains("`exit 1` failed"), "{}", run.told(2));
     assert!(run.told(3).contains("Not done yet"), "{}", run.told(3));
+}
+
+/// A check Anvil chose that can't run here isn't the edit's fault: the task
+/// goes on, unchecked, and the model is told why. One you chose still holds.
+#[tokio::test]
+async fn a_check_anvil_chose_that_cannot_run_is_dropped() {
+    let missing = "anvil-no-such-program-8b1e --quiet";
+    let edit = r#"{"tool": "edit", "path": "a.txt", "search": "hello", "replace": "bye"}"#;
+    let chosen = Settings {
+        approval: Approval::Auto,
+        verify_command: Some(missing.into()),
+        verify_automatic: true,
+        ..settings()
+    };
+    let (run, _project) = play(
+        chosen.clone(),
+        vec![says(PLAN), says(edit), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    assert_eq!(
+        run.log,
+        [
+            "plan 2",
+            "step 1 edit",
+            "result edit ok",
+            "problem",
+            "step 2 done",
+            r#"done Finished { summary: "all good" }"#
+        ]
+    );
+    assert!(run.told(2).contains("couldn't run here"), "{}", run.told(2));
+
+    // Yours: a command that's missing is a failed check, as before.
+    let yours = Settings {
+        verify_automatic: false,
+        ..chosen
+    };
+    let ask = r#"{"tool": "ask_user", "question": "help?"}"#;
+    let (run, _project) = play(
+        yours,
+        vec![says(PLAN), says(edit), says(DONE), says(ask)],
+        Answers::default(),
+    )
+    .await;
+    assert!(
+        run.log.contains(&"verified false".to_string()),
+        "{:?}",
+        run.log
+    );
+    assert!(!run.log.contains(&"problem".to_string()), "{:?}", run.log);
 }
 
 #[tokio::test]

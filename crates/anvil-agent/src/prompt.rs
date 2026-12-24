@@ -380,6 +380,14 @@ Fix it first."
     )
 }
 
+/// After an edit, when the check Anvil chose couldn't run at all.
+pub fn check_dropped(command: &str, why: &str) -> String {
+    format!(
+        "\n\n`{command}` couldn't run here ({why}), so your edits aren't checked from now on. \
+         Read what you changed to make sure of it."
+    )
+}
+
 /// "Done" before any change, with the check failing (Milestone 8).
 pub fn not_done_unedited(report: &str) -> String {
     format!(
