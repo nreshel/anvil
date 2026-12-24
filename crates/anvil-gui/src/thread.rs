@@ -11,7 +11,9 @@ use anvil_agent::{
 };
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
-use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
@@ -76,6 +78,8 @@ pub enum About {
     },
     /// A web page, at an address nobody mentioned.
     Page,
+    /// A web search, after the model read some of your documents.
+    WebSearch,
     /// A new plugin for Anvil. What's asked about is its whole skill.
     Plugin { name: String, description: String },
     /// A part the model adds to a plugin, or changes. What's asked about is
@@ -327,6 +331,9 @@ impl Thread {
                         ToolCall::Web(WebCall::WebSearch { query }) => {
                             format!("{} {}", call.name(), code(query))
                         }
+                        ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => {
+                            format!("{} {}", call.name(), code(query))
+                        }
                         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
                             let who = agent.as_deref().unwrap_or("helper");
                             format!("Asking the {who} {}", code(task))
@@ -366,6 +373,9 @@ impl Thread {
                         },
                     ),
                     ToolCall::Web(WebCall::WebRead { url, .. }) => (url.clone(), About::Page),
+                    ToolCall::Web(WebCall::WebSearch { query }) => {
+                        (query.clone(), About::WebSearch)
+                    }
                     ToolCall::Memory(MemoryCall::Remember { fact }) => {
                         (fact.clone(), About::Memory)
                     }
@@ -694,6 +704,11 @@ fn finished(call: &ToolCall, summary: String) -> String {
     match call {
         ToolCall::Extra(call) => format!("Used {}", used(call)),
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("Remembered {}", code(fact)),
+        ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => {
+            let found = summary.trim_start_matches("Found ");
+            let found = found.trim_start_matches("in ");
+            format!("Searched your documents for {}: {found}", code(query))
+        }
         ToolCall::Web(WebCall::WebSearch { query }) => {
             let found = summary.trim_start_matches("Found ");
             format!("Searched the web for {}: {found}", code(query))
@@ -910,6 +925,17 @@ mod tests {
         assert_eq!(
             finished(&search, "Found 6 pages"),
             "Searched the web for `egui 'Ui'`: 6 pages"
+        );
+        let documents = ToolCall::Documents(DocumentsCall::SearchDocuments {
+            query: "rent".into(),
+        });
+        assert_eq!(
+            finished(&documents, "Found in lease.pdf, car.md"),
+            "Searched your documents for `rent`: lease.pdf, car.md"
+        );
+        assert_eq!(
+            finished(&documents, "Found nothing"),
+            "Searched your documents for `rent`: nothing"
         );
         assert_eq!(
             finished(&read, "Read 900 characters of docs.rs"),

@@ -1093,6 +1093,17 @@ mod tests {
         let mut harness = window(project.path(), "An old answer.");
         let ctx = harness.ctx.clone();
         let app = harness.state_mut();
+        // It's still reading whenever the test looks: on a slow computer, the
+        // usual one could be done by then.
+        app.voice.reader = |_| {
+            Reader::with(
+                |passages, _, _| {
+                    while passages.recv().is_ok() {}
+                    Ok(())
+                },
+                || {},
+            )
+        };
         // Typed: nothing is read, unless you want it always.
         app.voice.sent(Aloud::Spoken, 2);
         assert_eq!(app.voice.expecting, None);

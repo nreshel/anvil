@@ -223,6 +223,7 @@ fn approval(what: &str, command: Option<&String>, about: &About) -> wire::Waitin
         About::PluginPart { title, new, .. } => {
             yes_no(title, what, if *new { "Add" } else { "Change" }, false)
         }
+        About::WebSearch => yes_no("Search the web for this?", what, "Search", false),
         About::Page => yes_no("Open this page?", what, "Open", false),
         About::Project => match command {
             Some(command) => yes_no("Run this command?", command, "Run", true),

@@ -56,6 +56,23 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 self.attachments
             ));
         }
+        let mut used: Vec<ToolCall> = Vec::new();
+        // With a file attached, the message is about that one.
+        let found = if self.attachments.is_empty() {
+            self.extras.suggest(task, cancel).await
+        } else {
+            None
+        };
+        if let Some((call, output)) = found {
+            message.push_str(&prompt::suggested(&output.text));
+            let action = Action::Tool(call.clone());
+            send(events, AgentEvent::Step { number: 1, action });
+            used.push(call.clone());
+            let result = Ok(output);
+            send(events, AgentEvent::ToolResult { call, result });
+        }
+        // Anvil's own step, if it took one: the model's come after it.
+        let own = u32::from(!used.is_empty());
         message.push_str(task);
         if self.heard {
             message.push_str(prompt::HEARD);
@@ -69,7 +86,6 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
 
         let schema = |error: anvil_llm::StructuredError| AgentError::Schema(error.to_string());
         let form = self.extras.choice_form().map_err(schema)?;
-        let mut used: Vec<ToolCall> = Vec::new();
         let most = if self.extras.adds_plugins() {
             MOST_WITH_PLUGINS
         } else {
@@ -83,7 +99,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     break;
                 }
                 let mut ask = request.clone();
-                let question = if step == 1 {
+                let question = if own + step == 1 {
                     prompt::USE_A_TOOL
                 } else {
                     prompt::USE_ANOTHER
@@ -112,7 +128,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 send(
                     events,
                     AgentEvent::Step {
-                        number: step,
+                        number: own + step,
                         action: Action::Tool(call.clone()),
                     },
                 );
@@ -120,7 +136,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 if matches!(result, Err(ToolError::Cancelled)) || cancel.is_cancelled() {
                     return Ok(Outcome::Cancelled);
                 }
-                let (told, _) = prompt::result(step, most - step, &call, &result);
+                let (told, _) = prompt::result(own + step, most - step, &call, &result);
                 send(events, AgentEvent::ToolResult { call, result });
                 // The conversation only grows at its end, so the server can
                 // reuse what it has already read.
@@ -132,7 +148,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         if cancel.is_cancelled() {
             return Ok(Outcome::Cancelled);
         }
-        if !used.is_empty() {
+        if used.len() > own as usize {
             add(&mut request, prompt::ANSWER_WITH_RESULTS);
         }
         if self.extras.left_plugins_alone() {
