@@ -1557,11 +1557,24 @@ impl eframe::App for App {
         for task in &mut self.tasks {
             task.stop();
         }
-        // The tool servers that kept running: a moment to stop by themselves.
+        // It doesn't listen or speak any more, whatever takes its time below.
         if let Some(runtime) = &self.runtime {
-            let wait = std::time::Duration::from_secs(3);
-            let _ = runtime.block_on(tokio::time::timeout(wait, self.servers.shut_down()));
             self.voice.quit(runtime);
+        }
+        // The tool servers that kept running: a moment to stop by themselves.
+        // Meanwhile the model's prompt is kept for next time, before `Models`
+        // stops it.
+        if let Some(runtime) = &self.runtime {
+            let limit = |secs| std::time::Duration::from_secs(secs);
+            let stopping = tokio::time::timeout(limit(3), self.servers.shut_down());
+            let keeping = async {
+                if let Some(models) = &self.models {
+                    let _ = tokio::time::timeout(limit(8), models.keep_prompt()).await;
+                }
+            };
+            runtime.block_on(async {
+                let _ = tokio::join!(stopping, keeping);
+            });
         }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(std::time::Duration::from_secs(2));

@@ -5,6 +5,7 @@
 //! the tests in route.rs use a fake, so no test ever loads a model.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use anvil_config::{BackendKind, Config, Profile, ServerConfig};
 use anvil_llm::{CancellationToken, Health, LlmError, admin};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::prompt_cache::{self, Restored, Slot};
 use crate::{client_for, profile_strategy, sampling_for, server_command};
 
 /// How long a closed model may take to let go of its memory.
@@ -136,11 +138,23 @@ pub struct Host {
     loading: Arc<Mutex<Option<Loading>>>,
     /// Where a llama-server we start writes its log.
     log: PathBuf,
+    /// Where what the models have read is kept while they're closed. `None`:
+    /// it isn't.
+    prompts: Option<PathBuf>,
 }
 
 struct Started {
     profile: String,
     child: Child,
+    /// Where to keep what it has read, when it's closed.
+    slot: Option<Slot>,
+}
+
+/// How to start llama-server for a profile, and where its prompts are kept.
+struct Launch {
+    binary: PathBuf,
+    args: Vec<String>,
+    slot: Option<Slot>,
 }
 
 /// Says a load is going on for as long as it lives. The load's future owns
@@ -155,15 +169,21 @@ impl Drop for LoadingMark {
 
 impl Host {
     pub fn new(config: Config) -> Self {
-        Self::with_log(config, std::env::temp_dir().join("anvil-llama-server.log"))
+        let log = std::env::temp_dir().join("anvil-llama-server.log");
+        Self {
+            prompts: prompt_cache::folder(),
+            ..Self::with_log(config, log)
+        }
     }
 
+    /// For setup's checks: what the models read there isn't kept.
     pub(crate) fn with_log(config: Config, log: PathBuf) -> Self {
         Self {
             config: Arc::new(config),
             started: Arc::default(),
             loading: Arc::default(),
             log,
+            prompts: None,
         }
     }
 
@@ -179,6 +199,32 @@ impl Host {
     /// Where a llama-server we start writes its log.
     pub fn log(&self) -> &Path {
         &self.log
+    }
+
+    /// Keeps what the llama-server we started has read, for its next load.
+    /// Takes a moment, so it's for when a model is closed, not for when its
+    /// file or settings are about to change.
+    pub async fn keep_prompt(&self) {
+        let slot = lock(&self.started).as_ref().and_then(|started| {
+            let profile = self.config.profiles.get(&started.profile)?;
+            Some((started.slot.clone()?, self.config.server_for(profile).url()))
+        });
+        if let Some((slot, url)) = slot
+            && anvil_llm::health(&url).await == Health::Ready
+        {
+            slot.save(&url).await;
+        }
+    }
+
+    /// Deletes what's kept of the models' prompts, and what the open one has
+    /// read isn't kept either: a chat you delete is gone from here too.
+    pub fn forget_prompts(&self) {
+        if let Some(started) = lock(&self.started).as_mut() {
+            started.slot = None;
+        }
+        if let Some(folder) = &self.prompts {
+            prompt_cache::clear(folder);
+        }
     }
 
     /// Stops the llama-server we started, if we did.
@@ -274,10 +320,14 @@ impl Host {
         external: Option<ServerId>,
     ) -> Result<(), String> {
         if model.ours {
+            self.keep_prompt().await;
             self.stop_started();
             return Ok(());
         }
         let id = external.ok_or("Couldn't identify the server process. Close it manually.")?;
+        if let Some(name) = &model.profile {
+            self.keep_other_prompt(name, id).await;
+        }
         let servers = self.servers();
         let stopped = blocking(move || {
             let stop = |process: &sysinfo::Process| ServerId::of(process) == id && process.kill();
@@ -354,14 +404,84 @@ impl Host {
         Ok(())
     }
 
-    /// Starts llama-server for `profile`, and waits until it's ready.
+    /// Keeps what a llama-server that another Anvil started (`anvil run`, say)
+    /// has read. Only if it was started just as we'd start it: else there's no
+    /// telling what its cache goes with.
+    async fn keep_other_prompt(&self, name: &str, id: ServerId) {
+        let Some(profile) = self.config.profiles.get(name) else {
+            return;
+        };
+        let Ok(launch) = self.launch(name, profile) else {
+            return;
+        };
+        let Some(slot) = launch.slot else {
+            return;
+        };
+        let server = self.config.server_for(profile).clone();
+        let url = server.url();
+        let same = blocking(move || {
+            server_process(&server, |process| {
+                ServerId::of(process) == id
+                    && process
+                        .cmd()
+                        .get(1..)
+                        .is_some_and(|args| args.iter().eq(launch.args.iter().map(OsStr::new)))
+            })
+        })
+        .await;
+        if same == Ok(true) {
+            slot.save(&url).await;
+        }
+    }
+
+    fn launch(&self, name: &str, profile: &Profile) -> Result<Launch, String> {
+        let (binary, mut args) = server_command(&self.config, name, profile).map_err(say)?;
+        let server = self.config.server_for(profile);
+        let mut slot = self
+            .prompts
+            .as_ref()
+            .and_then(|folder| Slot::new(folder, name, profile, server, &binary, &args));
+        match slot.as_ref().and_then(Slot::arguments) {
+            Some(more) => args.extend(more),
+            None => slot = None,
+        }
+        Ok(Launch { binary, args, slot })
+    }
+
+    /// Starts llama-server for `profile`, and waits until it's ready, with
+    /// what it had read when it was last closed.
     async fn load_llama_server(&self, name: &str, profile: &Profile) -> Result<(), String> {
-        let (binary, args) = server_command(&self.config, name, profile).map_err(say)?;
-        let child = start_server(&binary, &args, &self.log)
-            .map_err(|error| format!("could not start {}: {error}", binary.display()))?;
+        let launch = self.launch(name, profile)?;
+        self.start_and_wait(name, profile, &launch).await?;
+        let Some(slot) = &launch.slot else {
+            return Ok(());
+        };
+        match slot.restore(&self.config.server_for(profile).url()).await {
+            Restored::Tokens(tokens) => {
+                tracing::debug!(tokens, profile = name, "the prompt's cache is back");
+                Ok(())
+            }
+            Restored::Nothing => Ok(()),
+            // The file is gone now, so this time there's nothing to restore.
+            Restored::Broke => {
+                self.stop_started();
+                self.start_and_wait(name, profile, &launch).await
+            }
+        }
+    }
+
+    async fn start_and_wait(
+        &self,
+        name: &str,
+        profile: &Profile,
+        launch: &Launch,
+    ) -> Result<(), String> {
+        let child = start_server(&launch.binary, &launch.args, &self.log)
+            .map_err(|error| format!("could not start {}: {error}", launch.binary.display()))?;
         *lock(&self.started) = Some(Started {
             profile: name.to_string(),
             child,
+            slot: launch.slot.clone(),
         });
         let url = self.config.server_for(profile).url();
         loop {
@@ -535,6 +655,9 @@ fn start_server(binary: &Path, args: &[String], log: &Path) -> std::io::Result<C
 
 /// Match the launch arguments used by Anvil and the PowerShell launcher.
 /// Never act on a different instance of the same executable.
+///
+/// `without_tasks`: on Linux, each thread would count as a process of its own,
+/// and one server would look like several.
 fn server_process<T>(
     server: &ServerConfig,
     action: impl FnOnce(&sysinfo::Process) -> T,
@@ -544,6 +667,7 @@ fn server_process<T>(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
+            .without_tasks()
             .with_exe(UpdateKind::Always)
             .with_memory(),
     );
@@ -560,6 +684,7 @@ fn server_process<T>(
         ProcessesToUpdate::Some(&candidates),
         true,
         ProcessRefreshKind::nothing()
+            .without_tasks()
             .with_cmd(UpdateKind::Always)
             .with_exe(UpdateKind::Always),
     );
@@ -597,6 +722,7 @@ fn processes<T>(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing()
+            .without_tasks()
             .with_exe(UpdateKind::Always)
             .with_memory(),
     );
@@ -837,6 +963,110 @@ mod tests {
         };
         let after = Host::new(config()).free_ram_gb(&[model]).await.unwrap();
         assert!(after > free + 900.0, "{after} after, {free} before");
+    }
+
+    /// Closes and loads a real model. With a llama-server and a small model:
+    /// `ANVIL_LLAMA_SERVER=… ANVIL_MODEL=… cargo test -p anvil-setup -- --ignored
+    /// a_reloaded_model`
+    #[tokio::test]
+    #[ignore = "needs llama-server and a model"]
+    async fn a_reloaded_model_still_knows_what_it_read() {
+        let var = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        let mut config = config();
+        config.server.binary = var("ANVIL_LLAMA_SERVER");
+        config.server.port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|free| free.local_addr())
+            .unwrap()
+            .port();
+        let mut profile = config.profiles.remove("gpt-oss-20b").unwrap();
+        profile.model_path = Some(var("ANVIL_MODEL"));
+        profile.ctx_size = Some(8192);
+        profile.gpu_layers = None;
+        profile.chat_template_file = None;
+        profile.base_url = config.server.url();
+        let url = profile.base_url.clone();
+        config.profiles.clear();
+        config.profiles.insert("small".into(), profile);
+        config.profile = "small".into();
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("prompts");
+        let host = |log: &str| Host {
+            prompts: Some(folder.clone()),
+            ..Host::with_log(config.clone(), dir.path().join(log))
+        };
+        let files = || -> Vec<PathBuf> {
+            let files = std::fs::read_dir(&folder).unwrap();
+            files.map(|file| file.unwrap().path()).collect()
+        };
+        let rules: String = (0..150)
+            .map(|n| format!("Rule {n}: keep function {} short. ", n * 7))
+            .collect();
+        // How many tokens of the prompt had to be read.
+        let read = async |question: &str| {
+            let client = client_for(&config.profiles["small"]).unwrap();
+            let request = anvil_llm::ChatRequest {
+                messages: vec![
+                    anvil_llm::Message::system(&rules),
+                    anvil_llm::Message::user(question),
+                ],
+                max_tokens: Some(4),
+                ..Default::default()
+            };
+            let cancel = CancellationToken::new();
+            let reply = anvil_llm::Backend::chat(&client, &request, &cancel, &mut |_| ()).await;
+            let stats = reply.unwrap().stats;
+            stats.prompt_tokens.unwrap() - stats.cached_tokens.unwrap_or(0)
+        };
+        let open = async |host: &Host| host.open().await.remove(0);
+
+        let first = host("first.log");
+        first.load("small").await.unwrap();
+        let cold = read("Say hello.").await;
+        assert!(cold > 1000, "{cold}");
+        first.close(&open(&first).await).await.unwrap();
+        assert_eq!(anvil_llm::health(&url).await, Health::Down);
+        assert_eq!(files().len(), 1);
+
+        // Another task after the reload: only its own words are read.
+        first.load("small").await.unwrap();
+        let warm = read("Name a colour.").await;
+        assert!(warm < 50, "{warm} of {cold} read again");
+
+        // Another Anvil closes it: it was started the same, so it's kept too.
+        std::fs::remove_file(&files()[0]).unwrap();
+        let second = host("second.log");
+        let theirs = open(&second).await;
+        assert!(!theirs.ours);
+        // The server is the first one's child: it's gone once that looks.
+        let closing = second.close(&theirs);
+        let looking = async {
+            loop {
+                first.started_profile();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            closed = closing => closed.unwrap(),
+            () = looking => {}
+        }
+        assert_eq!(files().len(), 1);
+
+        // A damaged file of the right size: llama-server goes down with it,
+        // and the model loads all the same.
+        let file = files().remove(0);
+        let mut bytes = std::fs::read(&file).unwrap();
+        let half = bytes.len() / 2;
+        bytes[64..half].fill(0xff);
+        std::fs::write(&file, &bytes).unwrap();
+        first.load("small").await.unwrap();
+        assert_eq!(files().len(), 0);
+        assert!(read("Say hello.").await > 1000);
+
+        // Forgotten: nothing is kept of what it just read.
+        first.forget_prompts();
+        first.close(&open(&first).await).await.unwrap();
+        assert_eq!(files().len(), 0);
     }
 
     #[test]
