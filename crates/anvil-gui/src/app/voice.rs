@@ -896,8 +896,10 @@ mod tests {
         let rate = u32::from_le_bytes(file[24..28].try_into().unwrap());
         let at = file.windows(4).position(|name| name == b"data").unwrap() + 8;
         let sound: Vec<f32> = file[at..]
-            .chunks_exact(2)
-            .map(|s| f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0)
+            .as_chunks()
+            .0
+            .iter()
+            .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
             .collect();
         let heard = Shared::default();
         let start = std::time::Instant::now();

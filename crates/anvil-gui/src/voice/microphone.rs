@@ -44,10 +44,9 @@ impl Microphone {
         // The sound's own thread: opening may take a while, and on some
         // systems a stream has to stay on the thread that opened it.
         std::thread::spawn(move || match device::open(&heard) {
-            Ok(stream) => {
-                // Until the sender is gone.
+            // On until the sender is gone.
+            Ok(_stream) => {
                 let _ = wait.recv();
-                drop(stream);
             }
             Err(problem) => lock(&heard).failed = Some(problem),
         });

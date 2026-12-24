@@ -741,7 +741,7 @@ impl App {
                     }
                     // Their menus stay open when the row wraps: egui names a
                     // button by what's drawn before it, unless it has a name.
-                    let named = |name| egui::UiBuilder::new().id(Id::unique(name));
+                    let named = |name| egui::UiBuilder::new().scope_id(Id::unique(name));
                     ui.scope_builder(named("thinking picker"), |ui| self.thinking_picker(ui));
                     self.web_switch(ui);
                     ui.scope_builder(named("plugin picker"), |ui| self.plugin_picker(ui));
