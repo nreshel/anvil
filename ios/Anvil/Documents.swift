@@ -181,8 +181,11 @@ final class DocumentFolders {
         }
     }
 
-    private static func plain(_ path: String) -> String {
-        path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+    /// One way to write a folder's path: iOS gives the same one as "/var/…"
+    /// and as "/private/var/…".
+    nonisolated static func plain(_ path: String) -> String {
+        let short = path.hasPrefix("/private/var/") ? String(path.dropFirst("/private".count)) : path
+        return short.count > 1 && short.hasSuffix("/") ? String(short.dropLast()) : short
     }
 
     /// Whether `inner` is `outer`, or a folder in it.

@@ -516,6 +516,7 @@ impl App {
             self.agent_settings(ui, defaults);
         }
         self.web_settings(ui);
+        self.voice_settings(ui);
 
         let prefs = &mut self.prefs;
         if prefs.developer {

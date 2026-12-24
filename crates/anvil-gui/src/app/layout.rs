@@ -47,8 +47,8 @@ const EVERYDAY_IDEAS: [&str; 4] = [
 const THREAD_MIN: f32 = 420.0;
 const PANEL_MIN: f32 = 320.0;
 /// What the composer's buttons at the end of its row take: settings, attach,
-/// send, and some air.
-const ACTIONS: f32 = 135.0;
+/// talk, send, and some air.
+const ACTIONS: f32 = 169.0;
 
 /// A side panel becomes as wide as its contents were last frame. This gives
 /// them the width it has now, and doesn't tell it when they need more: it keeps
@@ -179,6 +179,7 @@ impl App {
             &task.thread,
             waiting,
             finished,
+            self.voice.speaks.then(|| self.voice.reading()),
             &mut task.reply,
         );
         match click {
@@ -200,6 +201,7 @@ impl App {
                 task.decide(true);
             }
             Some(Click::Answer) => task.answer(),
+            Some(Click::Read(index)) => self.read_aloud(index, &ui.ctx().clone()),
             Some(Click::Edit(index)) => self.ask_restore(index, true),
             Some(Click::Restore(index)) => self.ask_restore(index, false),
             Some(Click::Switch(mode)) => {
@@ -648,7 +650,9 @@ impl App {
             && self.palette.is_none()
             && self.restore.is_none()
             && self.ask.is_none()
+            && !self.voice.asking()
             && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
+        self.conversation_bar(ui, ctx);
         let slash = self.plugin_suggestions(ui);
         let found: Vec<String> = mention(&self.composer)
             .map(|partial| suggest(&self.files, partial, 6))
@@ -716,6 +720,7 @@ impl App {
                         if std::mem::take(&mut self.focus_composer) {
                             field.request_focus();
                         }
+                        self.voice.edited(&self.composer);
                     });
                 ui.add_space(8.0);
                 // One row if it all fits, or else two. Names of models and
@@ -735,9 +740,12 @@ impl App {
                     if fits(last) {
                         self.composer_modes(ui);
                     }
-                    self.thinking_picker(ui);
+                    // Their menus stay open when the row wraps: egui names a
+                    // button by what's drawn before it, unless it has a name.
+                    let named = |name| egui::UiBuilder::new().scope_id(Id::unique(name));
+                    ui.scope_builder(named("thinking picker"), |ui| self.thinking_picker(ui));
                     self.web_switch(ui);
-                    self.plugin_picker(ui);
+                    ui.scope_builder(named("plugin picker"), |ui| self.plugin_picker(ui));
                     width += ui.min_rect().right() - start;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.composer_actions(ui, ctx)
@@ -748,7 +756,7 @@ impl App {
                     ctx.request_discard("the composer's row fits differently now");
                 }
             });
-        if enter {
+        if enter && !self.interrupt() {
             self.send(ctx, false);
         }
     }
@@ -778,7 +786,20 @@ impl App {
                 self.run(Command::Stop, ctx);
             }
         } else {
-            let ready = !self.composer.trim().is_empty();
+            // While you talk, it waits for your last words.
+            let ready = !self.composer.trim().is_empty()
+                || self.voice.listening != super::voice::Listening::Off;
+            if !ready && self.voice.converses() && !self.voice.conversing() {
+                let (fill, ink) = (t.accent_fill, egui::Color32::WHITE);
+                let name = "Talk hands-free";
+                let talk = widgets::round_button(ui, Icon::Waves, name, fill, ink);
+                if talk.clicked() {
+                    self.converse(ctx);
+                }
+                ui.add_space(2.0);
+                self.rest_of_actions(ui, ctx);
+                return;
+            }
             let (fill, ink) = if ready {
                 (t.accent_fill, egui::Color32::WHITE)
             } else {
@@ -791,6 +812,11 @@ impl App {
             }
         }
         ui.add_space(2.0);
+        self.rest_of_actions(ui, ctx);
+    }
+
+    fn rest_of_actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        self.microphone(ui, ctx);
         if widgets::icon_button(ui, Icon::Plus, "Attach files").clicked()
             && let Some(files) = rfd::FileDialog::new()
                 .set_title("Attach files")

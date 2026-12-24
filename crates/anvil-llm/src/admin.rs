@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -169,6 +170,78 @@ pub async fn llama_server_model(base_url: &str) -> Option<String> {
     Some(props.model_path)
 }
 
+/// Whether a llama-server has loaded its model (`GET /health`).
+pub async fn is_ready(base_url: &str) -> bool {
+    let url = format!("{}/health", root(base_url));
+    let Ok(client) = http() else {
+        return false;
+    };
+    let request = client.get(&url).timeout(Duration::from_secs(5));
+    request
+        .send()
+        .await
+        .is_ok_and(|reply| reply.status().is_success())
+}
+
+/// What's said in `wav`, by a model that listens
+/// (`POST /v1/audio/transcriptions`). Nothing said is no text, not an error.
+pub async fn transcribe(base_url: &str, wav: Vec<u8>) -> Result<String, LlmError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        text: String,
+    }
+    let url = format!("{}/v1/audio/transcriptions", root(base_url));
+    let sound = Part::bytes(wav).file_name("speech.wav");
+    let form = Form::new()
+        .text("response_format", "json")
+        .part("file", sound);
+    let request = http()?
+        .post(&url)
+        .multipart(form)
+        .timeout(Duration::from_secs(120));
+    let reply: Reply = read(&url, request.send().await).await?;
+    Ok(reply.text.trim().to_string())
+}
+
+/// A prompt cache llama-server wrote to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct SavedPrompt {
+    #[serde(rename = "n_saved")]
+    pub tokens: u64,
+    /// The file's size.
+    #[serde(rename = "n_written")]
+    pub bytes: u64,
+}
+
+/// Has llama-server write what its first slot has read to `file`, a plain name
+/// in its `--slot-save-path` folder. It waits for a reply that's going on: put
+/// a limit on it.
+pub async fn save_prompt_cache(base_url: &str, file: &str) -> Result<SavedPrompt, LlmError> {
+    slot(base_url, "save", file).await
+}
+
+/// Has llama-server read `file` back. Returns how many tokens it held.
+///
+/// Only a file it wrote itself: llama-server crashes on one that's cut short.
+pub async fn restore_prompt_cache(base_url: &str, file: &str) -> Result<u64, LlmError> {
+    #[derive(Deserialize)]
+    struct Restored {
+        n_restored: u64,
+    }
+    let restored: Restored = slot(base_url, "restore", file).await?;
+    Ok(restored.n_restored)
+}
+
+async fn slot<T: serde::de::DeserializeOwned>(
+    base_url: &str,
+    action: &str,
+    file: &str,
+) -> Result<T, LlmError> {
+    let url = format!("{}/slots/0?action={action}", root(base_url));
+    let request = http()?.post(&url).json(&json!({ "filename": file }));
+    read(&url, request.send().await).await
+}
+
 /// The server's address without the OpenAI API's `/v1`.
 fn root(base_url: &str) -> &str {
     base_url.trim_end_matches('/').trim_end_matches("/v1")
@@ -246,6 +319,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn speech_comes_back_as_text() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            // A form ends with its boundary and two dashes.
+            while !request.ends_with(b"--\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert!(read > 0, "the request ended early");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = r#"{"type":"transcript.text.done","text":" Hello there. "}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let text = transcribe(&url, b"RIFF sound".to_vec()).await.unwrap();
+        assert_eq!(text, "Hello there.");
+        let request = seen.await.unwrap();
+        assert!(request.starts_with("POST /v1/audio/transcriptions "));
+        assert!(request.contains("name=\"file\"; filename=\"speech.wav\""));
+        assert!(request.contains("RIFF sound"));
+    }
+
+    #[tokio::test]
     async fn open_models_are_listed_with_their_ram() {
         let (url, seen) = server(
             "200 OK",
@@ -298,6 +402,31 @@ mod tests {
         let (url, seen) = server("200 OK", body).await;
         assert_eq!(ollama_models(&url).await.unwrap(), ["a:latest", "b:20b"]);
         assert!(seen.await.unwrap().starts_with("GET /api/tags "));
+    }
+
+    /// Replies as llama-server b13636 gave them.
+    #[tokio::test]
+    async fn a_prompts_cache_is_saved_and_restored_by_name() {
+        let saved = r#"{"id_slot":0,"filename":"a.part","n_saved":3721,"n_written":85792148,
+            "timings":{"save_ms":28.954}}"#;
+        let (url, seen) = server("200 OK", saved).await;
+        let saved = save_prompt_cache(&url, "a.part").await.unwrap();
+        assert_eq!((saved.tokens, saved.bytes), (3721, 85_792_148));
+        let request = seen.await.unwrap();
+        assert!(
+            request.starts_with("POST /slots/0?action=save "),
+            "{request}"
+        );
+        assert!(request.ends_with(r#"{"filename":"a.part"}"#), "{request}");
+
+        let restored = r#"{"id_slot":0,"filename":"a.bin","n_restored":3721,"n_read":85792148}"#;
+        let (url, seen) = server("200 OK", restored).await;
+        assert_eq!(restore_prompt_cache(&url, "a.bin").await.unwrap(), 3721);
+        let request = seen.await.unwrap();
+        assert!(
+            request.starts_with("POST /slots/0?action=restore "),
+            "{request}"
+        );
     }
 
     #[tokio::test]

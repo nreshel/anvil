@@ -23,6 +23,9 @@ flash_attn = true
 parallel = 1
 # Extra flags passed through unchanged (space separated).
 extra_args = "--metrics"
+# Keep what a model has read in a file while it's closed (~/.anvil/prompt-cache),
+# so its next chat or task that starts the same isn't read from the start again.
+keep_prompt = true
 
 [context]
 # Token budget for one prompt: system + repo map + pinned files + history (design rule 4).

@@ -74,6 +74,9 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         // Anvil's own step, if it took one: the model's come after it.
         let own = u32::from(!used.is_empty());
         message.push_str(task);
+        if self.heard {
+            message.push_str(prompt::HEARD);
+        }
         let mut request = ChatRequest {
             messages: vec![Message::system(system), Message::user(message)],
             max_tokens: Some(self.settings.reply_max_tokens),

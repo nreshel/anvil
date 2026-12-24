@@ -200,6 +200,7 @@ final class AnvilTests: XCTestCase {
         documents.add(inside)
         XCTAssertEqual(documents.folders.count, 1)
         XCTAssertNil(documents.problem)
+        XCTAssertEqual(DocumentFolders.plain("/private/var/mobile/Notes/"), "/var/mobile/Notes")
         try await read(documents) { $0.files == 1 && $0.waiting.count == 1 }
         XCTAssertTrue(documents.status.waiting.first?.hasSuffix("/Notes/Far away.pdf") == true)
         XCTAssertEqual(DocumentFolders.progress(documents.status), "1 document to ask about.")
