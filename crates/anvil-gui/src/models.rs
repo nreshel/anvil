@@ -219,6 +219,7 @@ impl Models {
                 pick: Pick::Profile(profile),
                 read_only: false,
                 close: false,
+                images: false,
             };
             // Nobody listens: the status bar watches the host instead.
             let (events, _) = mpsc::unbounded_channel();

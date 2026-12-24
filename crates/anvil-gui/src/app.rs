@@ -32,7 +32,7 @@ use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
 use anvil_setup::first_run::Purpose;
-use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
+use anvil_setup::route::{Pick, Request as ModelRequest, prepare, sees};
 use anvil_setup::{Build, SetupError, agent_settings, client_for, tool_settings};
 use anvil_tools::Toolbox;
 use anyhow::{Context as _, Result, bail};
@@ -918,6 +918,7 @@ impl App {
                         pick,
                         read_only: prefs.mode.reads_only(),
                         close: false,
+                        images: !attached.images.is_empty(),
                     };
                     let ready = prepare(&host, config, &roles, &request, &events, &cancel)
                         .await
@@ -933,6 +934,14 @@ impl App {
                 .profile(name.as_deref())
                 .or_else(|_| config.profile(None))
                 .map_err(|error| AgentError::Model(error.to_string()))?;
+            // Its server would answer with an error that says less.
+            if !attached.images.is_empty() && sees(config, name) == Some(false) {
+                return Err(AgentError::Model(format!(
+                    "{name} can't see pictures. Set up a model that can (Settings → Models → \
+                     Set up a model…: those that can say “Sees pictures”), or send this without \
+                     the picture."
+                )));
+            }
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
             let known = offers.of(name);
