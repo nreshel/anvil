@@ -10,8 +10,9 @@ use regex::{Captures, Regex};
 
 use super::{MAX_TEXT, Skill};
 
-/// A text file, if it's there and not huge.
-pub(super) fn read(path: &Path) -> Option<String> {
+/// A text file, if it's there and not huge. With "\n" line endings, whatever it
+/// has: Windows editors and git write "\r\n", and `split` looks for "---\n".
+pub(crate) fn read(path: &Path) -> Option<String> {
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_TEXT {
         return None;

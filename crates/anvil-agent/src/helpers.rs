@@ -90,7 +90,7 @@ pub fn helpers(root: &Path, home: Option<&Path>) -> Vec<Helper> {
             .collect();
         files.sort();
         for file in files {
-            let helper = project::read(&file).and_then(|text| Helper::parse(&text, &file));
+            let helper = text::read(&file).and_then(|text| Helper::parse(&text, &file));
             if let Some(helper) = helper {
                 found.insert(helper.name.clone(), helper);
             }
@@ -192,6 +192,24 @@ mod tests {
         let editor = Helper::parse("---\ndescription: d\nedits: true\n---\n", Path::new("e.md"));
         assert!(editor.unwrap().edits);
         assert_eq!(Helper::parse("Just text.", Path::new("x/nothing.md")), None);
+    }
+
+    #[test]
+    fn an_agent_saved_with_windows_line_endings_is_found() {
+        let project = tempfile::tempdir().unwrap();
+        write(
+            project.path(),
+            "reviewer.md",
+            &format!("\u{feff}{REVIEWER}Then report.\n").replace('\n', "\r\n"),
+        );
+        let found = helpers(project.path(), None);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].description, "Reviews a change.");
+        assert_eq!(found[0].steps, 5);
+        assert_eq!(
+            found[0].instructions,
+            "Read the changed files.\nThen report."
+        );
     }
 
     #[test]
