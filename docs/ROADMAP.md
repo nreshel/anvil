@@ -153,7 +153,7 @@ Next:
 | Run it on real iPhones | **Started**: *Measure* on the Models screen records memory and speed, and the tuner's phone overhead follows what it measured. Still to do: run it on 6, 8 and 12 GB phones and fold the shared results into the defaults; ship llama.cpp's Metal shaders built (a `.metallib`) to end the first-launch wait | S |
 | Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
-| Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
+| Heat and battery | **Started**: when the phone is hot (iOS's `.serious` or `.critical`) or in Low Power Mode, replies are capped at 512 tokens (256 when very hot) and the model thinks as little as it allows, with a note above the message box (`anvil-mobile/src/easing.rs`). Still to do: a smaller model or a shorter context when hot, and laptops on battery | S |
 
 ## Features for everyday use
 
@@ -202,6 +202,7 @@ model's projector file).
 4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
    tuning visible and keep a hot phone or a laptop on battery responsive. llama.cpp now runs
    on the fast cores only.
+   A hot phone, or one in Low Power Mode, now replies shorter and thinks less.
 5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
    model for your computer is out".
 6. **Developer mode quality**: a language server's diagnostics after edits (a quick check
