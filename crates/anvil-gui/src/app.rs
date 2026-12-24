@@ -1104,9 +1104,28 @@ impl App {
         }
     }
 
+    /// Shows the chat at `index`, in its project. False if its project
+    /// couldn't be opened.
+    pub(super) fn select_chat(&mut self, index: usize) -> bool {
+        if self.current == Some(index) {
+            return true;
+        }
+        let project = self.tasks[index].project.clone();
+        if self.prefs.project.as_ref() != Some(&project) {
+            self.open_project(project.clone());
+            if self.prefs.project.as_ref() != Some(&project) {
+                return false;
+            }
+        }
+        self.clear_notes();
+        self.current = Some(index);
+        self.panel_over = false;
+        true
+    }
+
     /// Applies the current chat's changes, yours included. Unsaved edits
     /// would stay out, so it asks about those first.
-    fn apply(&mut self) {
+    pub(super) fn apply(&mut self) {
         let Some(index) = self.current else {
             return;
         };
@@ -1194,7 +1213,7 @@ impl App {
     }
 
     /// Acts on the current task's changes.
-    fn review(&mut self, request: Request) {
+    pub(super) fn review(&mut self, request: Request) {
         let (handle, servers) = (self.handle.clone(), self.servers.clone());
         let Some(task) = self.current_task() else {
             return;

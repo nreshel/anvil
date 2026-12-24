@@ -7,7 +7,7 @@ edition.workspace = true
 [features]
 default = ["server"]
 # What the computer runs. The phone needs only the client.
-server = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio-rustls", "dep:rcgen", "dep:if-addrs"]
+server = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio-rustls", "dep:rcgen", "dep:if-addrs", "dep:mdns-sd"]
 
 [dependencies]
 serde.workspace = true
@@ -25,6 +25,7 @@ http-body-util = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

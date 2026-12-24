@@ -364,6 +364,11 @@ fn carry(before: &[FileChange], now: &mut [FileChange]) -> Vec<String> {
 }
 
 /// Each changed file, before and after.
+/// What the sandbox changed, file by file, as the panel shows it.
+pub fn changed_files(sandbox: &Sandbox) -> Result<Vec<FileChange>, SandboxError> {
+    load(sandbox).map(|(_, files)| files)
+}
+
 fn load(sandbox: &Sandbox) -> Result<(String, Vec<FileChange>), SandboxError> {
     let revision = sandbox.checkpoint()?;
     let by_hand = sandbox.by_hand(None)?;

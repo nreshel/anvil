@@ -43,6 +43,8 @@ fn a_pairing_link_says_everything_once() {
 struct Window {
     answered: Option<Answer>,
     sent: Vec<Message>,
+    /// Its changes were applied (true) or discarded (false).
+    settled: Option<bool>,
 }
 
 impl Window {
@@ -87,7 +89,8 @@ impl Window {
                 always: true,
                 choices: Vec::new(),
             }),
-            changed: Vec::new(),
+            changed: vec!["src/lib.rs".into()],
+            settled: self.settled.is_some(),
             revision: u64::from(self.answered.is_some()),
         }
     }
@@ -105,6 +108,8 @@ impl Window {
                         name: "anvil".into(),
                         path: "/src/anvil".into(),
                     }],
+                    // The server says where it is.
+                    hosts: Vec::new(),
                 });
             }
             Call::Chats(reply) => {
@@ -134,6 +139,32 @@ impl Window {
             }
             Call::Stop { reply, .. } => {
                 let _ = reply.send(Err("It isn't running.".into()));
+            }
+            Call::Changes { reply, .. } => {
+                let files = if self.settled.is_some() {
+                    Vec::new()
+                } else {
+                    vec![FileDiff {
+                        path: "src/lib.rs".into(),
+                        kind: "modified".into(),
+                        before: "fn a() {}\n".into(),
+                        after: "fn a() {}\nfn b() {}\n".into(),
+                        left_out: false,
+                    }]
+                };
+                let can_settle = self.settled.is_none();
+                let _ = reply.send(Ok(Changes { files, can_settle }));
+            }
+            Call::Apply { reply, .. } | Call::Discard { reply, .. } if self.settled.is_some() => {
+                let _ = reply.send(Err("Its changes were applied or discarded already.".into()));
+            }
+            Call::Apply { reply, .. } => {
+                self.settled = Some(true);
+                let _ = reply.send(Ok(()));
+            }
+            Call::Discard { reply, .. } => {
+                self.settled = Some(false);
+                let _ = reply.send(Ok(()));
             }
         }
     }
@@ -286,4 +317,94 @@ async fn a_computer_that_isnt_there_says_so() {
     let error = phone.about().await.unwrap_err();
     assert_eq!(error, RemoteError::Unreachable("Test Mac".into()));
     assert!(error.to_string().contains("same network or Tailscale"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_learns_where_the_computer_is_and_reviews_its_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let (server, desk) = Server::start(dir.path(), 0, "Test Mac", || {}, &runtime).unwrap();
+    let window = Arc::new(Mutex::new(Window::default()));
+    run(desk, Arc::clone(&window));
+    // The link names the computer on the local network too, last.
+    let mut link = server.pairing().unwrap();
+    let name = crate::local_name(server.fingerprint());
+    assert_eq!(link.hosts.last(), Some(&name));
+    assert!(name.starts_with("anvil-") && name.ends_with(".local"));
+    here(&mut link);
+    let computer = Client::pair(&link.to_url(), "Test iPhone").await.unwrap();
+    assert_eq!(computer.hosts, ["127.0.0.1"]);
+
+    // It says where else it is: the phone keeps that, after the address
+    // that answers.
+    let phone = Client::new(computer).unwrap();
+    let about = phone.about().await.unwrap();
+    assert_eq!(about.hosts.last(), Some(&name));
+    let known = phone.computer().hosts;
+    assert_eq!(known[0], "127.0.0.1");
+    assert!(known.contains(&name));
+
+    // Its changes, to review, then applied; once only.
+    let changes = phone.changes(7).await.unwrap();
+    assert!(changes.can_settle);
+    assert_eq!(changes.files[0].path, "src/lib.rs");
+    assert!(changes.files[0].after.contains("fn b"));
+    phone.apply(7).await.unwrap();
+    assert_eq!(window.lock().unwrap().settled, Some(true));
+    assert!(phone.view(7, 0, None).await.unwrap().settled);
+    assert!(phone.changes(7).await.unwrap().files.is_empty());
+    assert_eq!(
+        phone.discard(7).await.unwrap_err(),
+        RemoteError::Refused("Its changes were applied or discarded already.".into())
+    );
+}
+
+#[test]
+fn a_phone_keeps_a_few_addresses_and_the_one_that_answers() {
+    let client = Client::new(Computer {
+        name: "Test Mac".into(),
+        hosts: vec!["10.0.0.2".into()],
+        port: 1,
+        fingerprint: "00".repeat(32),
+        key: String::new(),
+    })
+    .unwrap();
+    let many: Vec<String> = (3..20).map(|n| format!("10.0.0.{n}")).collect();
+    client.learn(&many);
+    client.learn(&["10.0.0.2".into(), " ".into()]);
+    let hosts = client.computer().hosts;
+    assert_eq!(hosts.len(), 8);
+    assert_eq!(hosts[0], "10.0.0.2");
+    // The newest are kept: the computer said them last.
+    assert_eq!(hosts.last().unwrap(), "10.0.0.19");
+}
+
+/// Asks the local network for the computer's name, as a phone's system
+/// does when an address it has stops answering.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a network that carries multicast"]
+async fn the_computer_answers_for_its_name_on_the_local_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let (server, _desk) = Server::start(dir.path(), 0, "Test Mac", || {}, &runtime).unwrap();
+    let name = format!("{}.", crate::local_name(server.fingerprint()));
+    let asking = mdns_sd::ServiceDaemon::new().unwrap();
+    let answers = asking.resolve_hostname(&name, Some(5000)).unwrap();
+    let found = tokio::task::spawn_blocking(move || {
+        while let Ok(event) = answers.recv() {
+            match event {
+                mdns_sd::HostnameResolutionEvent::AddressesFound(_, found) => return Some(found),
+                mdns_sd::HostnameResolutionEvent::SearchTimeout(_) => return None,
+                _ => {}
+            }
+        }
+        None
+    })
+    .await
+    .unwrap();
+    let _ = asking.shutdown();
+    assert!(
+        found.is_some_and(|found| !found.is_empty()),
+        "nobody answered for {name}"
+    );
 }
