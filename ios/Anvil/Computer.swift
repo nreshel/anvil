@@ -330,16 +330,17 @@ final class ComputerSession {
     }
 
     /// Applies the chat's changes to its project, or throws them away, as the
-    /// computer's window does: it shows this chat then. Nil when it's done;
-    /// otherwise why not.
-    func settle(apply: Bool) async -> String? {
+    /// computer's window does: it shows this chat then. With the `revision`
+    /// you reviewed, only what's kept in `files` is applied. Nil when it's
+    /// done; otherwise why not.
+    func settle(apply: Bool, revision reviewed: String? = nil, files: [RemoteKept] = []) async -> String? {
         guard let remote = connect(), let chat = chatID else {
             return "\(name) isn't connected."
         }
         do {
             try await Task.detached(priority: .userInitiated) {
                 if apply {
-                    try remote.apply(chat: chat)
+                    try remote.apply(chat: chat, revision: reviewed, files: files)
                 } else {
                     try remote.discard(chat: chat)
                 }

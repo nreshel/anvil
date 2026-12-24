@@ -4,12 +4,15 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use anvil_remote::protocol::{Answer, Asking, ChatView, Message, Mode, Status};
+use anvil_remote::protocol::{
+    Answer, Asking, ChatView, Choices, FileDiff, Kept, Message, Mode, Status,
+};
 use anvil_remote::{Client, RemoteError};
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 
-use super::ui_tests::{demo, frames, picture};
+use super::files_tests::{LIB, read, real, with_sandbox};
+use super::ui_tests::{demo, frames, picture, wait_for};
 use crate::thread::Item;
 
 /// What the phone saw.
@@ -140,6 +143,114 @@ fn a_phone_runs_a_task_here_and_answers_its_approval() {
         |item: &Item| matches!(item, Item::Note(note) if note == "Sent from your phone");
     assert!(app.tasks[0].thread.items.iter().any(from_phone));
     assert_eq!(app.remote.server().unwrap().phones()[0].name, "Test iPhone");
+}
+
+/// What to apply, as a phone says it.
+fn choices(revision: &str, files: &[FileDiff], kept: &[bool]) -> Choices {
+    let files = files.iter().map(|file| Kept {
+        path: file.path.clone(),
+        kept: kept.to_vec(),
+    });
+    Choices {
+        revision: revision.into(),
+        files: files.collect(),
+    }
+}
+
+/// Applies once the window has read the changes: after a no, it reads them
+/// again.
+async fn apply(phone: &Client, chat: u64, choices: &Choices) -> Result<(), RemoteError> {
+    let started = Instant::now();
+    loop {
+        match phone.apply(chat, Some(choices)).await {
+            Err(error)
+                if error.to_string().contains("busy")
+                    && started.elapsed() < Duration::from_secs(20) =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            said => return said,
+        }
+    }
+}
+
+/// Reviews chat `chat` and applies its first part only.
+async fn reviewer(link: String, chat: u64) -> Result<(), RemoteError> {
+    let phone = Client::new(Client::pair(&link, "Test iPhone").await?)?;
+    let changes = phone.changes(chat).await?;
+    assert!(changes.can_settle);
+    let files = changes.files;
+    // As it was left in the window.
+    assert_eq!(files[0].kept, [false, true]);
+    let revision = changes.revision.expect("the computer takes choices");
+    for (wrong, why) in [
+        (
+            choices("0123", &files, &[true, false]),
+            "look at them again",
+        ),
+        (choices(&revision, &files, &[true]), "look at them again"),
+        (choices(&revision, &[], &[]), "rejected every change"),
+        (
+            choices(&revision, &files, &[false, false]),
+            "rejected every change",
+        ),
+    ] {
+        let said = apply(&phone, chat, &wrong).await.unwrap_err();
+        assert!(said.to_string().contains(why), "{said}");
+    }
+    let mine = choices(&revision, &files, &[true, false]);
+    apply(&phone, chat, &mine).await?;
+    // It answered once it was done.
+    assert!(phone.view(chat, 0, None).await?.settled);
+    let again = phone.apply(chat, Some(&mine)).await.unwrap_err();
+    assert!(again.to_string().contains("already"), "{again}");
+    Ok(())
+}
+
+#[test]
+fn a_phone_applies_one_part_and_leaves_the_other_out() {
+    let folder = tempfile::tempdir().unwrap();
+    let phones = tempfile::tempdir().unwrap();
+    let (project, _sandbox) = with_sandbox(folder.path());
+    let mut h = real(project.path());
+    h.state_mut().current = Some(0);
+    wait_for(&mut h, "changes", |h| {
+        !h.state().tasks[0].review.files.is_empty()
+    });
+    h.state_mut().tasks[0].review.files[0].accepted = vec![false, true];
+    {
+        let app = h.state_mut();
+        app.remote.dir = phones.path().to_path_buf();
+        app.prefs.developer = true;
+        app.prefs.remote.on = true;
+        app.prefs.remote.port = 0;
+    }
+    frames(&mut h, 2);
+    let chat = h.state().tasks[0].id;
+    let server = h.state().remote.server().expect("it listens");
+    let mut link = server.pairing().unwrap();
+    link.hosts = vec!["127.0.0.1".into()];
+    let link = link.to_url();
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _ = done.send(runtime.block_on(reviewer(link, chat)));
+    });
+    let start = Instant::now();
+    loop {
+        match result.try_recv() {
+            Ok(reviewed) => break reviewed.unwrap(),
+            Err(mpsc::TryRecvError::Disconnected) => panic!("the phone's checks failed"),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "it never ended");
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+    // The first part, though the window had left it out; not the second.
+    let first = LIB.replace("//! Text spans.", "//! Spans of text.");
+    assert_eq!(read(project.path(), "src/lib.rs"), first);
+    assert!(h.state().tasks[0].applied, "Undo apply takes it back");
 }
 
 #[test]

@@ -61,6 +61,32 @@ final class AnvilTests: XCTestCase {
     }
 
     @MainActor
+    func testRejectedPartsOfTheComputersChangesStayRejected() {
+        let before = (1...20).map { "line \($0)\n" }.joined()
+        let after = before.replacingOccurrences(of: "line 2\n", with: "two\n")
+            .replacingOccurrences(of: "line 18\n", with: "eighteen\n")
+        func change(_ after: String, kept: [Bool]) -> RemoteFileDiff {
+            RemoteFileDiff(path: "a.txt", kind: "modified", before: before, after: after, leftOut: false, kept: kept)
+        }
+        // As the window has it: the first part was rejected there.
+        var file = RemoteReviewView.File(change(after, kept: [false, true]))
+        XCTAssertEqual(file.hunks.count, 2)
+        XCTAssertTrue(file.byPart)
+        XCTAssertEqual(file.kept, [false, true])
+        file.kept = [true, false]
+        XCTAssertFalse(file.rejected)
+        // Read again: the same file keeps your choices, another one doesn't.
+        let same = RemoteReviewView.File(change(after, kept: [true, true]), earlier: [file])
+        XCTAssertEqual(same.kept, [true, false])
+        let other = RemoteReviewView.File(change(after + "more\n", kept: [true, true]), earlier: [file])
+        XCTAssertEqual(other.kept, [true, true])
+        file.keepAll(false)
+        XCTAssertTrue(file.rejected)
+        // A computer that sees other parts than this phone: the file as one.
+        XCTAssertFalse(RemoteReviewView.File(change(after, kept: [true])).byPart)
+    }
+
+    @MainActor
     func testTheComputersTurnsReadAsThisPhonesThread() {
         let step = Card(tool: "run_command", verb: "Ran", rest: "`cargo test`", meta: "", detail: "ok", state: .done)
         let turns = [

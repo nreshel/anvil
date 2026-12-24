@@ -195,10 +195,10 @@ model's projector file).
    so the first launch doesn't wait.
 2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
    workspace, and only on one branch or by hand.
-3. **Remote mode's rough edges** (started): the phone connects again when it changes network,
-   finds the computer by its mDNS name when its address changes, and reviews, applies or
-   discards a chat's changes. Still to do: undo a part from the phone, and Tailscale's own
-   names (MagicDNS) for when the phone isn't on the same network.
+3. **Remote mode's rough edges** (done, to be tried over Tailscale): the phone connects again
+   when it changes network, finds the computer by its mDNS or Tailscale name (MagicDNS) when its
+   address changes, and reviews a chat's changes: it applies the parts you keep, or discards
+   everything.
 4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
    tuning visible and keep a hot phone or a laptop on battery responsive. llama.cpp now runs
    on the fast cores only.

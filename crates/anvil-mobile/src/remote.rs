@@ -194,6 +194,10 @@ pub struct RemoteFileDiff {
     pub after: String,
     /// Not text, or too large to show here: only its name.
     pub left_out: bool,
+    /// Whether each part of the change is kept, as the computer's window has
+    /// it: one per hunk of `diff(before, after)`, or one for a file without
+    /// any.
+    pub kept: Vec<bool>,
 }
 
 /// What a chat changed on the computer, to review.
@@ -202,6 +206,16 @@ pub struct RemoteChanges {
     pub files: Vec<RemoteFileDiff>,
     /// Apply and Discard can be done now.
     pub can_settle: bool,
+    /// Give it back to `apply`, with the parts you keep. None: the computer
+    /// has an older Anvil, which applies all or nothing.
+    pub revision: Option<String>,
+}
+
+/// A changed file, and which of its parts to apply (`RemoteFileDiff::kept`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteKept {
+    pub path: String,
+    pub kept: Vec<bool>,
 }
 
 fn turn(turn: wire::Turn) -> RemoteTurn {
@@ -391,16 +405,37 @@ impl Remote {
                     before: file.before,
                     after: file.after,
                     left_out: file.left_out,
+                    kept: file.kept,
                 })
                 .collect(),
             can_settle: changes.can_settle,
+            revision: changes.revision,
         })
     }
 
     /// Applies the chat's changes to its project, as Apply in the
-    /// computer's window, which then shows that chat.
-    pub fn apply(&self, chat: u64) -> Result<(), MobileError> {
-        runtime()?.block_on(self.client.apply(chat)).map_err(failed)
+    /// computer's window, which then shows that chat. With the `revision`
+    /// you reviewed, only the parts in `files` (every changed file) that are
+    /// kept, and nothing at all if the changes aren't those any more.
+    pub fn apply(
+        &self,
+        chat: u64,
+        revision: Option<String>,
+        files: Vec<RemoteKept>,
+    ) -> Result<(), MobileError> {
+        let choices = revision.map(|revision| wire::Choices {
+            revision,
+            files: files
+                .into_iter()
+                .map(|file| wire::Kept {
+                    path: file.path,
+                    kept: file.kept,
+                })
+                .collect(),
+        });
+        runtime()?
+            .block_on(self.client.apply(chat, choices.as_ref()))
+            .map_err(failed)
     }
 
     /// Throws the chat's changes away. Ask first.

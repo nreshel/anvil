@@ -12,6 +12,8 @@ pub mod pairing;
 pub mod protocol;
 #[cfg(feature = "server")]
 mod server;
+#[cfg(feature = "server")]
+mod tailnet;
 mod tls;
 
 pub use client::Client;
