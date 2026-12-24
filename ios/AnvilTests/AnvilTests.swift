@@ -267,6 +267,39 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(message.pictures, [])
     }
 
+    /// + always offers photos: when they can't be sent, it says what helps.
+    func testWhyAPhotoCannotBeSent() {
+        func why(
+            sees: Bool = false, able: Bool = false, here: Bool = false, missing: UInt64? = nil, coming: Bool = false
+        ) -> Unseen? {
+            Unseen(sees: sees, able: able, here: here, missing: missing, coming: coming)
+        }
+        XCTAssertNil(why(sees: true, able: true, here: true))
+        XCTAssertEqual(why(able: true, here: true), .mode)
+        XCTAssertEqual(why(here: true), .reload)
+        XCTAssertEqual(why(missing: 900), .download(900))
+        XCTAssertEqual(why(missing: 900, coming: true), .downloading)
+        XCTAssertEqual(why(), .model)
+        XCTAssertTrue(Unseen.model.explained("Qwen3").hasPrefix("Qwen3 reads words only."))
+    }
+
+    func testAPhotoInFilesIsAPhoto() {
+        for name in ["a.jpg", "a.HEIC", "a.png", "a.webp"] {
+            XCTAssertTrue(ChatView.isPhoto(URL(fileURLWithPath: "/" + name)), name)
+        }
+        for name in ["a.svg", "a.pdf", "a.txt", "a.swift", "a"] {
+            XCTAssertFalse(ChatView.isPhoto(URL(fileURLWithPath: "/" + name)), name)
+        }
+    }
+
+    /// A file can go without words: the model is asked what it says.
+    func testAFileWithoutWordsIsAskedAbout() {
+        let file = ChatSession.Attached(name: "note.txt", text: "3 pm")
+        XCTAssertEqual(ChatSession.asked("When?", files: [file]), "When?")
+        XCTAssertEqual(ChatSession.asked("", files: [file]), "What does the attached file say?")
+        XCTAssertEqual(ChatSession.asked("", files: []), "")
+    }
+
     /// What the keyboard hands back of a sent message is cleared; what you
     /// type next isn't.
     func testTextLeftInTheBoxAfterSendingIsCleared() {

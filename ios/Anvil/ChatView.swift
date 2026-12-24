@@ -18,6 +18,8 @@ struct ChatView: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var takingPhoto = false
     @State private var unreadable: String?
+    /// Why a photo you wanted to add can't be, to say so.
+    @State private var unseen: Unseen?
     @State private var showingProjects = false
     @State private var showingPlugins = false
     @State private var showingThinking = false
@@ -28,7 +30,14 @@ struct ChatView: View {
 
     // In parts: as one expression it's more than Swift's type checker takes.
     var body: some View {
-        withFiles
+        withPhotos
+            // What you were writing when the model was loaded again.
+            .onAppear {
+                if let held = chat.held {
+                    (draft, files) = (held.text, held.files)
+                    chat.held = nil
+                }
+            }
             .talks(draft: draft, line: chat.lines.last, writing: chat.replying, grows: true)
             // Each chat keeps what you typed and didn't send.
             .onChange(of: chat.chatID) { old, new in
@@ -161,8 +170,20 @@ struct ChatView: View {
             .alert("That file can't be read", isPresented: failed) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("\(unreadable ?? "") isn't text or a PDF with text in it. To ask about a photo or a "
-                    + "scan, use a model that sees photos, then + and Photo library.")
+                Text("\(unreadable ?? "") isn't text or a PDF with text in it. Save a Word or Pages document "
+                    + "as a PDF first. For a scan, add a photo of it.")
+            }
+    }
+
+    /// Adding photos, or why they can't be.
+    private var withPhotos: some View {
+        let blind: Binding<Bool> = Binding(get: { unseen != nil }, set: { if !$0 { unseen = nil } })
+        return withFiles
+            .alert("Photos aren't on here yet", isPresented: blind, presenting: unseen) { why in
+                Button("Cancel", role: .cancel) {}
+                remedy(why)
+            } message: { why in
+                Text(why.explained(chat.name ?? "This model"))
             }
             .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: 4, matching: .images)
             .onChange(of: picked) {
@@ -192,7 +213,16 @@ struct ChatView: View {
         switch picked {
         case .success(let urls):
             for url in urls {
-                if let file = Self.read(url) {
+                if Self.isPhoto(url) {
+                    // A photo kept in Files: as one from the library.
+                    if let why = whyUnseen {
+                        unseen = why
+                    } else if let photo = Self.readPhoto(url) {
+                        photos.append(photo)
+                    } else {
+                        unreadable = url.lastPathComponent
+                    }
+                } else if let file = Self.read(url) {
                     files.append(file)
                 } else {
                     unreadable = url.lastPathComponent
@@ -396,33 +426,81 @@ struct ChatView: View {
         .shadow(color: .black.opacity(0.18), radius: 12, y: 2)
     }
 
-    /// What you add to a message: files, and photos for a model that sees.
-    @ViewBuilder
+    /// What you add to a message: photos and files. Photos are always there
+    /// to choose: when they can't be sent, choosing them says why.
     private var add: some View {
-        if chat.sees {
-            Menu {
-                Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhotos = true }
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button("Take a photo", systemImage: "camera") { takingPhoto = true }
-                }
-                Button("Attach files", systemImage: "doc") { attaching = true }
-            } label: {
-                // As the other buttons in the row (`IconButton`).
-                Image(systemName: "plus")
-                    .font(.system(size: 17))
-                    .foregroundStyle(Anvil.text2)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+        Menu {
+            Button("Photo library", systemImage: "photo.on.rectangle") { ifSeen { pickingPhotos = true } }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Take a photo", systemImage: "camera") { ifSeen { takingPhoto = true } }
             }
-            .accessibilityLabel("Add photos or files")
+            Button("Attach files", systemImage: "doc") { attaching = true }
+        } label: {
+            // As the other buttons in the row (`IconButton`).
+            Image(systemName: "plus")
+                .font(.system(size: 17))
+                .foregroundStyle(Anvil.text2)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Add photos or files")
+    }
+
+    /// Why photos can't go with the next message. Nil: they can.
+    private var whyUnseen: Unseen? {
+        let model = library.current
+        return Unseen(
+            sees: chat.sees,
+            able: chat.details?.sees == true,
+            here: model?.seeing != nil,
+            missing: model?.projector?.file?.bytes,
+            coming: model.flatMap { library.progress($0) } != nil
+        )
+    }
+
+    private func ifSeen(_ choose: () -> Void) {
+        if let why = whyUnseen {
+            unseen = why
         } else {
-            Button("Attach files", systemImage: "plus") { attaching = true }
-                .buttonStyle(IconButton())
+            choose()
+        }
+    }
+
+    /// The button that puts it right.
+    @ViewBuilder
+    private func remedy(_ why: Unseen) -> some View {
+        switch why {
+        case .mode:
+            Button("Switch to Chat") { chat.mode = .chat }
+                .disabled(chat.replying)
+        case .reload:
+            Button("Load it again") {
+                if let model = library.current {
+                    chat.held = (draft, files)
+                    Task { await library.load(model) }
+                }
+            }
+            .disabled(chat.replying)
+        case .download(let bytes):
+            Button("Download \(bytes.bytes)") {
+                if let model = library.current {
+                    library.download(model)
+                }
+            }
+        case .downloading:
+            EmptyView()
+        case .model:
+            Button("Choose a model") {
+                chat.held = (draft, files)
+                library.unload()
+            }
+            .disabled(chat.replying)
         }
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (chat.sees && !photos.isEmpty)
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty
+            || (chat.sees && !photos.isEmpty)
     }
 
     /// The round button: send, or stop while it answers.
@@ -691,6 +769,25 @@ struct ChatView: View {
             }
                 .disabled(chat.replying)
         }
+    }
+
+    /// A picture, to look at rather than read. An SVG is text.
+    static func isPhoto(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension) else {
+            return false
+        }
+        return type.conforms(to: .image) && !type.conforms(to: .svg)
+    }
+
+    /// A photo in Files, kept as one from the library: its name.
+    static func readPhoto(_ url: URL) -> String? {
+        let opened = url.startAccessingSecurityScopedResource()
+        defer {
+            if opened {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        return (try? Data(contentsOf: url)).flatMap { Photos.keep(data: $0) }
     }
 
     /// A file as text: plain text as it is, a PDF's text. None for
