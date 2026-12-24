@@ -1,0 +1,170 @@
+# Test checklist: real devices
+
+These features pass their automated tests, but nobody has tried them on a real computer or
+phone. Tick a box when you see what it says after **You should see**. When something's off,
+fill in [the form at the end](#when-something-is-off) and give it to Claude.
+
+You don't need to do it all. For the most value, do **A1, A2, B1 and C1**.
+
+## Before you start
+
+- [ ] Update your copy and build it again. **Windows:** `git pull`, then
+      `.\scripts\build-windows.ps1 -DesktopShortcut`. **Mac:** `git pull`, then
+      `bash scripts/build-macos.sh`, and open the new `.dmg` in `dist`.
+- [ ] Have a model from setup: **Settings → Models → Set up a model…**, once for
+      **General chat** and once for **Coding**. A1, A4 and A5 need one, A2 needs both.
+- [ ] Know the bar at the bottom of the window. After a reply it shows the speed (`42 tok/s`)
+      and how much of the prompt didn't have to be read again (`87% cached`).
+
+## A. On your computer (Windows or Mac)
+
+### A1. Tuning panel
+
+- [ ] Open **Settings → Models → Tuning → Adjust…**
+      **You should see** each model from setup, where it would run, its speed and its memory.
+- [ ] Pick a very long **Context**.
+      **You should see** the memory go up. If it no longer fits, it says so and **Save** is off.
+- [ ] Pick a shorter **Context** that fits, choose **Save**, then send a message.
+      **You should see** the model load, then answer.
+- [ ] Open **Adjust…** again.
+      **You should see** your choice kept. If it isn't setup's own, **Use it** goes back to that.
+
+### A2. A model remembers what it read (needs PR #22)
+
+- [ ] In an everyday chat, paste two or three pages of text and ask about it. Note how long the
+      first word takes: ______ s
+- [ ] Start a coding task, so that Anvil switches models. When it's done, go back to the first
+      chat and ask something else about the text.
+      **You should see** the model load, then answer sooner than the first time, with a high
+      `% cached`. First word: ______ s
+- [ ] Close the window, open Anvil again, and ask once more in that chat.
+      **You should see** the same. The window may take up to 8 s to close.
+- [ ] Look in `.anvil/prompt-cache` in your home folder. Size of the largest file: ______ GB
+- [ ] Delete a chat you don't need.
+      **You should see** that folder empty.
+- [ ] If you use gpt-oss: after a reload, start a *new* task in the same project. `% cached` on
+      its first reply: ______ (it may be low; that's the open question)
+
+### A3. A second task starts sooner
+
+- [ ] In Developer mode, open a project and run a small task in **Agent** mode. When it's done,
+      choose **New chat** and give it a different task, without closing the model.
+      **You should see** the second task's first step come sooner, and a higher `% cached`.
+      First: ______ s, second: ______ s
+
+### A4. Model manager
+
+- [ ] Open **Settings → Models** and wait a few seconds.
+      **You should see** **Downloaded models**, with the window staying quick meanwhile.
+- [ ] If a model says **A newer file is in the list**, choose **Update**.
+      **You should see** its progress, then the note gone, and the model still answers.
+- [ ] If there's **A better model is out**, choose **Set it up…**
+      **You should see** setup open with that model chosen. You can close it there.
+
+The last two only appear when there is something newer. If they don't, leave them open.
+
+### A5. Fast cores only
+
+Worth it only if your processor has fast and slow cores (Apple's chips, and most Intel ones
+since the 12th generation) *and* the model doesn't fit wholly on the graphics card. Otherwise
+the speeds should be about the same.
+
+- [ ] Ask for a long answer and note the speed: ______ tok/s
+- [ ] Close the model (**Close** in the bottom bar). In `.anvil/model-setup/anvil.toml` in your
+      home folder, add `--threads N` to `extra_args` under `[server]`, where N is your number of
+      cores, slow ones included. Restart Anvil and ask the same: ______ tok/s
+      **You should see** the first number be as high or higher.
+- [ ] Take `--threads N` out again and restart Anvil.
+
+### A6. Errors shown after each edit (for programmers)
+
+Needs Developer mode, and one of these installed:
+
+| Language | Install |
+|---|---|
+| Rust | `rustup component add rust-analyzer` |
+| TypeScript | `npm install -g typescript typescript-language-server` |
+
+- [ ] In a project in that language, ask in **Agent** mode: *"In \<file\>, add a function that
+      returns a variable that doesn't exist, then fix it."*
+      **You should see** a check named `rust-analyzer` or `typescript-language-server` after the
+      edit, with the error and its line, and then *no errors* after the fix.
+- [ ] Did it come on Windows, a Mac, or both? ______
+
+## B. On a laptop
+
+### B1. Thinks less on battery
+
+- [ ] Unplug it and wait 30 seconds.
+      **You should see** **On battery: thinking less** in the bottom bar.
+- [ ] Send a message to a model that thinks.
+      **You should see** little or no thinking before the answer.
+- [ ] Switch off **Settings → Models → Save battery**.
+      **You should see** the note go. Switch it on again afterwards.
+- [ ] Plug it in and wait 30 seconds.
+      **You should see** the note go.
+
+## C. On your iPhone
+
+Install the app again first: plug the iPhone into a Mac with Xcode and run
+`ios/install-on-iphone.sh`.
+
+### C1. Low Power Mode and heat
+
+- [ ] Switch on Low Power Mode (iPhone's Settings → Battery), and open a chat in Anvil.
+      **You should see** a line above the message box that says Low Power Mode is on.
+- [ ] Ask for a long story.
+      **You should see** a shorter answer than usual, and little thinking.
+- [ ] Switch Low Power Mode off.
+      **You should see** the line go.
+- [ ] If the phone happens to get hot in long use, the line should say so. Don't heat it up on
+      purpose.
+
+### C2. Measure
+
+- [ ] On the Models screen, choose **Measure** by a model you have, then **Share the results**,
+      and give the text to Claude. Phones with 6, 8 and 12 GB of memory all help.
+
+### C3. Your computer from the phone
+
+Pair first, if you haven't: **Settings → Your phone → Show QR code…** on the computer, and scan
+it with the iPhone.
+
+- [ ] Open a chat on the computer from the phone. Turn the phone's Wi-Fi off and on again.
+      **You should see** it connect again by itself.
+- [ ] With [Tailscale](https://tailscale.com) on both: switch the phone from Wi-Fi to mobile
+      data.
+      **You should see** it connect again, and the chat still work.
+- [ ] From the phone, ask for a small change to two files in a project. Choose **Review**,
+      **Reject** one part, then **Apply**.
+      **You should see** only the parts you kept in the project on the computer.
+- [ ] Do it again and choose **Discard**.
+      **You should see** the project unchanged.
+
+### C4. Voice
+
+- [ ] Tap the microphone, say something, then send it.
+      **You should see** your words as you say them, and hear the answer read aloud.
+- [ ] Do the same with the phone in Silent Mode.
+      **You should** hear nothing.
+
+## When something is off
+
+Copy this, fill it in, and paste it to Claude. A screenshot helps too.
+
+```text
+Step (such as A2, second box):
+Device and system (such as Windows 11, RTX 4070; or iPhone 15 Pro, iOS 26):
+Model:
+What I did:
+What I saw:
+```
+
+If a model didn't load or stopped, add the last 30 lines of its log, `anvil-llama-server.log`,
+in the system's temporary folder. The log can hold parts of your chats: read it before you
+share it.
+
+```text
+Windows (PowerShell):  Get-Content $env:TEMP\anvil-llama-server.log -Tail 30
+Mac (Terminal):        tail -30 "$TMPDIR/anvil-llama-server.log"
+```
