@@ -17,6 +17,8 @@ use crate::prompt;
 
 /// Tools used for one answer, at most.
 pub(crate) const MOST: u32 = 4;
+/// The same when it may write plugins: a bundle takes a call for each part.
+const MOST_WITH_PLUGINS: u32 = 10;
 /// Room a tool's result needs, in tokens.
 const RESULT: usize = 3000;
 
@@ -54,6 +56,23 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 self.attachments
             ));
         }
+        let mut used: Vec<ToolCall> = Vec::new();
+        // With a file attached, the message is about that one.
+        let found = if self.attachments.is_empty() {
+            self.extras.suggest(task, cancel).await
+        } else {
+            None
+        };
+        if let Some((call, output)) = found {
+            message.push_str(&prompt::suggested(&output.text));
+            let action = Action::Tool(call.clone());
+            send(events, AgentEvent::Step { number: 1, action });
+            used.push(call.clone());
+            let result = Ok(output);
+            send(events, AgentEvent::ToolResult { call, result });
+        }
+        // Anvil's own step, if it took one: the model's come after it.
+        let own = u32::from(!used.is_empty());
         message.push_str(task);
         if self.heard {
             message.push_str(prompt::HEARD);
@@ -67,16 +86,20 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
 
         let schema = |error: anvil_llm::StructuredError| AgentError::Schema(error.to_string());
         let form = self.extras.choice_form().map_err(schema)?;
-        let mut used: Vec<ToolCall> = Vec::new();
+        let most = if self.extras.adds_plugins() {
+            MOST_WITH_PLUGINS
+        } else {
+            MOST
+        };
         if let Some(form) = &form {
-            for step in 1..=MOST {
+            for step in 1..=most {
                 let chars: usize = request.messages.iter().map(|m| m.content.len()).sum();
                 // The budget is the prompt's alone: the reply has room next to it.
                 if chars / 4 + RESULT > self.settings.budget_tokens {
                     break;
                 }
                 let mut ask = request.clone();
-                let question = if step == 1 {
+                let question = if own + step == 1 {
                     prompt::USE_A_TOOL
                 } else {
                     prompt::USE_ANOTHER
@@ -98,14 +121,14 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     break;
                 };
                 // The same again can't tell it anything new.
-                if used.contains(&call) {
+                if used.contains(&call) && !self.extras.may_repeat(&call) {
                     break;
                 }
                 used.push(call.clone());
                 send(
                     events,
                     AgentEvent::Step {
-                        number: step,
+                        number: own + step,
                         action: Action::Tool(call.clone()),
                     },
                 );
@@ -113,7 +136,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 if matches!(result, Err(ToolError::Cancelled)) || cancel.is_cancelled() {
                     return Ok(Outcome::Cancelled);
                 }
-                let (told, _) = prompt::result(step, MOST - step, &call, &result);
+                let (told, _) = prompt::result(own + step, most - step, &call, &result);
                 send(events, AgentEvent::ToolResult { call, result });
                 // The conversation only grows at its end, so the server can
                 // reuse what it has already read.
@@ -125,10 +148,13 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         if cancel.is_cancelled() {
             return Ok(Outcome::Cancelled);
         }
-        if !used.is_empty() {
+        if used.len() > own as usize {
             add(&mut request, prompt::ANSWER_WITH_RESULTS);
         }
-        let number = u32::try_from(used.len()).unwrap_or(MOST) + 1;
+        if self.extras.left_plugins_alone() {
+            add(&mut request, prompt::NO_PLUGIN_CHANGED);
+        }
+        let number = u32::try_from(used.len()).unwrap_or(most) + 1;
         self.reply(&request, number, events, cancel).await
     }
 
@@ -151,6 +177,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 })
                 .await;
             if !allowed {
+                self.extras.declined(call);
                 return Err(ToolError::Rejected(prompt::SAID_NO.into()));
             }
         }

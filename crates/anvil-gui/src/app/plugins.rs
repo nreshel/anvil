@@ -150,7 +150,7 @@ impl Manager {
             registry: registry::Search::default(),
         }
     }
-    fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         self.file_list = None;
         self.installed = Arc::new(self.store.as_ref().map(Store::list).unwrap_or_default());
     }

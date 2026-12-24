@@ -220,6 +220,10 @@ fn approval(what: &str, command: Option<&String>, about: &About) -> wire::Waitin
             "Add",
             false,
         ),
+        About::PluginPart { title, new, .. } => {
+            yes_no(title, what, if *new { "Add" } else { "Change" }, false)
+        }
+        About::WebSearch => yes_no("Search the web for this?", what, "Search", false),
         About::Page => yes_no("Open this page?", what, "Open", false),
         About::Project => match command {
             Some(command) => yes_no("Run this command?", command, "Run", true),
@@ -310,6 +314,7 @@ pub(super) fn turns(task: &Task) -> (Vec<wire::Turn>, Option<wire::Waiting>) {
                 let short = match about {
                     About::Tool { title, .. } => title,
                     About::Plugin { name, .. } => name,
+                    About::PluginPart { part, .. } => part,
                     _ => command.as_ref().unwrap_or(what),
                 };
                 let short = format!("`{short}`");

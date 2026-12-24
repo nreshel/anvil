@@ -109,6 +109,8 @@ pub enum PluginError {
     TooLong(&'static str, usize),
     #[error("That can't be used: {0}.")]
     Pasted(String),
+    #[error("{0}")]
+    Part(String),
     #[error("{0} isn't installed.")]
     Missing(String),
     #[error("{0} didn't come from Git, so there's no newer version to get.")]
@@ -117,9 +119,16 @@ pub enum PluginError {
     Keys(String),
 }
 
-type Result<T> = std::result::Result<T, PluginError>;
+pub(super) type Result<T> = std::result::Result<T, PluginError>;
 
-fn failed<'a>(action: &'static str, path: &'a Path) -> impl Fn(io::Error) -> PluginError + 'a {
+/// The longest description of a skill: the model picks skills by those, and
+/// reads all of them each time.
+pub(super) const ABOUT: usize = 500;
+
+pub(super) fn failed<'a>(
+    action: &'static str,
+    path: &'a Path,
+) -> impl Fn(io::Error) -> PluginError + 'a {
     move |error| PluginError::Io {
         action,
         path: path.display().to_string(),
@@ -433,7 +442,7 @@ impl Store {
             .collect()
     }
 
-    fn read(&self, name: &str) -> Plugin {
+    pub(crate) fn read(&self, name: &str) -> Plugin {
         let mut plugin = Plugin::read(&self.folder().join(name));
         // The folder decides, whatever its plugin.json says since you edited
         // it: your settings for it go by this name.
@@ -650,9 +659,6 @@ impl Store {
 
     /// Why [`Store::add`] would say no, before you're asked about it.
     pub(crate) fn can_add(&self, name: &str, about: &str, instructions: &str) -> Result<()> {
-        // The model picks skills by their descriptions, and reads all of them
-        // each time.
-        const ABOUT: usize = 500;
         let slug = text::slug(name).ok_or(PluginError::Name)?;
         if self.has(&slug) {
             return Err(PluginError::Taken(slug));

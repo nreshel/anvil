@@ -159,9 +159,10 @@ Next:
 
 | Feature | Why | Size |
 | --- | --- | --- |
-| **Your documents** | Index a folder (notes, PDFs, mail exports) with a small embedding model and SQLite, and answer from it with sources. This is the most-asked-for feature in local assistants. | L |
+| **Your documents** | Answers from your own files, and says which. This is the most-asked-for feature in local assistants. **Started** on the desktop: folders you add in Settings are read into a SQLite index (`anvil-docs`: PDF, Word, PowerPoint, OpenDocument, web pages, Markdown, text) that stays up to date by itself. Anvil searches it with the words of each message and gives the model the passages that fit, with their file and page; the model can search again or read a whole document (`search_documents`, `read_document`). After that, a web search asks first. Still to do: finding by meaning, with a small embedding model; the same on the iPhone; mail exports and scans; opening the file from the answer; and Developer mode. | L |
 | **Voice** | **Started**: talk instead of typing, and hear the answers. On the iPhone (`ios/Anvil/Voice.swift`) with iOS's own speech on the device, so there's no model to download. On the desktop (`anvil-gui`'s `voice` and `app/voice.rs`) a small speech model writes down what you say in Anvil's own llama.cpp, so it needs no second engine such as whisper.cpp, and the system's voices read aloud; still to be tried on a real Windows PC and Mac. Both also hold a hands-free conversation: it sends when you stop talking, and listens again after the answer; on the iPhone that's to be tried on a real one. Still to do: that conversation in the phone's remote mode; interrupting by voice, which needs echo cancellation; and perhaps a more natural local voice (Piper or Kokoro) on Windows. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
+| **Make plugins and bundles in the chat**, on the computer and the phone | Say what you want and the model makes it. **Started**: asked for a plugin, it writes one, shows you all of it, and adds it once you agree; then it adds the other parts one at a time (more skills, `/commands`, instructions for every message, the tools of a suggested server that needs no key), and it changes one you have, showing the lines that differ (`add_plugin`, `read_plugin`, `change_plugin`): in Agent and Auto, and in the everyday chat. Still to do: the same in Developer mode's Chat and Ask, which now can't; suggested servers that need a key or a folder, with a form for them in the chat; removing a part by asking; and sharing one as a file, from the phone to the computer and back. | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
 | **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Done since: **Update** when the list has a newer version of a downloaded file, and "a better model is out" (clearly better, by the tuner's 15-point margin, and runs here now) with **Set it up…**, both from today's list when Settings opens (`first_run/news.rs`). | S |
 | **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
@@ -208,6 +209,6 @@ model's projector file).
    list has a newer file, and "a better model for your computer is out".
 6. **Developer mode quality** (started): a language server's diagnostics after edits (a
    quick check already runs) and keeping the project's prompt cached.
-7. **Voice** (started on the iPhone and the desktop; hands-free in remote mode is left), then **your
-   documents**.
+7. **Voice** (started on the iPhone and the desktop; hands-free in remote mode is left), then
+   **your documents** (started).
 8. Android on the same mobile library; organization and learning on top of the mobile apps.
