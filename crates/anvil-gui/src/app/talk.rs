@@ -21,6 +21,8 @@ pub(super) struct Message<'a> {
     pub attached: &'a str,
     /// The project folder.
     pub project: &'a Path,
+    /// You said it in a conversation, and hear the answer.
+    pub heard: bool,
 }
 
 /// Whether Auto can answer `message` in words. One short question to the
@@ -82,6 +84,9 @@ pub(super) async fn converse(
         ));
     }
     prompt.push_str(message.task);
+    if message.heard {
+        prompt.push_str(anvil_agent::HEARD);
+    }
     let mut request = anvil_setup::conversation_request(
         profile,
         settings.reply_max_tokens,

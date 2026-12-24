@@ -110,6 +110,15 @@ You need a microphone, and sound.
       **You should see** it switch off after 10 seconds, with no words made up.
 - [ ] Do it once with a fan or music on.
       **You should see** only what you said, or nothing much else: ______
+- [ ] Empty the box, click the orange button with the sound waves, and ask something.
+      **You should see** it sent soon after you stop talking, hear a short answer, and then
+      see "Listening" again. From your last word to the answer's first: ______ s
+- [ ] Stop in the middle of a sentence to think, for two seconds, then go on.
+      **You should see** it wait for you. How often it cut you off in ten tries: ______
+- [ ] With loudspeakers, not headphones, let it finish an answer and say nothing.
+      **You should see** that it doesn't write down its own voice, and ends after 30 seconds.
+- [ ] Press Enter while it speaks, then say "goodbye".
+      **You should** hear it stop and see it listen, and then see the conversation end.
 
 ## B. On a laptop
 
@@ -181,8 +190,8 @@ What I saw:
 ```
 
 If a model didn't load or stopped, add the last 30 lines of its log, `anvil-llama-server.log`
-(for voice, `anvil-speech-server.log`), in the system's temporary folder. The log can hold parts of your chats: read it before you
-share it.
+(for voice, `anvil-speech-server.log`), in the system's temporary folder. The log can hold
+parts of your chats: read it before you share it.
 
 ```text
 Windows (PowerShell):  Get-Content $env:TEMP\anvil-llama-server.log -Tail 30

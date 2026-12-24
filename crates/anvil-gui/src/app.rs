@@ -815,6 +815,7 @@ impl App {
         let mut turn = Turn {
             files: self.attachments.clone(),
             by_hand: by_hand.unwrap_or_default(),
+            heard: self.voice.conversing(),
             ..Turn::default()
         };
         let started = if self.demo {
@@ -962,6 +963,7 @@ impl App {
         let memory = self.memory.clone();
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
+        let heard = turn.heard;
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
             let failed = |error: SetupError| AgentError::Model(error.to_string());
@@ -1043,6 +1045,7 @@ impl App {
                 earlier: &context,
                 attached: &attached.text,
                 project: &source,
+                heard,
             };
             let talks = prefs.developer
                 && match prefs.mode {
@@ -1082,7 +1085,8 @@ impl App {
                 .with_store(new_plugins)
                 .with_running(servers)
                 .with_memory(memory)
-                .as_assistant(!prefs.developer);
+                .as_assistant(!prefs.developer)
+                .heard(heard);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -1485,6 +1489,13 @@ impl eframe::App for App {
         self.poll();
         self.sync_remote(ctx);
         self.serve_remote(ctx);
+        // So does a conversation. In a window you see, that's done again
+        // once it knows which chat you're in.
+        if self.voice.conversing() {
+            self.sync_drafts(ctx);
+            self.poll_voice(ctx);
+            self.go_on(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

@@ -53,7 +53,7 @@ pub use plugins::{Lifted, lift_keys};
 /// Tool servers to suggest, and the system's key store for their keys.
 pub use plugins::{ToolInfo, catalog, fit, keys, registry};
 pub use project::{project_files, project_skills};
-pub use prompt::shell_name;
+pub use prompt::{HEARD, shell_name};
 pub use quick_check::{QuickCheck, quick_check};
 pub use running::{IDLE, RunningServers};
 pub use sort::{

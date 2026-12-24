@@ -29,6 +29,13 @@ const LEAD: usize = frames(300);
 const LONGEST: usize = frames(20_000);
 /// Without a word for this long, it switches off.
 const SILENCE: usize = frames(10_000);
+/// In a conversation, a pause this long ends your turn, if what you said
+/// sounds finished; else this much longer. The first is short enough to feel
+/// like talking, and the second leaves you time to think.
+const TURN: usize = frames(1600);
+const THINKING: usize = frames(3200);
+/// In a conversation, how long it waits for you to start.
+const PATIENCE: usize = frames(30_000);
 /// Words of an unfinished phrase are only worth it if they come this soon.
 const SOON: f32 = 1.5;
 
@@ -207,13 +214,44 @@ pub enum News {
     Failed(String),
 }
 
-/// Listens until you're done: until `finish`, or 10 seconds of silence.
+/// When listening ends by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// You're silent for 10 seconds.
+    Silence,
+    /// You've said something and stopped talking: a conversation.
+    YourTurnIsOver,
+}
+
+/// How long a pause after these words ends your turn.
+fn pause_after(words: &str) -> usize {
+    /// Nobody stops here.
+    const HANGING: [&str; 10] = [
+        "and", "or", "but", "so", "because", "the", "a", "um", "uh", "hmm",
+    ];
+    let words = words.trim_end();
+    let sentence = words.ends_with(['.', '!', '?', '。', '！', '？', '؟', '।']);
+    let last = words
+        .split_whitespace()
+        .next_back()
+        .unwrap_or_default()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    if sentence && !words.ends_with("..") && !HANGING.contains(&last.as_str()) {
+        TURN
+    } else {
+        THINKING
+    }
+}
+
+/// Listens until you're done: until `finish`, or as `until` says.
 /// `microphone` is dropped then, which switches it off.
 pub async fn listen<M: Send>(
     microphone: M,
     heard: Shared,
     ear: &impl Ear,
     finish: CancellationToken,
+    until: Until,
     news: impl Fn(News) + Send,
 ) {
     let mut microphone = Some(microphone);
@@ -246,9 +284,20 @@ pub async fn listen<M: Send>(
                 phrases.hear(&samples);
             }
         }
-        let silent = phrases.as_ref().is_some_and(|(p, _)| p.quiet >= SILENCE)
+        let patience = match until {
+            Until::Silence => SILENCE,
+            Until::YourTurnIsOver => PATIENCE,
+        };
+        let silent = phrases.as_ref().is_some_and(|(p, _)| p.quiet >= patience)
             || last_sound.elapsed() > Duration::from_secs(10);
-        if microphone.is_some() && (finish.is_cancelled() || silent || problem.is_some()) {
+        // Everything you said is written down, and nothing came since.
+        let over = until == Until::YourTurnIsOver
+            && kept.contains(char::is_alphanumeric)
+            && phrases.as_ref().is_some_and(|(p, _)| {
+                p.whole.is_empty() && p.talking().is_none() && p.quiet >= pause_after(&kept)
+            });
+        let done = finish.is_cancelled() || silent || over;
+        if microphone.is_some() && (done || problem.is_some()) {
             microphone = None;
             if !anything && problem.is_none() && silent {
                 problem = Some(not_allowed());
@@ -470,7 +519,15 @@ mod tests {
         ]
         .concat();
         let (told, news) = Told::new();
-        listen((), microphone(talk), &ear, CancellationToken::new(), news).await;
+        listen(
+            (),
+            microphone(talk),
+            &ear,
+            CancellationToken::new(),
+            Until::Silence,
+            news,
+        )
+        .await;
         let expected = [
             News::Closed,
             News::Words("words1".into()),
@@ -514,7 +571,14 @@ mod tests {
         };
         let (off, on) = std::sync::mpsc::channel::<()>();
         tokio::join!(
-            listen(off, heard.clone(), &ear, finish.clone(), news),
+            listen(
+                off,
+                heard.clone(),
+                &ear,
+                finish.clone(),
+                Until::Silence,
+                news
+            ),
             talking
         );
         assert!(on.recv().is_err(), "the microphone is off");
@@ -532,6 +596,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pause_ends_your_turn_in_a_conversation() {
+        /// Always the same words.
+        struct Says(&'static str);
+        impl Ear for Says {
+            async fn ready(&self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn hear(&self, _: Vec<u8>) -> Result<String, String> {
+                Ok(self.0.into())
+            }
+        }
+        // The microphone stays open, and its sound comes at once: if the
+        // turn isn't over after it, nothing ends it here.
+        let over = |words: &'static str, talk: Vec<f32>| async move {
+            let (told, news) = Told::new();
+            let (heard, finish) = (microphone(talk), CancellationToken::new());
+            let turn = Until::YourTurnIsOver;
+            let ear = Says(words);
+            let listening = listen((), heard, &ear, finish, turn, news);
+            let ended = tokio::time::timeout(Duration::from_millis(500), listening).await;
+            (ended.is_ok(), told.all())
+        };
+        let talk = |quiet: usize| [sound(1000, 0.2), sound(quiet, 0.001)].concat();
+        let (ended, told) = over("How are you?", talk(1800)).await;
+        assert!(ended);
+        let expected = [
+            News::Words("How are you?".into()),
+            News::Closed,
+            News::Finished,
+        ];
+        assert_eq!(told, expected);
+        assert!(!over("How are you?", talk(1200)).await.0, "a short pause");
+        assert!(!over("I'd like bread and.", talk(1800)).await.0);
+        assert!(over("I'd like bread and.", talk(3500)).await.0);
+        // You went on while the words before were written down.
+        let more = [talk(1000), sound(1000, 0.2)].concat();
+        assert!(!over("How are you?", more).await.0);
+        // Noise without words isn't a turn, but silence ends it some time.
+        assert!(!over("", talk(12_000)).await.0);
+        assert!(over("", talk(31_000)).await.0);
+    }
+
+    #[test]
+    fn what_sounds_unfinished_gets_more_time() {
+        for finished in ["Yes.", "What's that?", "好的。"] {
+            assert_eq!(pause_after(finished), TURN, "{finished}");
+        }
+        for not in ["I think", "Well,", "Bread and.", "Um.", "And then..."] {
+            assert_eq!(pause_after(not), THINKING, "{not}");
+        }
+    }
+
+    #[tokio::test]
     async fn problems_are_told() {
         let ear = Counts {
             asked: Mutex::default(),
@@ -539,14 +656,30 @@ mod tests {
         };
         let (told, news) = Told::new();
         let heard = microphone(sound(1000, 0.2));
-        listen((), heard, &ear, CancellationToken::new(), news).await;
+        listen(
+            (),
+            heard,
+            &ear,
+            CancellationToken::new(),
+            Until::Silence,
+            news,
+        )
+        .await;
         assert_eq!(told.all(), [News::Failed("it broke".into())]);
 
         // A Mac that doesn't let Anvil listen gives perfect silence.
         let (told, news) = Told::new();
         let heard = microphone(vec![0.0; RATE as usize * 11]);
         lock(&heard).anything = false;
-        listen((), heard, &ear, CancellationToken::new(), news).await;
+        listen(
+            (),
+            heard,
+            &ear,
+            CancellationToken::new(),
+            Until::Silence,
+            news,
+        )
+        .await;
         assert_eq!(told.all(), [News::Closed, News::Failed(not_allowed())]);
 
         // Unplugged: the words before it still come.
@@ -557,7 +690,15 @@ mod tests {
         let (told, news) = Told::new();
         let heard = microphone(sound(1000, 0.2));
         lock(&heard).failed = Some("gone".into());
-        listen((), heard, &ear, CancellationToken::new(), news).await;
+        listen(
+            (),
+            heard,
+            &ear,
+            CancellationToken::new(),
+            Until::Silence,
+            news,
+        )
+        .await;
         let expected = [
             News::Closed,
             News::Words("words1".into()),

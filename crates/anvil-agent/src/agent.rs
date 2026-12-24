@@ -168,6 +168,8 @@ pub struct Agent<B> {
     /// The everyday assistant: no plan or steps, and none of the project's
     /// tools. See [`Agent::as_assistant`].
     assistant: bool,
+    /// For the assistant: you talk with it, and hear its answer.
+    heard: bool,
     /// For the assistant: the plugins' skills, as a conversation has them.
     skills: String,
     /// For the assistant: what it knows about you.
@@ -248,6 +250,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             kept: None,
             extras: Extras::default(),
             assistant: false,
+            heard: false,
             skills: String::new(),
             memory: None,
             instructions: String::new(),
@@ -306,6 +309,13 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
     /// aren't offered. For Anvil without Developer mode.
     pub fn as_assistant(mut self, on: bool) -> Self {
         self.assistant = on;
+        self
+    }
+
+    /// You talk with it and hear its answer, so that should be short. Only
+    /// for the assistant.
+    pub fn heard(mut self, on: bool) -> Self {
+        self.heard = on;
         self
     }
 

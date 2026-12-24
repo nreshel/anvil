@@ -652,6 +652,7 @@ impl App {
             && self.ask.is_none()
             && !self.voice.asking()
             && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
+        self.conversation_bar(ui, ctx);
         let slash = self.plugin_suggestions(ui);
         let found: Vec<String> = mention(&self.composer)
             .map(|partial| suggest(&self.files, partial, 6))
@@ -755,7 +756,7 @@ impl App {
                     ctx.request_discard("the composer's row fits differently now");
                 }
             });
-        if enter {
+        if enter && !self.interrupt() {
             self.send(ctx, false);
         }
     }
@@ -788,6 +789,17 @@ impl App {
             // While you talk, it waits for your last words.
             let ready = !self.composer.trim().is_empty()
                 || self.voice.listening != super::voice::Listening::Off;
+            if !ready && self.voice.converses() && !self.voice.conversing() {
+                let (fill, ink) = (t.accent_fill, egui::Color32::WHITE);
+                let name = "Talk hands-free";
+                let talk = widgets::round_button(ui, Icon::Waves, name, fill, ink);
+                if talk.clicked() {
+                    self.converse(ctx);
+                }
+                ui.add_space(2.0);
+                self.rest_of_actions(ui, ctx);
+                return;
+            }
             let (fill, ink) = if ready {
                 (t.accent_fill, egui::Color32::WHITE)
             } else {
@@ -800,6 +812,10 @@ impl App {
             }
         }
         ui.add_space(2.0);
+        self.rest_of_actions(ui, ctx);
+    }
+
+    fn rest_of_actions(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         self.microphone(ui, ctx);
         if widgets::icon_button(ui, Icon::Plus, "Attach files").clicked()
             && let Some(files) = rfd::FileDialog::new()

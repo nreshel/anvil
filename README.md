@@ -624,6 +624,20 @@ switches off by itself after 10 seconds of silence, and typing ends it too.
   **Settings → Voice** makes it always or never, and deletes the model.
 - Esc stops listening and reading.
 
+**To talk hands-free**, click the orange button with the sound waves, which is there while the
+box is empty. Anvil sends what you said when you stop talking, reads the answer aloud, and
+listens again. A line above the box says whose turn it is.
+
+- It waits a second and a half after a sentence, and longer after one that sounds unfinished.
+- It knows you're listening, so it answers in a few spoken sentences. Ask for more if you
+  want more.
+- **Interrupt** (or Enter) cuts an answer short, so you can talk. It doesn't listen while it
+  speaks: from loudspeakers, it would hear itself.
+- When it needs a click, to run a command for example, it says so. A yes takes your hand, not
+  your voice.
+- It ends with **End** or Esc, when you say "goodbye" or "stop" and nothing else, when you
+  type, or after 30 seconds without a word.
+
 The first time, macOS asks whether Anvil may use the microphone. On Windows it's allowed
 unless you switched it off under **Settings → Privacy & security → Microphone**.
 

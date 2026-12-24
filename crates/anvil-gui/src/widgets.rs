@@ -49,6 +49,8 @@ pub enum Icon {
     Gauge,
     Microphone,
     Speaker,
+    /// Sound: a conversation.
+    Waves,
 }
 
 /// Draws `icon` inside `rect` (a square), in `color`.
@@ -277,6 +279,17 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             line(&arc((0.5, 0.5), 0.17, -45.0, 45.0));
             line(&arc((0.5, 0.5), 0.36, -45.0, 45.0));
+        }
+        Icon::Waves => {
+            for (x, half) in [
+                (0.1, 0.1),
+                (0.3, 0.28),
+                (0.5, 0.42),
+                (0.7, 0.22),
+                (0.9, 0.1),
+            ] {
+                line(&[(x, 0.5 - half), (x, 0.5 + half)]);
+            }
         }
         // A parcel: the copy your sandboxed chat works in.
         Icon::Box => {

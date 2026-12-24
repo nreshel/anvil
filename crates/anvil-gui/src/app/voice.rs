@@ -1,6 +1,7 @@
 //! Talking with Anvil in the window: the microphone in the composer, the
-//! model that listens and its download, and answers read aloud. It works as
-//! on the iPhone (`Voice` in ios/Anvil/Voice.swift).
+//! model that listens and its download, and answers read aloud. That works as
+//! on the iPhone (`Voice` in ios/Anvil/Voice.swift). Here, both also go on by
+//! themselves: a conversation.
 
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
@@ -14,10 +15,11 @@ use tokio::task::JoinHandle;
 
 use super::dialogs::{self, divider, setting};
 use super::{App, layout};
+use crate::task::Task;
 use crate::theme;
 use crate::thread::{self, Item, Thread};
 use crate::voice::aloud::{self, Reader};
-use crate::voice::listening::{self, Ear, News};
+use crate::voice::listening::{self, Ear, News, Until};
 use crate::voice::microphone::{Microphone, Shared};
 use crate::voice::spoken;
 use crate::widgets::{self, Icon};
@@ -97,8 +99,54 @@ impl Drop for Installing {
 struct Offer {
     installing: Option<Installing>,
     problem: Option<String>,
-    /// You wanted to talk: it listens once it can.
-    then_listen: bool,
+    then: Then,
+}
+
+/// What you wanted to do when the download was offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Nothing,
+    Listen,
+    Converse,
+}
+
+/// Talking hands-free: it sends when you stop talking, reads the answer, and
+/// listens again.
+#[derive(Default)]
+struct Conversation {
+    /// The message it's sending: anything else in the composer, you typed.
+    sending: Option<String>,
+    /// It says that you're needed at the screen.
+    notice: Option<Reader>,
+}
+
+/// Whose turn it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnNow {
+    Yours,
+    /// Your last words are written down, or the answer is on its way.
+    Working,
+    Speaking,
+    /// It asks something that takes a click.
+    NeedsYou,
+}
+
+/// Words that end a conversation, if you say nothing else.
+fn is_goodbye(words: &str) -> bool {
+    let words = words.to_lowercase();
+    let words = words.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let words = words.join(" ");
+    let words = words.strip_suffix(" anvil").unwrap_or(&words);
+    [
+        "stop",
+        "stop listening",
+        "goodbye",
+        "bye",
+        "bye bye",
+        "end the conversation",
+    ]
+    .contains(&words)
 }
 
 /// An answer being read aloud.
@@ -131,9 +179,13 @@ pub(super) struct Voice {
     /// this item on.
     expecting: Option<usize>,
     reading: Option<Reading>,
+    conversation: Option<Conversation>,
     pub(super) speaks: bool,
     /// Makes a reader; tests have one without a sound.
     pub(super) reader: fn(&egui::Context) -> Reader,
+    /// Each time it listens, tests get this instead of a microphone.
+    #[cfg(test)]
+    told: Option<mpsc::Sender<mpsc::Sender<News>>>,
 }
 
 fn gb(bytes: u64) -> String {
@@ -168,17 +220,29 @@ impl Voice {
             send_then: false,
             expecting: None,
             reading: None,
+            conversation: None,
             speaks: aloud::available(),
             reader: |ctx| {
                 let ctx = ctx.clone();
                 Reader::new(move || ctx.request_repaint())
             },
+            #[cfg(test)]
+            told: None,
         }
     }
 
     /// Whether Anvil can listen here.
     pub(super) fn listens(&self) -> bool {
         self.ears.is_some()
+    }
+
+    /// Whether it can listen and answer by itself.
+    pub(super) fn converses(&self) -> bool {
+        self.listens() && self.speaks
+    }
+
+    pub(super) fn conversing(&self) -> bool {
+        self.conversation.is_some()
     }
 
     /// Its dialog is open.
@@ -198,16 +262,33 @@ impl Voice {
         self.stop_listening();
         self.stop_reading();
         let (tell, news) = mpsc::channel();
+        #[cfg(test)]
+        if let Some(told) = &self.told {
+            let _ = told.send(tell);
+            return self.hear_from(news);
+        }
         self.finish = CancellationToken::new();
         let (finish, ctx) = (self.finish.clone(), ctx.clone());
         let heard = Shared::default();
+        let until = if self.conversing() {
+            Until::YourTurnIsOver
+        } else {
+            Until::Silence
+        };
         // On from now: the model may still have to load.
         let microphone = Microphone::open(heard.clone());
         self.task = Some(handle.spawn(async move {
-            listening::listen(microphone, heard, ears.as_ref(), finish, move |news| {
-                let _ = tell.send(news);
-                ctx.request_repaint();
-            })
+            listening::listen(
+                microphone,
+                heard,
+                ears.as_ref(),
+                finish,
+                until,
+                move |news| {
+                    let _ = tell.send(news);
+                    ctx.request_repaint();
+                },
+            )
             .await;
         }));
         self.hear_from(news);
@@ -247,7 +328,8 @@ impl Voice {
 
     /// Both: you left the chat, or Anvil. False if there was nothing to stop.
     pub(super) fn stop(&mut self) -> bool {
-        let busy = self.listening != Listening::Off || self.reading.is_some();
+        let busy = self.listening != Listening::Off || self.reading.is_some() || self.conversing();
+        self.conversation = None;
         self.stop_listening();
         self.stop_reading();
         busy
@@ -272,6 +354,15 @@ impl Voice {
             && text != written
         {
             self.stop_listening();
+            self.conversation = None;
+        }
+        // Typed while it answers: what you wrote isn't its to send.
+        if self.listening == Listening::Off
+            && !text.trim().is_empty()
+            && let Some(conversation) = &self.conversation
+            && conversation.sending.as_deref() != Some(text)
+        {
+            self.conversation = None;
         }
         if text.is_empty() {
             self.dictated = false;
@@ -285,7 +376,11 @@ impl Voice {
         let spoken = std::mem::take(&mut self.dictated) || self.expecting.is_some();
         self.stop_listening();
         self.stop_reading();
-        let read = aloud == Aloud::Always || (aloud == Aloud::Spoken && spoken);
+        if let Some(conversation) = &mut self.conversation {
+            conversation.sending = None;
+        }
+        let read =
+            aloud == Aloud::Always || (aloud == Aloud::Spoken && spoken) || self.conversing();
         self.expecting = (read && self.speaks).then_some(from);
     }
 
@@ -302,6 +397,7 @@ impl Voice {
     /// Reads an answer you asked to hear, or stops reading it.
     fn read(&mut self, index: usize, ctx: &egui::Context) {
         let same = self.reading() == Some(index);
+        self.conversation = None;
         self.stop_listening();
         self.stop_reading();
         if !same {
@@ -408,12 +504,16 @@ impl App {
                 News::Closed => self.voice.listening = Listening::Finishing,
                 News::Finished => {
                     let send = self.voice.send_then;
+                    let (before, written) = (self.voice.before.take(), self.voice.written.take());
                     self.voice.stop_listening();
-                    if send {
+                    if self.voice.conversing() {
+                        self.your_turn_is_over(before, written, send, ctx);
+                    } else if send {
                         self.send(ctx, false);
                     }
                 }
                 News::Failed(problem) => {
+                    self.voice.conversation = None;
                     self.voice.stop_listening();
                     self.error = Some(problem);
                 }
@@ -424,13 +524,172 @@ impl App {
             .and_then(|index| self.tasks.get(index))
             .map(|task| &task.thread);
         if let Some(problem) = self.voice.follow(thread, ctx) {
+            self.voice.conversation = None;
             self.error = Some(problem);
+        }
+        self.keep_talking(ctx);
+    }
+
+    /// In a conversation: sends what you said. If you said nothing, or
+    /// goodbye, that was it.
+    fn your_turn_is_over(
+        &mut self,
+        before: Option<String>,
+        written: Option<String>,
+        send: bool,
+        ctx: &egui::Context,
+    ) {
+        let before = before.unwrap_or_default();
+        let said = written.as_deref().map(|text| text.strip_prefix(&before));
+        let said = said.flatten().unwrap_or_default();
+        if is_goodbye(said) {
+            self.composer = before;
+            self.voice.dictated = false;
+            self.voice.conversation = None;
+        } else if !said.trim().is_empty() || send {
+            if let Some(conversation) = &mut self.voice.conversation {
+                conversation.sending = Some(self.composer.clone());
+            }
+            self.send(ctx, false);
+        } else {
+            self.voice.conversation = None;
+        }
+    }
+
+    /// Whose turn it is, in a conversation.
+    fn turn_now(&self) -> Option<TurnNow> {
+        self.voice.conversation.as_ref()?;
+        let task = self.current.and_then(|index| self.tasks.get(index));
+        let last = task.and_then(|task| task.thread.items.last());
+        Some(if self.voice.listening == Listening::On {
+            TurnNow::Yours
+        } else if self.voice.reading.is_some() {
+            TurnNow::Speaking
+        } else if task.is_some_and(Task::waiting)
+            || matches!(last, Some(Item::SwitchMode { answer: None }))
+        {
+            TurnNow::NeedsYou
+        } else if self.voice.listening == Listening::Finishing
+            || self.after.is_some()
+            || task.is_some_and(Task::running)
+        {
+            TurnNow::Working
+        } else {
+            TurnNow::Yours
+        })
+    }
+
+    /// Goes on with the conversation: it listens again once the answer was
+    /// read, and says so if it needs you at the screen.
+    fn keep_talking(&mut self, ctx: &egui::Context) {
+        let Some(turn) = self.turn_now() else {
+            return;
+        };
+        let reader = self.voice.reader;
+        let Some(conversation) = &mut self.voice.conversation else {
+            return;
+        };
+        if turn != TurnNow::NeedsYou {
+            conversation.notice = None;
+        }
+        match turn {
+            TurnNow::Yours if self.voice.listening == Listening::Off => {
+                let task = self.current.and_then(|index| self.tasks.get(index));
+                let failed = task.is_some_and(|task| task.thread.error.is_some());
+                // It wasn't sent, or there's no answer: the window says why.
+                if failed || !self.composer.trim().is_empty() {
+                    self.voice.conversation = None;
+                } else {
+                    self.voice.listen(&self.handle, ctx);
+                }
+            }
+            TurnNow::NeedsYou if conversation.notice.is_none() => {
+                let notice = reader(ctx);
+                notice.say("I need you at the screen.", Some("en"));
+                conversation.notice = Some(notice);
+            }
+            _ => {}
+        }
+    }
+
+    /// Cuts the answer short: it's your turn. False if there's nothing to cut
+    /// short.
+    pub(super) fn interrupt(&mut self) -> bool {
+        let turn = self.turn_now();
+        let working = turn == Some(TurnNow::Working) && self.voice.listening == Listening::Off;
+        if turn != Some(TurnNow::Speaking) && !working {
+            return false;
+        }
+        self.voice.stop_reading();
+        self.after = None;
+        if let Some(task) = self.current_task()
+            && task.running()
+        {
+            task.stop();
+        }
+        true
+    }
+
+    /// Above the composer in a conversation: whose turn it is.
+    pub(super) fn conversation_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(turn) = self.turn_now() else {
+            return;
+        };
+        let t = theme::of(ui);
+        let (title, detail) = match turn {
+            TurnNow::Yours => ("Listening", "Stop talking, and it's sent"),
+            TurnNow::Working => ("Working on it", ""),
+            TurnNow::Speaking => ("Speaking", "Then it's your turn"),
+            TurnNow::NeedsYou => ("Your choice", "Click what it should do, above"),
+        };
+        let can_interrupt = matches!(turn, TurnNow::Speaking | TurnNow::Working)
+            && self.voice.listening == Listening::Off;
+        let (mut interrupt, mut end) = (false, false);
+        Frame::new()
+            .fill(t.raised)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(14, 7))
+            .show(ui, |ui| {
+                let size = vec2(ui.available_width(), 26.0);
+                ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                    end = ui
+                        .button("End")
+                        .on_hover_text("End the conversation (Esc)")
+                        .clicked();
+                    if can_interrupt {
+                        interrupt = ui
+                            .button("Interrupt")
+                            .on_hover_text("Stop the answer and talk (Enter)")
+                            .clicked();
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let color = if turn == TurnNow::Yours {
+                            t.accent
+                        } else {
+                            t.text_3
+                        };
+                        widgets::icon(ui, Icon::Waves, 16.0, color);
+                        ui.label(theme::semibold(title).size(13.0));
+                        let detail = RichText::new(detail).size(12.5).color(t.text_3);
+                        ui.add(Label::new(detail).truncate());
+                    });
+                });
+            });
+        ui.add_space(8.0);
+        if end {
+            self.voice.stop();
+            ctx.request_repaint();
+        } else if interrupt {
+            self.interrupt();
+            self.focus_composer = true;
+            ctx.request_repaint();
         }
     }
 
     /// The microphone in the composer. Click it again when you're done.
     pub(super) fn microphone(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if !self.voice.listens() {
+        // A conversation switches it on and off by itself.
+        if !self.voice.listens() || self.voice.conversing() {
             return;
         }
         let t = theme::of(ui);
@@ -470,16 +729,32 @@ impl App {
             self.error = None;
             self.voice.listen(&self.handle, ctx);
         } else {
-            self.offer_speech(true);
+            self.offer_speech(Then::Listen);
         }
     }
 
-    fn offer_speech(&mut self, then_listen: bool) {
+    /// Starts a conversation.
+    pub(super) fn converse(&mut self, ctx: &egui::Context) {
+        let Some(ears) = &self.voice.ears else {
+            return;
+        };
+        if ears.speech.installed() {
+            self.error = None;
+            self.voice.conversation = Some(Conversation::default());
+            self.voice.listen(&self.handle, ctx);
+            // Enter interrupts.
+            self.focus_composer = true;
+        } else {
+            self.offer_speech(Then::Converse);
+        }
+    }
+
+    fn offer_speech(&mut self, then: Then) {
         self.voice.stop_reading();
         self.voice.offer = Some(Offer {
             installing: None,
             problem: None,
-            then_listen,
+            then,
         });
     }
 
@@ -495,10 +770,12 @@ impl App {
             .and_then(|installing| installing.result.try_recv().ok());
         match finished {
             Some(Ok(())) => {
-                let then_listen = offer.then_listen;
+                let then = offer.then;
                 self.voice.offer = None;
-                if then_listen {
-                    self.voice.listen(&self.handle, ctx);
+                match then {
+                    Then::Nothing => {}
+                    Then::Listen => self.talk(ctx),
+                    Then::Converse => self.converse(ctx),
                 }
                 return;
             }
@@ -607,10 +884,10 @@ impl App {
             }
         });
         if download {
-            self.offer_speech(false);
+            self.offer_speech(Then::Nothing);
         }
         if delete {
-            self.voice.stop_listening();
+            self.voice.stop();
             let ctx = ui.ctx().clone();
             self.handle.spawn(async move {
                 // Windows keeps a file that's in use.
@@ -654,7 +931,6 @@ fn install(speech: Speech, handle: &Handle, ctx: &egui::Context) -> Installing {
 mod tests {
     use super::super::ui_tests::{demo, frames, picture, wait_for};
     use super::*;
-    use crate::task::Task;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use std::path::Path;
@@ -854,6 +1130,165 @@ mod tests {
         assert_eq!(app.voice.expecting, None);
     }
 
+    /// A conversation in the chat that's open, which listens to `News` the
+    /// test tells.
+    fn converse(harness: &mut Harness<'_, App>) -> mpsc::Sender<News> {
+        let (tell, news) = mpsc::channel();
+        let voice = &mut harness.state_mut().voice;
+        voice.conversation = Some(Conversation::default());
+        voice.hear_from(news);
+        frames(harness, 2);
+        tell
+    }
+
+    fn turn(harness: &Harness<'_, App>) -> Option<TurnNow> {
+        harness.state().turn_now()
+    }
+
+    #[test]
+    fn a_conversation_sends_reads_and_listens_again() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        SAID.lock().unwrap().clear();
+        let project = tempfile::tempdir().unwrap();
+        let mut harness = window(project.path(), "");
+        // Whatever you chose for other messages.
+        harness.state_mut().prefs.aloud = Aloud::Never;
+        let (told, again) = mpsc::channel();
+        harness.state_mut().voice.told = Some(told);
+        let tell = converse(&mut harness);
+        assert_eq!(turn(&harness), Some(TurnNow::Yours));
+        assert!(harness.query_by_label("Talk").is_none());
+        tell.send(News::Words("Fix the greeting.".into())).unwrap();
+        frames(&mut harness, 2);
+        picture(&mut harness, "conversation-listening");
+        // You stopped talking: it goes by itself.
+        tell.send(News::Closed).unwrap();
+        tell.send(News::Finished).unwrap();
+        frames(&mut harness, 3);
+        assert_eq!(harness.state().tasks.len(), 1);
+        assert!(harness.state().composer.is_empty());
+        assert!(harness.state().voice.expecting.is_some(), "it's read");
+        assert_eq!(turn(&harness), Some(TurnNow::Working));
+
+        // The demo asks before it runs something: that takes a click.
+        wait_for(&mut harness, "question", |h| h.state().tasks[0].waiting());
+        assert_eq!(turn(&harness), Some(TurnNow::NeedsYou));
+        wait_for(&mut harness, "notice", |_| !SAID.lock().unwrap().is_empty());
+        assert_eq!(*SAID.lock().unwrap(), ["I need you at the screen."]);
+        picture(&mut harness, "conversation-needs-you");
+        harness.state_mut().tasks[0].decide(true);
+        wait_for(&mut harness, "your turn", |h| {
+            h.state().voice.listening == Listening::On
+        });
+        // The answer was read, and it listens again.
+        assert!(!harness.state().tasks[0].running());
+        assert!(SAID.lock().unwrap().len() > 1);
+        assert_eq!(turn(&harness), Some(TurnNow::Yours));
+        let tell = again.try_recv().unwrap();
+        tell.send(News::Words("Goodbye.".into())).unwrap();
+        tell.send(News::Finished).unwrap();
+        frames(&mut harness, 3);
+        assert_eq!(turn(&harness), None);
+    }
+
+    #[test]
+    fn a_conversation_ends_when_you_want_it_to() {
+        let project = tempfile::tempdir().unwrap();
+        let mut harness = window(project.path(), "Flour, water, salt.");
+        let ended = |harness: &mut Harness<'_, App>, why: &str| {
+            frames(harness, 3);
+            assert!(!harness.state().voice.conversing(), "{why}");
+            assert_eq!(harness.state().voice.listening, Listening::Off, "{why}");
+            assert_eq!(harness.state().tasks.len(), 1, "{why}");
+            assert!(!harness.state().tasks[0].running(), "{why}");
+        };
+        let tell = converse(&mut harness);
+        tell.send(News::Closed).unwrap();
+        tell.send(News::Finished).unwrap();
+        ended(&mut harness, "you said nothing");
+
+        let tell = converse(&mut harness);
+        tell.send(News::Words("Goodbye, Anvil!".into())).unwrap();
+        tell.send(News::Finished).unwrap();
+        ended(&mut harness, "goodbye");
+        assert!(harness.state().composer.is_empty());
+
+        let _tell = converse(&mut harness);
+        harness.key_press(egui::Key::Escape);
+        ended(&mut harness, "Esc");
+        let _tell = converse(&mut harness);
+        harness.get_by_label("End").click();
+        ended(&mut harness, "its button");
+
+        let tell = converse(&mut harness);
+        tell.send(News::Failed("The microphone was disconnected.".into()))
+            .unwrap();
+        ended(&mut harness, "a problem");
+
+        let tell = converse(&mut harness);
+        tell.send(News::Words("Hello".into())).unwrap();
+        frames(&mut harness, 2);
+        harness.state_mut().composer = "Hello!".into();
+        ended(&mut harness, "you typed");
+        assert_eq!(harness.state().composer, "Hello!");
+        // Typed while it answers.
+        harness.state_mut().composer.clear();
+        let _tell = converse(&mut harness);
+        harness.state_mut().voice.stop_listening();
+        harness.state_mut().composer = "Wait".into();
+        ended(&mut harness, "you typed while it answers");
+        harness.state_mut().composer.clear();
+
+        // Another chat: it doesn't go on there.
+        let _tell = converse(&mut harness);
+        harness.state_mut().current = None;
+        ended(&mut harness, "another chat");
+    }
+
+    #[test]
+    fn enter_cuts_the_answer_short() {
+        let project = tempfile::tempdir().unwrap();
+        let mut harness = window(project.path(), "Flour. Water. Salt.");
+        // A voice that takes forever.
+        harness.state_mut().voice.reader = |_| {
+            Reader::with(
+                |passages, _, _| {
+                    while passages.recv().is_ok() {}
+                    Ok(())
+                },
+                || {},
+            )
+        };
+        let (told, again) = mpsc::channel();
+        harness.state_mut().voice.told = Some(told);
+        let _tell = converse(&mut harness);
+        let ctx = harness.ctx.clone();
+        let app = harness.state_mut();
+        app.voice.stop_listening();
+        app.voice.begin(1, &ctx);
+        app.focus_composer = true;
+        frames(&mut harness, 3);
+        assert_eq!(turn(&harness), Some(TurnNow::Speaking));
+        picture(&mut harness, "conversation-speaking");
+        assert!(harness.query_by_label("Interrupt").is_some());
+        assert!(harness.query_by_label("Talk hands-free").is_none());
+        harness.key_press(egui::Key::Enter);
+        frames(&mut harness, 3);
+        assert!(harness.state().voice.reading.is_none());
+        assert_eq!(turn(&harness), Some(TurnNow::Yours));
+        assert!(again.try_recv().is_ok(), "it listens");
+    }
+
+    #[test]
+    fn only_a_goodbye_is_a_goodbye() {
+        for words in ["Stop.", "Goodbye, Anvil.", "Bye-bye!"] {
+            assert!(is_goodbye(words), "{words}");
+        }
+        for words in ["", "Stop the server.", "How do I say goodbye in French?"] {
+            assert!(!is_goodbye(words), "{words}");
+        }
+    }
+
     #[test]
     fn the_model_is_offered_the_first_time() {
         let project = tempfile::tempdir().unwrap();
@@ -863,6 +1298,14 @@ mod tests {
         assert!(harness.query_by_label("Talk to Anvil").is_some());
         assert!(harness.query_by_label("Download").is_some());
         picture(&mut harness, "voice-download");
+        harness.get_by_label("Cancel").click();
+        frames(&mut harness, 3);
+        // An empty message can't be sent: there's a conversation instead.
+        assert!(harness.query_by_label("Send").is_none());
+        harness.get_by_label("Talk hands-free").click();
+        frames(&mut harness, 3);
+        let offer = harness.state().voice.offer.as_ref().unwrap();
+        assert_eq!(offer.then, Then::Converse);
         harness.get_by_label("Cancel").click();
         frames(&mut harness, 3);
         assert!(!harness.state().voice.asking());
@@ -875,7 +1318,8 @@ mod tests {
         assert_eq!(harness.state().prefs.aloud, Aloud::Always);
     }
 
-    /// Someone talking, as fast as they did, to a real model:
+    /// Someone talking, as fast as they did, to a real model. The second time
+    /// they only stop talking, and that ends it:
     /// `ANVIL_SPEECH_URL` (llama-server with the speech model) and
     /// `ANVIL_SPEECH_SOUND` (a WAV file: 16 bits, one channel).
     #[test]
@@ -901,32 +1345,49 @@ mod tests {
             .iter()
             .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
             .collect();
-        let heard = Shared::default();
-        let start = std::time::Instant::now();
-        let finish = CancellationToken::new();
-        let (tell, news) = mpsc::channel();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async {
-            let talk = async {
-                for piece in sound.chunks(rate as usize / 50) {
-                    {
-                        let mut heard = crate::voice::microphone::lock(&heard);
-                        (heard.rate, heard.anything) = (rate, true);
-                        heard.samples.extend_from_slice(piece);
+        for until in [Until::Silence, Until::YourTurnIsOver] {
+            let heard = Shared::default();
+            let start = std::time::Instant::now();
+            let finish = CancellationToken::new();
+            let (tell, news) = mpsc::channel();
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let talk = async {
+                    for piece in sound.chunks(rate as usize / 50) {
+                        {
+                            let mut heard = crate::voice::microphone::lock(&heard);
+                            (heard.rate, heard.anything) = (rate, true);
+                            heard.samples.extend_from_slice(piece);
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                println!("{:5.1} s  done talking", start.elapsed().as_secs_f32());
-                finish.cancel();
-            };
-            let listen = listening::listen((), heard.clone(), &ear, finish.clone(), move |news| {
-                println!("{:5.1} s  {news:?}", start.elapsed().as_secs_f32());
-                let _ = tell.send(news);
+                    println!("{:5.1} s  done talking", start.elapsed().as_secs_f32());
+                    if until == Until::Silence {
+                        finish.cancel();
+                        return;
+                    }
+                    for _ in 0..250 {
+                        let quiet = vec![0.0005; rate as usize / 50];
+                        crate::voice::microphone::lock(&heard).samples.extend(quiet);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                };
+                let listen = listening::listen(
+                    (),
+                    heard.clone(),
+                    &ear,
+                    finish.clone(),
+                    until,
+                    move |news| {
+                        println!("{:5.1} s  {news:?}", start.elapsed().as_secs_f32());
+                        let _ = tell.send(news);
+                    },
+                );
+                tokio::join!(listen, talk);
             });
-            tokio::join!(listen, talk);
-        });
-        let all: Vec<News> = news.try_iter().collect();
-        assert_eq!(all.last(), Some(&News::Finished));
-        assert!(all.iter().any(|news| matches!(news, News::Words(_))));
+            let all: Vec<News> = news.try_iter().collect();
+            assert_eq!(all.last(), Some(&News::Finished));
+            assert!(all.iter().any(|news| matches!(news, News::Words(_))));
+        }
     }
 }
