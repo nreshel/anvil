@@ -7,7 +7,7 @@
 //! the same on both.
 
 use anvil_agent::{AgentEvent, ServerNews, describe_call};
-use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, ToolCall, WebCall};
+use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CardState {
@@ -354,6 +354,8 @@ fn started_verb(tool: &str) -> &'static str {
         "web_search" => "Searching the web for",
         "web_read" => "Opening",
         "add_plugin" => "Adding plugin",
+        "read_plugin" => "Reading plugin",
+        "change_plugin" => "Changing plugin",
         "remember" => "Remembering",
         "delegate" => "Asking",
         _ => "Using",
@@ -371,7 +373,9 @@ fn failed_verb(call: &ToolCall) -> &'static str {
         ToolCall::RunCommand { .. } => "Couldn't run",
         ToolCall::Web(WebCall::WebSearch { .. }) => "Couldn't search the web for",
         ToolCall::Web(WebCall::WebRead { .. }) => "Couldn't open",
-        ToolCall::Plugin(_) => "Couldn't add plugin",
+        ToolCall::Plugin(PluginCall::AddPlugin { .. }) => "Couldn't add plugin",
+        ToolCall::Plugin(PluginCall::ReadPlugin { .. }) => "Couldn't read plugin",
+        ToolCall::Plugin(PluginCall::ChangePlugin { .. }) => "Couldn't change plugin",
         ToolCall::Memory(_) => "Couldn't remember",
         ToolCall::Extra(_) => "Couldn't use",
         ToolCall::Delegate(_) => "Couldn't ask",
@@ -386,6 +390,7 @@ fn wanted(tool: &str) -> &'static str {
         "web_read" => "Wants to open",
         "web_search" => "Wants to search the web for",
         "add_plugin" => "Wants to add plugin",
+        "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
         _ => "Wants to use",
     }

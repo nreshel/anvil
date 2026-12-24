@@ -139,18 +139,35 @@ pub const LOOK_UP_MORE: &str =
 pub const LOOKED_UP: &str = "Now answer the user's message in plain words, not JSON. Use what you \
      found, and give the addresses it came from.";
 
-/// Added to the system prompt when the task is about plugins.
-pub const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you run in: skills, which \
+/// Added to the system prompt when the task is about plugins: how to make and
+/// change them, the ones there are, and the servers that can go in one.
+pub fn plugins(installed: &str, servers: &str) -> String {
+    let there = match installed {
+        "" => "none yet".to_string(),
+        some => some.to_string(),
+    };
+    format!(
+        "{ADD_PLUGIN}\n- Most plugins need one skill and nothing else. If the user wants more in \
+         one, call add_plugin first, then change_plugin once for each other part: another skill, a \
+         command they type as /name, instructions for every message, or the tools of one of these \
+         servers: {servers}. To change a plugin Anvil has, look at it with read_plugin, then use \
+         change_plugin with the whole new text; keep what the user didn't ask to change. You can't \
+         remove a part or a plugin, or add a program: the user does that under Plugins. Plugins \
+         Anvil has: {there}."
+    )
+}
+
+const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you run in: skills, which \
      are how-tos that you read when a task needs them. If the user wants one in Anvil, or in you, \
      use add_plugin and write the whole skill yourself, as orders to yourself (\"Ask the user \
      ...\"), not as a text about the plugin. Never make it as a file in the project: Anvil doesn't \
      look there. If the project has the skill as a file already, read that and pass on what it \
-     says. A plugin for another program is ordinary work in the project. A plugin for Anvil is \
-     only ever a skill: words, no code. If the user describes one as a feature with screens, \
+     says. A plugin for another program is ordinary work in the project. A plugin you make \
+     for Anvil is only ever words, no code. If the user describes one as a feature with screens, \
      storage or code, write the skill that makes you act that way, and don't ask for a \
      repository or files.";
 /// The same, in a task that may not change anything.
-pub const NO_PLUGIN: &str = "\n- You can't add a plugin to Anvil in this mode. If the user wants that, \
+pub const NO_PLUGIN: &str = "\n- You can't add or change a plugin of Anvil in this mode. If the user wants that, \
      tell them to choose Agent or Auto below the message box and ask again.";
 
 /// After the model wrote a skill into the project, while it could add it.
@@ -167,12 +184,61 @@ pub fn looks_like_a_plugin(path: &str) -> bool {
         && !own.iter().any(|folder| path.contains(folder))
 }
 
+/// Before the assistant answers a message about plugins, if it did nothing.
+pub const NO_PLUGIN_CHANGED: &str = "Note: no plugin was added or changed in this answer. If the \
+     user asked for that, say it isn't done yet and why, or ask what you need to know. Never say \
+     it was done.";
+
+/// The model wants to add one that's there.
+pub fn plugin_there(name: &str, missing: &[String]) -> String {
+    format!(
+        "{name} is installed already. To change it, look at it with read_plugin, then use \
+         change_plugin for the part the user means. For another plugin, pick another name.{}",
+        still_missing(missing)
+    )
+}
+
+/// The model wants to replace a part of a plugin it hasn't read.
+pub fn look_first(now: &str, asked: &str) -> String {
+    format!(
+        "Not changed yet: you haven't seen what it says now. It says:\n\n{now}\n\nThe user \
+         asked: \"{}\". Rewrite that text so that it does what they asked, and leave the rest \
+         of it as it is. Then call change_plugin again with the whole new text.",
+        asked.trim()
+    )
+}
+
 /// What the model hears once a plugin is in.
-pub fn plugin_added(name: &str) -> String {
+pub fn plugin_added(name: &str, missing: &[String]) -> String {
     format!(
         "The plugin {name} is in Anvil now, and on for this project. It works from the user's next \
          message on, in every mode. The user finds it under Plugins, at the \
-         bottom left, and can change or remove it there."
+         bottom left, and can change or remove it there. It has this one skill and \
+         nothing else yet.{}",
+        still_missing(missing)
+    )
+}
+
+/// What the user asked for that isn't in the plugin yet: a small model puts it
+/// all in the first skill, and says it's done.
+fn still_missing(missing: &[String]) -> String {
+    match missing {
+        [] => " If the user asked for more in it, call change_plugin for the next part.".into(),
+        missing => format!(
+            " NOT DONE YET. The user also asked for {}. Call change_plugin for that now, once for \
+             each part.",
+            missing.join(" and ")
+        ),
+    }
+}
+
+/// What the model hears once a part of a plugin is in.
+/// `parts`: all it has.
+pub fn plugin_changed(name: &str, what: &str, parts: &str, missing: &[String]) -> String {
+    format!(
+        "Done: {what}. The plugin {name} has these parts now: {parts}. It works from the user's next message \
+         on, where the plugin is switched on. {}",
+        still_missing(missing)
     )
 }
 

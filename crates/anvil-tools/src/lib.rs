@@ -33,12 +33,15 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-pub use call::{DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
+pub use call::{
+    DelegateCall, ExtraCall, MemoryCall, PluginCall, PluginChange, PluginPart, ToolCall, WebCall,
+};
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;
 pub use list::project_files;
 pub use paths::{ProjectPath, ProjectRoot};
 pub use shell::{is_wsl, shell_name, shell_path};
+pub use text::changes;
 
 /// Limits and settings from anvil.toml's `[tools]` section.
 ///

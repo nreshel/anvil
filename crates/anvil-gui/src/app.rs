@@ -1367,11 +1367,13 @@ impl App {
         };
         let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
         let mut added = Vec::new();
+        let mut plugins_changed = false;
         let mut news = false;
         for (index, task) in self.tasks.iter_mut().enumerate() {
             news |= task.poll(&always, &self.handle);
             let new = task.thread.plugins.drain(..);
             added.extend(new.map(|name| (name, task.project.clone())));
+            plugins_changed |= std::mem::take(&mut task.thread.plugins_changed);
             let finished = task.review.poll();
             news |= finished.is_some();
             match finished {
@@ -1435,6 +1437,9 @@ impl App {
         }
         for (name, project) in added {
             self.use_plugin(&name, Some(project));
+        }
+        if plugins_changed {
+            self.plugins.refresh();
         }
         for desk in &mut self.workspace.desks {
             desk.stale |= read.contains(&desk.root);

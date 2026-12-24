@@ -78,6 +78,15 @@ pub enum About {
     Page,
     /// A new plugin for Anvil. What's asked about is its whole skill.
     Plugin { name: String, description: String },
+    /// A part the model adds to a plugin, or changes. What's asked about is
+    /// the part's text, or what's different in it.
+    PluginPart {
+        /// "Change the command /quiz in japanese-tutor?"
+        title: String,
+        /// "the command /quiz"
+        part: String,
+        new: bool,
+    },
     /// Something the assistant would remember about you. What's asked
     /// about is the fact.
     Memory,
@@ -149,6 +158,8 @@ pub struct Thread {
     pub changed: Vec<String>,
     /// Plugins the model added that still have to be switched on.
     pub plugins: Vec<String>,
+    /// It changed one that was there: the Plugins page reads them again.
+    pub plugins_changed: bool,
     /// Set by a new snapshot: the Changes panel should reload.
     pub changes_stale: bool,
     pub outcome: Option<Outcome>,
@@ -369,6 +380,14 @@ impl Thread {
                             description: description.clone(),
                         },
                     ),
+                    ToolCall::Plugin(plugin @ PluginCall::ChangePlugin { change, .. }) => (
+                        change.shown.clone(),
+                        About::PluginPart {
+                            title: plugin.question(),
+                            part: change.what.clone(),
+                            new: change.new,
+                        },
+                    ),
                     _ => (describe_call(&call), About::Project),
                 };
                 let command = match call {
@@ -406,6 +425,8 @@ impl Thread {
                 {
                     self.plugins.push(name.clone());
                 }
+                self.plugins_changed |= result.is_ok()
+                    && matches!(&call, ToolCall::Plugin(PluginCall::ChangePlugin { .. }));
                 if let Some(card) = self.running_card() {
                     match result {
                         Ok(output) => {

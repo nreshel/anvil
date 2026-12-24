@@ -34,6 +34,7 @@ final class ChatSession {
             case let title where title.hasPrefix("Open"): "Open"
             case let title where title.hasPrefix("Search"): "Search"
             case let title where title.hasPrefix("Add"): "Add"
+            case let title where title.hasPrefix("Change"): "Change"
             case let title where title.hasPrefix("Keep going"): "Keep going"
             case let title where title.hasPrefix("Use"): "Use"
             case let title where title.hasPrefix("Connect"): "Connect"

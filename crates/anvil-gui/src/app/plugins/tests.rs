@@ -744,3 +744,96 @@ fn a_plugin_the_model_wrote_is_shown_added_and_switched_on() {
         assert_eq!(h.state().plugins.installed.len(), usize::from(added));
     }
 }
+
+/// The model changes a plugin that's there: you see what's different, and the
+/// Plugins page has it once you agree.
+#[test]
+fn a_change_the_model_wants_in_a_plugin_is_shown_as_what_differs() {
+    use anvil_tools::{PluginCall, PluginChange, PluginPart, ToolCall, ToolOutput};
+
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let plugin = store.add("tutor", "Teaches.", "Teach five words.").unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().plugins = Manager::new(Some(store));
+    let run = move |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        let change = |what: &str, new, shown: &str| {
+            ToolCall::Plugin(PluginCall::ChangePlugin {
+                plugin: "tutor".into(),
+                part: PluginPart::Command,
+                name: "x".into(),
+                description: String::new(),
+                text: String::new(),
+                change: PluginChange {
+                    what: what.into(),
+                    new,
+                    shown: shown.into(),
+                },
+            })
+        };
+        let differs = " Teaches.\n \n-Teach five words.\n+Teach two words, then quiz them.";
+        for call in [
+            change("the skill tutor", false, differs),
+            change(
+                "the command /quiz",
+                true,
+                "Quizzes you.\n\nQuiz me on $ARGUMENTS.",
+            ),
+        ] {
+            let action = anvil_agent::Action::Tool(call.clone());
+            send(AgentEvent::Step { number: 1, action });
+            let (answer, response) = oneshot::channel();
+            let asked = call.clone();
+            send(AgentEvent::ApprovalNeeded {
+                call: asked,
+                answer,
+            });
+            assert!(response.await.unwrap());
+            let dir = plugin.dir.join("commands");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("quiz.md"), "Quiz me.").unwrap();
+            let result = Ok(ToolOutput {
+                summary: "Changed the skill tutor in tutor".into(),
+                text: "It's in.".into(),
+                exit_code: None,
+            });
+            send(AgentEvent::ToolResult { call, result });
+        }
+        Ok(Outcome::Cancelled)
+    };
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    let folder = project.path().to_path_buf();
+    let task = Task::start("Shorten it", folder, None, run, &app.handle, &ctx);
+    app.tasks.push(task);
+    app.current = Some(0);
+    for (button, title, text) in [
+        (
+            "Change it",
+            "Change the skill tutor in tutor?",
+            "+Teach two words",
+        ),
+        (
+            "Add it",
+            "Add the command /quiz to tutor?",
+            "Quiz me on $ARGUMENTS",
+        ),
+    ] {
+        wait_for(&mut h, "the question", |h| {
+            h.query_by_label(button).is_some()
+        });
+        frames(&mut h, 3);
+        h.get_by_label(title);
+        h.get_by_label_contains(text);
+        picture(&mut h, &format!("plugin-part-{}", &button[..3]));
+        h.get_by_label(button).click();
+    }
+    wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+    frames(&mut h, 3);
+    picture(&mut h, "plugin-part-done");
+    // Read again, but not switched on: that's yours to say.
+    assert_eq!(h.state().plugins.installed[0].commands.len(), 1);
+    assert!(!h.state().enabled("tutor"));
+}

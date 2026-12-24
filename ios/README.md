@@ -26,11 +26,14 @@ What the app does, as Anvil does on a computer:
   "Remember this about you?". Settings → About you shows all it knows, to change or clear;
   switch Memory off there and it's a plain chat. Settings → Web search takes your own key for
   more searches, kept in the keychain.
-- **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you
-  type as `/name`, and the tools of their servers on the web. Add one from a folder in Files,
-  make your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by
-  its address. It asks before it connects to a site and before each use of a tool, unless you
-  said Always; keys go to the keychain. Hooks, and servers that are programs, need a computer.
+- **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you type
+  as `/name`, and the tools of their servers on the web. Add one from a folder in Files, make
+  your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by its
+  address. Or ask in the chat: the model makes one, with more skills, `/commands` and
+  instructions for every message if you want them, or changes one you have. You see each part
+  first, or the lines that change, and it's done only if you agree. It asks before it connects
+  to a site and before each use of a tool, unless you said Always; keys go to the keychain.
+  Hooks, and servers that are programs, need a computer.
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.

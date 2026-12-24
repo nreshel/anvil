@@ -463,7 +463,7 @@ struct ApprovalCard: View {
         if title.hasPrefix("Remember") {
             return "brain"
         }
-        if title.hasPrefix("Add") {
+        if title.hasPrefix("Add") || title.hasPrefix("Change") {
             return "powerplug"
         }
         if title.hasPrefix("Keep going") {
