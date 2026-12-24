@@ -278,6 +278,8 @@ pub struct App {
     model_news: Option<model_news::ModelNews>,
     /// A newer model file downloading in place of one you have.
     updating: Option<model_news::Updating>,
+    /// Settings → Models: the models elsewhere on this computer.
+    elsewhere: Option<kept_models::Elsewhere>,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -439,6 +441,7 @@ impl App {
             kept_error: None,
             model_news: None,
             updating: None,
+            elsewhere: None,
             config,
             config_error,
             config_path_missing,
@@ -969,6 +972,7 @@ impl App {
                      the picture."
                 )));
             }
+            let events = kept_models::timed(events, profile, anvil_setup::first_run::home().ok());
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
             let known = offers.of(name);
