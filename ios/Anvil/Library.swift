@@ -44,6 +44,8 @@ final class Library {
     let chat = ChatSession()
     /// Anvil on your computer, when you use it from here.
     let computer = ComputerSession()
+    /// Talking instead of typing, and hearing the answers.
+    let voice = Voice()
 
     let folder = Folders.anvil
     var models: URL { Folders.models }

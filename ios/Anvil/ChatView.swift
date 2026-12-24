@@ -29,8 +29,10 @@ struct ChatView: View {
     // In parts: as one expression it's more than Swift's type checker takes.
     var body: some View {
         withFiles
+            .talks(draft: draft, line: chat.lines.last, writing: chat.replying, grows: true)
             // Each chat keeps what you typed and didn't send.
             .onChange(of: chat.chatID) { old, new in
+                library.voice.stop()
                 UserDefaults.standard.set(draft.isEmpty ? nil : draft, forKey: "draft.\(old)")
                 draft = UserDefaults.standard.string(forKey: "draft.\(new)") ?? ""
                 files = []
@@ -285,6 +287,7 @@ struct ChatView: View {
 
     private var bottom: some View {
         VStack(spacing: 6) {
+            ReadingBar()
             if chat.developer && chat.mode != .chat && chat.project == nil {
                 Button("Works in Scratch · open a project", systemImage: "folder.badge.plus") {
                     showingProjects = true
@@ -321,6 +324,9 @@ struct ChatView: View {
     }
 
     private var placeholder: String {
+        if library.voice.listening == .on {
+            return "Listening…"
+        }
         if !chat.lines.isEmpty {
             return "Send a follow-up…"
         }
@@ -354,13 +360,18 @@ struct ChatView: View {
                     }
                 }
             }
-            TextField(
-                "Message", text: $draft, prompt: Text(placeholder).foregroundStyle(Anvil.text3), axis: .vertical
-            )
-            .font(.inter(16))
-            .foregroundStyle(Anvil.text)
-            .lineLimit(1...8)
-            .focused($typing)
+            HStack(alignment: .bottom, spacing: 4) {
+                TextField(
+                    "Message", text: $draft, prompt: Text(placeholder).foregroundStyle(Anvil.text3), axis: .vertical
+                )
+                .font(.inter(16))
+                .foregroundStyle(Anvil.text)
+                .lineLimit(1...8)
+                .focused($typing)
+                // As tall as a line of text, so the box is no taller.
+                MicButton(draft: $draft)
+                    .frame(height: 20)
+            }
             // One row a phone has room for: what you add, how it works, send.
             // The model is in the line under the box.
             HStack(spacing: 2) {
@@ -420,6 +431,7 @@ struct ChatView: View {
         if chat.replying {
             Button {
                 chat.stop()
+                library.voice.stopReading()
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 12, weight: .bold))
@@ -432,6 +444,7 @@ struct ChatView: View {
             let ready = canSend
             Button {
                 let sent = draft
+                library.voice.sent(after: chat.lines.last?.id)
                 draft = ""
                 chat.send(sent, files: files, photos: chat.sees ? photos : [])
                 files = []
@@ -672,7 +685,10 @@ struct ChatView: View {
             }
             .disabled(chat.replying)
         } else if line.id == chat.lines.last?.id {
-            Button("Answer again", systemImage: "arrow.clockwise") { chat.retry() }
+            Button("Answer again", systemImage: "arrow.clockwise") {
+                library.voice.sent(after: line.id)
+                chat.retry()
+            }
                 .disabled(chat.replying)
         }
     }

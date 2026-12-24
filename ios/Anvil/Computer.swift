@@ -473,7 +473,20 @@ struct ComputerView: View {
 
     private var computer: ComputerSession { library.computer }
 
+    // In parts, for Swift's type checker.
     var body: some View {
+        screen
+            // Its text may be written over by the answer's end: read then.
+            .talks(draft: draft, line: computer.lines.last, writing: computer.working, grows: false)
+            .onChange(of: computer.chatID) { old, _ in
+                // From none: the new chat your message just made.
+                if old != nil {
+                    library.voice.stop()
+                }
+            }
+    }
+
+    private var screen: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -588,7 +601,7 @@ struct ComputerView: View {
                     .font(.inter(15, semibold: true))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text("Apply it to the project, or discard it. To undo a part, use \(computer.name).")
+                Text("Apply it to the project, all of it or the parts you keep, or discard it.")
                     .font(.inter(13))
                     .foregroundStyle(Anvil.text3)
             }
@@ -636,6 +649,7 @@ struct ComputerView: View {
                     .foregroundStyle(Anvil.bad)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            ReadingBar()
             composer
             HStack(spacing: 6) {
                 Image(systemName: "desktopcomputer").font(.system(size: 11))
@@ -669,18 +683,28 @@ struct ComputerView: View {
         return said
     }
 
+    private var placeholder: String {
+        if library.voice.listening == .on {
+            return "Listening…"
+        }
+        return computer.turns.isEmpty ? "Describe a task…" : "Send a follow-up…"
+    }
+
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField(
-                "Message", text: $draft,
-                prompt: Text(computer.turns.isEmpty ? "Describe a task…" : "Send a follow-up…")
-                    .foregroundStyle(Anvil.text3),
-                axis: .vertical
-            )
-            .font(.inter(16))
-            .foregroundStyle(Anvil.text)
-            .lineLimit(1...8)
-            .focused($typing)
+            HStack(alignment: .bottom, spacing: 4) {
+                TextField(
+                    "Message", text: $draft,
+                    prompt: Text(placeholder).foregroundStyle(Anvil.text3),
+                    axis: .vertical
+                )
+                .font(.inter(16))
+                .foregroundStyle(Anvil.text)
+                .lineLimit(1...8)
+                .focused($typing)
+                MicButton(draft: $draft)
+                    .frame(height: 20)
+            }
             HStack(spacing: 6) {
                 if computer.about?.developer == true {
                     modes
@@ -753,6 +777,7 @@ struct ComputerView: View {
         if computer.working {
             Button {
                 computer.stop()
+                library.voice.stopReading()
             } label: {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 12, weight: .bold))
@@ -765,6 +790,7 @@ struct ComputerView: View {
             let ready = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !computer.sending
             Button {
                 let sent = draft
+                library.voice.sent(after: computer.lines.last?.id)
                 draft = ""
                 computer.send(sent)
                 // What the keyboard hands back after the box was cleared goes

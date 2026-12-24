@@ -12,6 +12,7 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var chat = library.chat
+        @Bindable var voice = library.voice
         NavigationStack {
             Form {
                 Section {
@@ -61,6 +62,20 @@ struct SettingsView: View {
                     Text(chat.remembersFreely
                         ? "Anvil reads this in every chat, and adds to it without asking. It stays on this device."
                         : "Anvil reads this in every chat, and asks before it adds to it. It stays on this device.")
+                }
+                .listRowBackground(Anvil.surface)
+                Section {
+                    Picker("Read answers aloud", selection: $voice.aloud) {
+                        ForEach(Voice.Aloud.allCases) { choice in
+                            Text(choice.name).tag(choice)
+                        }
+                    }
+                } header: {
+                    SectionLabel(text: "Voice")
+                } footer: {
+                    Text("Tap the microphone in the message box and talk. Your voice stays on this device. "
+                        + "In Silent Mode answers aren't read by themselves: tap the speaker under one to hear it. "
+                        + "For a better voice, download one in the iPhone's Settings, under Accessibility.")
                 }
                 .listRowBackground(Anvil.surface)
                 Section {

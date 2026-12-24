@@ -277,6 +277,133 @@ final class AnvilTests: XCTestCase {
         XCTAssertFalse(ChatView.leftOver("And Ottawa?", after: sent))
     }
 
+    // MARK: Voice
+
+    /// Without these words, iOS ends the app when it asks for the microphone.
+    func testAnvilSaysWhyItListens() {
+        for key in ["NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription"] {
+            let said = Bundle.main.object(forInfoDictionaryKey: key) as? String
+            XCTAssertFalse((said ?? "").isEmpty, key)
+        }
+    }
+
+    func testWhatYouSayGoesOnAfterAPause() {
+        var said = Transcript()
+        said.take("write an e-mail", ended: false)
+        // Better words for the same sound.
+        said.take("Write an email to", ended: false)
+        said.take("Write an email to Sam.", ended: true)
+        XCTAssertEqual(said.text, "Write an email to Sam.")
+        // After a pause, iOS starts afresh or goes on: both keep it all.
+        said.take("Say I'm", ended: false)
+        said.take("Say I'm late.", ended: true)
+        said.take("", ended: false)
+        XCTAssertEqual(said.text, "Write an email to Sam. Say I'm late.")
+        said.take("Say I'm late. And sorry.", ended: true)
+        XCTAssertEqual(said.text, "Write an email to Sam. Say I'm late. And sorry.")
+        // A correction of the first words isn't a new start.
+        var corrected = Transcript()
+        corrected.take("eye scream", ended: false)
+        corrected.take("Ice cream is", ended: false)
+        XCTAssertEqual(corrected.text, "Ice cream is")
+        XCTAssertEqual(Transcript.join("Dear Sam, ", "hello"), "Dear Sam, hello")
+        XCTAssertEqual(Transcript.join("", "Hello"), "Hello")
+    }
+
+    func testAnAnswerIsReadWithoutItsMarks() {
+        let text = "## Tea\n\nUse **black tea**, e.g. Assam. See [this page](https://tea.org/a) 🍵 or "
+            + "https://www.example.com/x?y=1 now!\n\n1. Boil water. Wait.\n2. Pour\n- Enjoy\n\n"
+            + "```sh\nbrew install tea\n```\n| Tea | Time |\n|---|---|\n| Green | 2 min |\n\n---\n> Dr. Lee said so."
+        XCTAssertEqual(Spoken.passages(in: text, done: true), [
+            "Tea", "Use black tea, e.g. Assam.", "See this page or example.com now!",
+            "1. Boil water.", "Wait.", "2. Pour", "Enjoy", "The code is in the chat.",
+            "Tea, Time", "Green, 2 min", "Dr. Lee said so.",
+        ])
+        XCTAssertEqual(Spoken.passages(in: "**Bold here. And** there.", done: true), ["Bold here.", "And there."])
+        XCTAssertEqual(Spoken.sentences(in: "\u{4F60}\u{597D}\u{3002}\u{518D}\u{89C1}", whole: true).count, 2)
+    }
+
+    /// While an answer is written, each sentence is read once, in order, and
+    /// none before it's whole.
+    func testAnAnswerIsReadAsItIsWritten() {
+        let text = "Sure. Here's a *plan* for 3.5 days:\n\n1. Pack. Then rest\n2. Go\n\n## Costs\nAbout $20, or less."
+            + "\n\n| a | b |\n|---|---|\n| 1 | 2 |\n```py\nprint(1)\n```\nThat's all"
+        var spoken: [String] = []
+        for end in text.indices {
+            let now = Spoken.passages(in: String(text[..<end]), done: false)
+            XCTAssertTrue(now.starts(with: spoken), "\(spoken) then \(now)")
+            spoken += Spoken.new(in: now, after: spoken)
+        }
+        XCTAssertFalse(spoken.contains { $0.contains("That's all") })
+        let all = Spoken.passages(in: text, done: true)
+        XCTAssertEqual(spoken + Spoken.new(in: all, after: spoken), all)
+        // The finished answer lost its first sentence: nothing is said twice.
+        XCTAssertEqual(Spoken.new(in: ["B.", "C."], after: ["A.", "B."]), ["C."])
+    }
+
+    func testAnAnswerIsReadInItsLanguageByTheBestVoice() {
+        let yours = ["en-CA", "fr-CA"]
+        XCTAssertEqual(Spoken.language(of: "Oui.", yours: yours), "en-CA")
+        XCTAssertEqual(
+            Spoken.language(of: "Bonjour, je voudrais savoir quand part le prochain train.", yours: yours), "fr-CA"
+        )
+        XCTAssertEqual(
+            Spoken.language(of: "Ich möchte wissen, wann der nächste Zug nach Berlin fährt.", yours: yours), "de"
+        )
+        func voice(_ id: String, _ language: String, _ quality: Int) -> Spoken.Installed {
+            Spoken.Installed(id: id, language: language, quality: quality)
+        }
+        let voices = [voice("us", "en-US", 1), voice("ca", "en-CA", 1), voice("fr", "fr-CA", 3)]
+        XCTAssertEqual(Spoken.best(for: "en-CA", usual: "us", among: voices), "us")
+        XCTAssertEqual(Spoken.best(for: "en-CA", usual: nil, among: voices), "ca")
+        // One you downloaded is better than your country's usual one.
+        XCTAssertEqual(
+            Spoken.best(for: "en-CA", usual: "ca", among: voices + [voice("good", "en-GB", 2)]), "good"
+        )
+        XCTAssertNil(Spoken.best(for: "ja", usual: nil, among: voices))
+    }
+
+    /// Hearing nothing isn't a failure to tell you of; Dictation being off is.
+    func testHearingNothingIsNotAFailure() {
+        guard case .finished = Microphone.news(of: NSError(domain: "kAFAssistantErrorDomain", code: 1110)) else {
+            return XCTFail("no speech")
+        }
+        guard case .failed(let reason) = Microphone.news(of: NSError(domain: "kLSRErrorDomain", code: 201)) else {
+            return XCTFail("dictation off")
+        }
+        XCTAssertTrue(reason.contains("Enable Dictation"))
+    }
+
+    /// Only the answer to a message you spoke is read by itself.
+    @MainActor
+    func testAnswersAreReadWhenYouChose() {
+        let kept = UserDefaults.standard.string(forKey: "voice.aloud")
+        defer { UserDefaults.standard.set(kept, forKey: "voice.aloud") }
+        let voice = Voice()
+        var question = ChatSession.Line(role: .user, text: "Hi")
+        question.id = UUID()
+        let old = ChatSession.Line(role: .assistant, text: "Before.")
+        let answer = ChatSession.Line(role: .assistant, text: "")
+        let now = { (line: ChatSession.Line) in Voice.Now(line, writing: true, grows: true) }
+
+        voice.aloud = .spoken
+        voice.sent(after: old.id)
+        voice.follow(now(answer))
+        XCTAssertNil(voice.reading, "you typed it")
+
+        voice.aloud = .always
+        voice.sent(after: old.id)
+        voice.follow(now(old))
+        voice.follow(now(question))
+        XCTAssertNil(voice.reading, "that's the answer before")
+        voice.follow(now(answer))
+        XCTAssertEqual(voice.reading, answer.id)
+        voice.stop()
+        XCTAssertNil(voice.reading)
+        voice.follow(now(answer))
+        XCTAssertNil(voice.reading, "you stopped it")
+    }
+
     /// The thinking slider names its stops as the desktop does.
     func testThinkingLevelsAreNamedAsOnAComputer() {
         XCTAssertEqual(["off", "low", "xhigh", "max"].map(ThinkingSlider.title), ["Off", "Low", "Extra high", "Max"])
