@@ -329,7 +329,7 @@ pub fn server_command(
 const CACHE_REUSE: u32 = 256;
 
 /// Whether `extra_args` sets `flag` itself (`--flag 1` or `--flag=1`).
-fn mentions(extra_args: &str, flag: &str) -> bool {
+pub(crate) fn mentions(extra_args: &str, flag: &str) -> bool {
     extra_args
         .split_whitespace()
         .any(|word| word == flag || word.starts_with(&format!("{flag}=")))
