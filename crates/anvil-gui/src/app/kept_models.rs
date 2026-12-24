@@ -83,7 +83,7 @@ impl App {
     }
 
     /// The list in Settings. Nothing without Anvil's folder.
-    pub(super) fn kept_models_settings(&mut self, ui: &mut Ui) {
+    pub(super) fn kept_models_settings(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let Some(root) = self.models_root.clone() else {
             return;
         };
@@ -93,7 +93,8 @@ impl App {
             .get_or_insert_with(|| first_run::kept(&root))
             .clone();
         let busy = self.tasks.iter().any(super::Task::running)
-            || self.models.as_ref().is_some_and(super::Models::busy);
+            || self.models.as_ref().is_some_and(super::Models::busy)
+            || self.updating.is_some();
         let total: u64 = kept.iter().map(|kept| kept.bytes).sum();
         let folder = root.join("models");
         let mut help = if kept.is_empty() {
@@ -111,12 +112,32 @@ impl App {
         });
         let config = self.config.as_ref().map(|(config, _)| config);
         let mut delete = None;
+        let mut update = None;
         for kept in &kept {
             divider(ui);
             let used = used_by(config, kept);
+            let newer = self.update_for(kept);
+            let progress = self.update_progress(kept);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let name = format!("Delete {}", kept.name);
+                    if progress.is_some() {
+                        ui.spinner();
+                    } else if let Some(newer) = newer {
+                        let free = !busy && self.updating.is_none();
+                        if ui
+                            .add_enabled(free, egui::Button::new("Update"))
+                            .on_hover_text(
+                                "Download the newer file; it replaces this one once it's checked",
+                            )
+                            .on_disabled_hover_text(
+                                "Wait for the current task, load or download to finish.",
+                            )
+                            .clicked()
+                        {
+                            update = Some(newer.clone());
+                        }
+                    }
                     if used.is_empty() && !busy {
                         if widgets::icon_button(ui, Icon::Trash, &name).clicked() {
                             delete = Some(kept.clone());
@@ -137,12 +158,20 @@ impl App {
                         ui.add(Label::new(RichText::new(&kept.name).size(13.5)).truncate());
                         let text = RichText::new(about(kept, &used)).size(12.0).color(t.text_2);
                         ui.add(Label::new(text).truncate());
+                        if let Some(progress) = &progress {
+                            ui.label(RichText::new(progress).size(12.0).color(t.info));
+                        } else if let Some(newer) = newer {
+                            super::model_news::newer_note(ui, newer);
+                        }
                     });
                 });
             });
         }
         if delete.is_some() {
             self.deleting_model = delete;
+        }
+        if let Some(update) = update {
+            self.start_update(update, ctx);
         }
     }
 

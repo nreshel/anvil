@@ -1278,3 +1278,45 @@ fn the_tuned_cache_and_batch_reach_llama_server() {
         assert_eq!(Kv::from_cache_type(kv.cache_type()), kv);
     }
 }
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn a_newer_file_and_a_clearly_better_model_are_news() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut scan = fixture(root);
+    // Setup downloaded the small one; the list's is 1.2 GiB now, not 1.1.
+    let models = root.join("models");
+    fs::create_dir_all(&models).unwrap();
+    let mut small = local(&models, "Small 2B-Q4_K_M", 1.1);
+    scan.local.push(small.clone());
+    let updates = scan.updates();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].file, small.path);
+    assert_eq!(updates[0].newer.file_name(), Some("Small 2B-Q4_K_M.gguf"));
+    assert!(updates[0].newer.bytes() > updates[0].bytes);
+    // The same file: nothing new. One of yours elsewhere isn't setup's.
+    small.bytes = scan.updates()[0].newer.bytes();
+    scan.local = vec![small.clone()];
+    assert!(scan.updates().is_empty());
+    let mut yours = local(root, "Small 2B-Q4_K_M", 1.1);
+    yours.path = root.join("elsewhere/Small 2B-Q4_K_M.gguf");
+    scan.local = vec![yours];
+    assert!(scan.updates().is_empty());
+
+    // Against the small one, a larger model in the list is clearly better
+    // here: the mixture of experts, with its experts in RAM.
+    scan.local = vec![small.clone()];
+    let better = scan.better_than(&small.path, Purpose::Coding).unwrap();
+    assert!(better.name().starts_with("Mixture"), "{}", better.name());
+    assert!(!better.existing());
+    // Not a model that isn't here, nor when it's the best already.
+    assert!(
+        scan.better_than(&root.join("gone.gguf"), Purpose::Coding)
+            .is_none()
+    );
+    scan.list
+        .models
+        .retain(|model| model.name.starts_with("Small"));
+    assert!(scan.better_than(&small.path, Purpose::Coding).is_none());
+}

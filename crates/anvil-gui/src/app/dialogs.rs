@@ -441,7 +441,9 @@ impl App {
             divider(ui);
         }
         if self.models_root.is_some() {
-            self.kept_models_settings(ui);
+            self.check_model_news(ctx);
+            self.better_models_settings(ui, ctx);
+            self.kept_models_settings(ui, ctx);
             self.kept_models_error(ui);
         }
         if sets_up || self.models_root.is_some() {

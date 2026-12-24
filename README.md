@@ -113,7 +113,11 @@ Below it, **Downloaded models** lists what setup downloaded into its folder
 (`~/.anvil/model-setup/models`): each model's size and parts, how fast it ran here, the profile
 that uses it, and downloads that never finished. The trash button deletes one, after asking;
 a model a profile uses can't be deleted until you set up another. Models elsewhere (Hugging
-Face's cache, a file you chose) are left alone. While a model runs, the status bar shows its
+Face's cache, a file you chose) are left alone. When Settings opens, Anvil looks at today's
+model list (once an hour at most). A downloaded model whose file the list has in a newer
+version gets an **Update** button: the new file downloads beside it and replaces it once it's
+whole and checked. If a model clearly better than setup's is out for this computer, **A better
+model is out** names it, and **Set it up…** opens setup with it chosen. While a model runs, the status bar shows its
 speed, how much came from the cache and how full the context is, with the graphics card's
 memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
 

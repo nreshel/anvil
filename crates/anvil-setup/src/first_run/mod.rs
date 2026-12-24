@@ -15,6 +15,7 @@ mod gguf;
 mod install;
 mod kept;
 mod list;
+mod news;
 #[cfg(feature = "desktop")]
 mod probe;
 mod rank;
@@ -34,6 +35,7 @@ pub use footprints::record_footprint;
 pub use kept::{Kept, KeptKind, delete_kept, kept};
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};
+pub use news::Update;
 #[cfg(feature = "desktop")]
 pub use probe::{ModelFailed, Verified, configure, download};
 pub use rank::{Kv, Outlook, Place, Setting};
