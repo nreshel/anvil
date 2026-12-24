@@ -1053,7 +1053,7 @@ async fn assist<B: Backend + Sync>(
                 AgentEvent::Usage(used) => stats = Some(used),
                 AgentEvent::ApprovalNeeded { call, answer } => {
                     let yes = asked(&call)
-                        .is_some_and(|(question, detail)| listener.ask(question.into(), detail));
+                        .is_some_and(|(question, detail)| listener.ask(question, detail));
                     let _ = answer.send(yes);
                     let changed = cards.answered(yes);
                     show(&cards, changed);
@@ -1350,7 +1350,7 @@ impl Told {
                     }
                     ToolCall::RunCommand { .. } => false,
                     other => asked(other)
-                        .is_some_and(|(question, detail)| listener.ask(question.into(), detail)),
+                        .is_some_and(|(question, detail)| listener.ask(question, detail)),
                 };
                 let _ = answer.send(yes);
                 let changed = self.cards.answered(yes);
@@ -1422,31 +1422,37 @@ fn sampling(options: &ReplyOptions) -> Sampling {
 
 /// What the assistant asks you before a call, and about what. None: it
 /// isn't one to allow from a phone.
-fn asked(call: &ToolCall) -> Option<(&'static str, String)> {
-    match call {
+fn asked(call: &ToolCall) -> Option<(String, String)> {
+    let (question, detail) = match call {
         ToolCall::Memory(MemoryCall::Remember { fact }) => {
-            Some(("Remember this about you?", fact.clone()))
+            ("Remember this about you?", fact.clone())
         }
-        ToolCall::Web(WebCall::WebRead { url, .. }) => Some(("Open this page?", url.clone())),
-        ToolCall::Web(WebCall::WebSearch { query }) => Some(("Search the web?", query.clone())),
+        ToolCall::Web(WebCall::WebRead { url, .. }) => ("Open this page?", url.clone()),
+        ToolCall::Web(WebCall::WebSearch { query }) => ("Search the web?", query.clone()),
         ToolCall::Plugin(PluginCall::AddPlugin {
             name,
             description,
             instructions,
-        }) => Some((
+        }) => (
             "Add this plugin?",
             format!("{name}: {description}\n\n{}", instructions.trim()),
-        )),
+        ),
+        // The question names the part, and the detail is its text, or what's
+        // different in it.
+        ToolCall::Plugin(plugin @ PluginCall::ChangePlugin { change, .. }) => {
+            return Some((plugin.question(), change.shown.clone()));
+        }
         // What a plugin's tool does is up to its server: it asks each time.
         ToolCall::Extra(call) => {
             let given = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
-            Some((
+            (
                 "Use this tool?",
                 format!("{} from {}\n\n{given}", call.title, call.plugin),
-            ))
+            )
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some((question.into(), detail))
 }
 
 /// The conversation before your last message, as the assistant reads it: the
@@ -2366,6 +2372,29 @@ mod tests {
                 .push(asked.collect::<Vec<_>>().join("\n"));
             self.1.chat(request, cancel, on)
         }
+    }
+
+    #[test]
+    fn a_change_in_a_plugin_is_asked_about_as_what_differs() {
+        let change = |new| {
+            ToolCall::Plugin(PluginCall::ChangePlugin {
+                plugin: "tutor".into(),
+                part: anvil_tools::PluginPart::Command,
+                name: "quiz".into(),
+                description: String::new(),
+                text: "Quiz me.".into(),
+                change: anvil_tools::PluginChange {
+                    what: "the command /quiz".into(),
+                    new,
+                    shown: "-Ask me.\n+Quiz me.".into(),
+                },
+            })
+        };
+        let (question, detail) = asked(&change(false)).unwrap();
+        assert_eq!(question, "Change the command /quiz in tutor?");
+        assert_eq!(detail, "-Ask me.\n+Quiz me.");
+        let (question, _) = asked(&change(true)).unwrap();
+        assert_eq!(question, "Add the command /quiz to tutor?");
     }
 
     #[test]

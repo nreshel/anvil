@@ -10,6 +10,7 @@
 //!   shared Agent Plugins format (`plugin.json`) and the folders made for
 //!   Claude Code and Codex, and says which parts it doesn't use.
 //! - `store`: installing, updating, removing and making them.
+//! - `change`: one part of a plugin at a time, written by the model.
 //! - `run`: what a run does with the ones that are switched on.
 //! - `servers`: the tool servers in a plugin's `.mcp.json`.
 //! - `pasted`: a tool server from a command, an address or JSON you paste.
@@ -18,6 +19,7 @@
 //! - `registry`: servers from the MCP Registry, as entries like the catalog's.
 
 pub mod catalog;
+mod change;
 pub mod fit;
 pub mod keys;
 mod pasted;
@@ -31,11 +33,12 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use anvil_tools::{ToolCall, WebCall};
+use anvil_tools::{PluginCall, ToolCall, WebCall};
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) use change::{Change, missing, parts, servers};
 pub use pasted::{Lifted, lift_keys, servers_in};
 pub(crate) use run::Active;
 pub use run::{HookRequest, Wants, for_conversation};
@@ -255,7 +258,9 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Search { .. } => SEARCH,
         ToolCall::Web(WebCall::WebSearch { .. }) => WEB_SEARCH,
         ToolCall::Web(WebCall::WebRead { .. }) => WEB_READ,
-        ToolCall::Plugin(_) => &["add_plugin"],
+        ToolCall::Plugin(PluginCall::AddPlugin { .. }) => &["add_plugin"],
+        ToolCall::Plugin(PluginCall::ReadPlugin { .. }) => &["read_plugin"],
+        ToolCall::Plugin(PluginCall::ChangePlugin { .. }) => &["change_plugin"],
         ToolCall::Memory(_) => &["remember"],
         ToolCall::Delegate(_) => &["Task", "Agent", "delegate"],
         // It has a name of its own, see `wants`.
@@ -266,6 +271,11 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
 /// A skill's text without the head its file starts with.
 pub(crate) fn body(skill: &str) -> &str {
     text::split(skill.trim()).1.trim()
+}
+
+/// `text` with every run of spaces and line breaks as one space.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl Plugin {

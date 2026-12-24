@@ -148,6 +148,17 @@ pub fn describe_call(call: &ToolCall) -> String {
             _ => format!("web_read {url}"),
         },
         ToolCall::Plugin(PluginCall::AddPlugin { name, .. }) => format!("add_plugin {name}"),
+        ToolCall::Plugin(PluginCall::ReadPlugin { plugin, name }) => match name {
+            Some(name) => format!("read_plugin {plugin}: {name}"),
+            None => format!("read_plugin {plugin}"),
+        },
+        ToolCall::Plugin(PluginCall::ChangePlugin { plugin, change, .. }) => {
+            match change.what.as_str() {
+                // It can't be done, which is what the model hears.
+                "" => format!("change_plugin {plugin}"),
+                what => format!("change_plugin {plugin}: {what}"),
+            }
+        }
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("remember \"{fact}\""),
         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => match agent {
             Some(agent) => format!("delegate to {agent}: \"{task}\""),

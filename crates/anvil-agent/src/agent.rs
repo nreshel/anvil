@@ -24,7 +24,7 @@ use anvil_llm::{
 };
 use anvil_mcp::Web;
 use anvil_sandbox::Sandbox;
-use anvil_tools::{ToolCall, ToolError, Toolbox};
+use anvil_tools::{PluginCall, ToolCall, ToolError, Toolbox};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -878,6 +878,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     })
                     .await;
                 if !allowed {
+                    self.extras.declined(&call);
                     history.push_step(finished(
                         prompt::refused(&call),
                         None,
@@ -1489,6 +1490,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             }
             // A helper asks for each change it makes, as this agent would.
             (_, ToolCall::Delegate(_)) => false,
+            // Its texts are yours, or ones you added.
+            (_, ToolCall::Plugin(PluginCall::ReadPlugin { .. })) => false,
             // It changes what the model is told from now on, in other tasks too.
             (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
             (Approval::Full, _) => false,

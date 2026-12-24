@@ -517,12 +517,15 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
 - **Plugins** sits above Settings. Use **Add plugin** to review a folder or Git repository,
   or create a starter skill. Or ask for one in the chat, in Agent or Auto: the model writes
   the skill, you see all of it, and it's added and switched on for the project if you agree.
-  It asks every time. The plug button in the composer switches plugins on for
-  the current project. Chat follows their skills too; their tools, commands and hooks need
-  Ask, Agent or Auto. Type `/` to see available commands and skills. A hook asks in
-  chat before its first run and again if its approved code changes. Use **Read script**
-  to inspect it before deciding. A plugin can also bring tools: see
-  [Tools from plugins](#tools-from-plugins-mcp).
+  It asks every time. Ask for more and it makes a bundle, one part at a time: more skills, a
+  `/command`, instructions for every message, or the tools of a suggested server that needs
+  no key or folder. It can change a plugin you have too ("make the quiz shorter"): you see
+  the lines that change first. It never writes hooks or scripts, and it can't remove
+  anything. The plug button in the composer switches plugins on for the current project.
+  Chat follows their skills too; their tools, commands and hooks need Ask, Agent or Auto.
+  Type `/` to see available commands and skills. A hook asks in chat before its first run
+  and again if its approved code changes. Use **Read script** to inspect it before deciding.
+  A plugin can also bring tools: see [Tools from plugins](#tools-from-plugins-mcp).
 - **The side panel** on the right has a tab for each tool: Changes, Files, Terminal and
   Setup. The button at the top right (or Ctrl+B) opens and closes it, also in a new chat.
   While it's closed, that button shows what waits for you, such as `+7 −1`. Drag its edge

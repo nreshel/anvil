@@ -283,6 +283,7 @@ fn draw(
             let short = match about {
                 About::Tool { title, .. } => title,
                 About::Plugin { name, .. } => name,
+                About::PluginPart { part, .. } => part,
                 _ => command.as_ref().unwrap_or(what),
             };
             let (asked, what) = (what, short);
@@ -294,6 +295,10 @@ fn draw(
                 Some(true) if matches!(about, About::Plugin { .. }) => {
                     let text = format!("You added the plugin `{what}`");
                     answered(ui, Icon::Check, t.good, &text)
+                }
+                Some(true) if let About::PluginPart { new, .. } = about => {
+                    let did = if *new { "added" } else { "changed" };
+                    answered(ui, Icon::Check, t.good, &format!("You {did} {what}"))
                 }
                 Some(true) if *about == About::Memory => {
                     answered(ui, Icon::Check, t.good, &format!("Anvil remembers: {what}"))
@@ -767,6 +772,10 @@ pub(crate) fn headline(card: &Card) -> Headline {
             ("web_read", _, true) => "Couldn't open",
             ("add_plugin", _, false) => "Adding plugin",
             ("add_plugin", _, true) => "Couldn't add plugin",
+            ("read_plugin", _, false) => "Reading plugin",
+            ("read_plugin", _, true) => "Couldn't read plugin",
+            ("change_plugin", _, false) => "Changing plugin",
+            ("change_plugin", _, true) => "Couldn't change plugin",
             // A plugin's tool.
             (_, _, false) => "Using",
             (_, _, true) => "Couldn't use",
@@ -795,6 +804,7 @@ fn wanted(tool: &str) -> &'static str {
         "edit" => "Wants to edit",
         "web_read" => "Wants to open",
         "add_plugin" => "Wants to add plugin",
+        "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
         _ => "Wants to use",
     }
@@ -873,7 +883,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
-        "hook" | "add_plugin" => Icon::Plug,
+        "hook" | "add_plugin" | "read_plugin" | "change_plugin" => Icon::Plug,
         // "github__create_issue"
         tool if tool.contains("__") => Icon::Plug,
         _ => Icon::Bullet,
@@ -1124,6 +1134,17 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             "From your next message on, the model follows this when it fits, in this project. Check \
              that you want it to do what it says. Anvil always asks before it adds one.",
         ),
+        About::PluginPart { title, new, .. } => (
+            Icon::Plug,
+            title.clone(),
+            if *new {
+                "It works from your next message on, wherever the plugin is on. Check that you \
+                 want what it says."
+            } else {
+                "This is what's different: lines with - go, lines with + come. It works from \
+                 your next message on, wherever the plugin is on."
+            },
+        ),
         _ => (
             Icon::Globe,
             "Open this page?".to_string(),
@@ -1152,6 +1173,8 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
     ui.horizontal(|ui| {
         let yes = match about {
             About::Plugin { .. } => "Add plugin",
+            About::PluginPart { new: true, .. } => "Add it",
+            About::PluginPart { new: false, .. } => "Change it",
             About::Memory => "Remember",
             _ => "Allow once",
         };
