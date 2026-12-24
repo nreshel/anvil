@@ -150,7 +150,7 @@ Next:
 
 | Step | What | Size |
 | --- | --- | --- |
-| Run it on real iPhones | Measure what the in-app engine really takes on 6, 8 and 12 GB phones and correct the tuner's phone overhead, then set the speed efficiency from measured tokens/s | S |
+| Run it on real iPhones | **Started**: *Measure* on the Models screen records memory and speed, and the tuner's phone overhead follows what it measured. Still to do: run it on 6, 8 and 12 GB phones and fold the shared results into the defaults; ship llama.cpp's Metal shaders built (a `.metallib`) to end the first-launch wait | S |
 | Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
 | Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
@@ -164,8 +164,8 @@ Next:
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
-| **Model manager** | Disk use per model, delete or update, past speed measurements, and "a better model for your computer is out" when the daily list changes. | S |
-| **Live meter** | Tokens/s, memory, and how full the context is, in the status bar. | S |
+| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here and the profile using each, and deletes one or an unfinished download. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
+| **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
 | **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
 | **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |
 

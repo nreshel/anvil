@@ -109,6 +109,14 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
 6. **Tests it**: a question for General chat; for Coding, the model reads and fixes a
    temporary file with Anvil's own tools.
 
+Below it, **Downloaded models** lists what setup downloaded into its folder
+(`~/.anvil/model-setup/models`): each model's size and parts, how fast it ran here, the profile
+that uses it, and downloads that never finished. The trash button deletes one, after asking;
+a model a profile uses can't be deleted until you set up another. Models elsewhere (Hugging
+Face's cache, a file you chose) are left alone. While a model runs, the status bar shows its
+speed, how much came from the cache and how full the context is, with the graphics card's
+memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
+
 This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
 yet (the lines about the computer are cut off):
 

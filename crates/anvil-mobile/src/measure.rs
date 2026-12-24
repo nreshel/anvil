@@ -165,7 +165,10 @@ fn count_to() -> String {
 
 /// Bytes of the model on disk, all its parts.
 fn model_bytes(path: &Path) -> u64 {
-    let Some(name) = path.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+    let Some(name) = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
         return 0;
     };
     let first = path.metadata().map_or(0, |meta| meta.len());

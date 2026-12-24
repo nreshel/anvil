@@ -113,7 +113,10 @@ mod tests {
         }
         let kept = read(dir.path());
         assert_eq!(kept.len(), KEPT);
-        assert!(kept.iter().all(|footprint| footprint.file != "qwen-7b.gguf"));
+        assert!(
+            kept.iter()
+                .all(|footprint| footprint.file != "qwen-7b.gguf")
+        );
     }
 
     #[test]

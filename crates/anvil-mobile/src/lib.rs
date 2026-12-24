@@ -44,12 +44,12 @@ pub use github::{
     ChangedFile, FileChange, GitHubOrigin, github_branch_for, github_changes, github_has_token,
     github_name, github_open, github_origin, github_send,
 };
+pub use measure::{ModelMeasurement, measure};
 pub use plugins::{
     FoundServers, PluginCommand, PluginInfo, PluginsOn, ServerKey, ServerSuggestion,
     add_found_server, add_server, connect_server, install_plugins, make_plugin, plugins,
     remove_plugin, search_servers, suggested_servers,
 };
-pub use measure::{ModelMeasurement, measure};
 pub use review::{DiffLine, Hunk, LineKind, diff, merge};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]

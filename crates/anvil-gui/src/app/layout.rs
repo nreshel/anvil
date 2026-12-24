@@ -16,7 +16,7 @@ use anvil_setup::first_run::Purpose;
 use super::{App, Mode, complete, folder_name, mention, suggest};
 use crate::changes::{self, Request};
 use crate::palette::{Command, Palette, keys};
-use crate::status::budget_meter;
+use crate::status::{ServerMemory, budget_meter};
 use crate::task::{Task, ago};
 use crate::theme;
 use crate::thread::Item;
@@ -1021,6 +1021,12 @@ impl App {
                         gib(total)
                     )))
                     .on_hover_text("GPU memory in use (nvidia-smi)");
+                } else if let Some(bytes) =
+                    self.server_memory.as_ref().and_then(ServerMemory::bytes)
+                {
+                    let gb = bytes as f64 / f64::from(1u32 << 30);
+                    ui.label(small(format!("Model RAM {gb:.1} GB")))
+                        .on_hover_text("Memory the model's llama-server uses now");
                 }
             });
         });
