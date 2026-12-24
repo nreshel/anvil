@@ -31,6 +31,8 @@ use anyhow::{Context, Result, ensure};
 pub use computer::{free_disk, has_model, home};
 pub use failures::note_check;
 pub use footprints::record_footprint;
+#[cfg(feature = "desktop")]
+pub use kept::{Found, elsewhere};
 pub use kept::{Kept, KeptKind, delete_kept, kept};
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};

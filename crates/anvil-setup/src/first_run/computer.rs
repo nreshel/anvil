@@ -143,38 +143,7 @@ impl Assessment {
             other => anyhow::bail!("Model setup is available on Windows and macOS ({other})"),
         };
 
-        let mut local = Vec::new();
-        if let Some(config) = config {
-            local.extend(configured(config));
-        }
-        collect_ggufs(&root.join("models"), 0, &mut local);
-        for cache in hub_caches() {
-            collect_ggufs(&cache, 0, &mut local);
-            for repo in entries(&cache) {
-                if repo
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("models--"))
-                {
-                    for snapshot in entries(&repo.join("snapshots")) {
-                        collect_ggufs(&snapshot, 1, &mut local);
-                    }
-                }
-            }
-        }
-        if let Some(dir) = ollama_dir() {
-            local.extend(ollama_models(&dir));
-        }
-        if let Some(user) = std::env::home_dir() {
-            // LM Studio stores models under <publisher>/<repository>/<file>.
-            for root in [
-                user.join(".lmstudio/models"),
-                user.join(".cache/lm-studio/models"),
-            ] {
-                collect_ggufs(&root, 2, &mut local);
-            }
-        }
-        let mut seen = BTreeSet::new();
-        local.retain(|m| !m.about.helper && seen.insert(m.path.clone()));
+        let mut local = on_disk(&root, config);
         for model in &mut local {
             list.complete(model);
         }
@@ -235,6 +204,50 @@ impl Assessment {
         self.disk = free_disk(&self.root)?;
         Ok(self)
     }
+}
+
+/// The models on this computer: yours in your settings file, Anvil's, and
+/// those of Hugging Face, Ollama and LM Studio. Each file once, the first
+/// time it's found.
+pub(super) fn on_disk(root: &Path, config: Option<&Config>) -> Vec<Local> {
+    let mut local = Vec::new();
+    if let Some(config) = config {
+        local.extend(configured(config));
+    }
+    collect_ggufs(&root.join("models"), 0, &mut local);
+    for cache in hub_caches() {
+        collect_ggufs(&cache, 0, &mut local);
+        for repo in entries(&cache) {
+            if repo
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("models--"))
+            {
+                for snapshot in entries(&repo.join("snapshots")) {
+                    collect_ggufs(&snapshot, 1, &mut local);
+                }
+            }
+        }
+    }
+    if let Some(dir) = ollama_dir() {
+        local.extend(ollama_models(&dir));
+    }
+    for root in lm_studio() {
+        // LM Studio stores models under <publisher>/<repository>/<file>.
+        collect_ggufs(&root, 2, &mut local);
+    }
+    let mut seen = BTreeSet::new();
+    local.retain(|m| !m.about.helper && seen.insert(m.path.clone()));
+    local
+}
+
+/// Where LM Studio keeps its models.
+pub(super) fn lm_studio() -> Vec<PathBuf> {
+    std::env::home_dir().map_or_else(Vec::new, |user| {
+        vec![
+            user.join(".lmstudio/models"),
+            user.join(".cache/lm-studio/models"),
+        ]
+    })
 }
 
 /// The models in your settings file, with the settings they run with.
