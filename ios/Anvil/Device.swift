@@ -49,6 +49,19 @@ enum Device {
         }
     }
 
+    /// The same, for `easing`.
+    static var heatLevel: Heat {
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious: .hot
+        case .critical: .veryHot
+        case .fair: .warm
+        default: .cool
+        }
+    }
+
+    /// Low Power Mode: iOS slows the device down to save its battery.
+    static var lowPower: Bool { ProcessInfo.processInfo.isLowPowerModeEnabled }
+
     static func info(folder: URL) -> DeviceInfo {
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
         let free = try? folder.resourceValues(forKeys: keys).volumeAvailableCapacityForImportantUsage

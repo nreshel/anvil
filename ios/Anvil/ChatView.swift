@@ -274,6 +274,13 @@ struct ChatView: View {
                     typing = true
                 }
             }
+            if !chat.eased.isEmpty {
+                Label(chat.eased, systemImage: "thermometer.high")
+                    .font(.inter(12))
+                    .foregroundStyle(Anvil.warn)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 6)
+            }
             composer
             statusLine
         }

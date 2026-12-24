@@ -293,12 +293,37 @@ final class ChatSession {
     /// Its files, with / between folders: to pin one with `@`.
     private(set) var files: [String] = []
 
+    /// What a hot device or Low Power Mode eases now (`easing`), to show by
+    /// the message box. Empty when nothing is.
+    private(set) var eased = ""
+    @ObservationIgnored private var watchers: [NSObjectProtocol] = []
+
     init() {
+        // Heat and Low Power Mode change while the app is open.
+        let center = NotificationCenter.default
+        for name in [ProcessInfo.thermalStateDidChangeNotification, .NSProcessInfoPowerStateDidChange] {
+            watchers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { _ = self?.easingNow() }
+            })
+        }
+        _ = easingNow()
         // The project you had open.
         let last = UserDefaults.standard.string(forKey: "project").flatMap(UUID.init(uuidString:))
         if let last, let project = Project.recent.first(where: { $0.id == last }) {
             open(project)
         }
+    }
+
+    /// How to reply now, with the device as warm as it is; `eased` says so.
+    private func easingNow() -> Easing {
+        let now = easing(
+            heat: Device.heatLevel,
+            lowPower: Device.lowPower,
+            chosen: thinking,
+            levels: details?.thinking ?? []
+        )
+        eased = now.note
+        return now
     }
 
     /// Opens a project, for Ask and Agent: false if it can't be.
@@ -600,10 +625,11 @@ final class ChatSession {
             work(text, files: files, earlier: earlier, in: working, model: model, answer: id, chat: chat)
             return
         }
+        let eased = easingNow()
         let options = ReplyOptions(
-            maxTokens: nil,
+            maxTokens: eased.maxTokens,
             temperature: nil,
-            thinking: thinking,
+            thinking: eased.thinking,
             web: web ? search : nil,
             memory: memory ? Folders.anvil.path : nil,
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
@@ -662,8 +688,9 @@ final class ChatSession {
         _ task: String, files: [Attached], earlier: [ChatMessage], in folder: URL, model: Model,
         answer id: UUID, chat: UUID
     ) {
+        // A task's steps write files: they stay as long as they need.
         let options = WorkOptions(
-            thinking: thinking,
+            thinking: easingNow().thinking,
             web: web ? search : nil,
             edits: mode == .agent || mode == .auto,
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
