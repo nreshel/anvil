@@ -241,6 +241,18 @@ impl Models {
         self.host.stop_started();
     }
 
+    /// Keeps what the llama-server this window started has read, for when
+    /// it's opened again.
+    pub async fn keep_prompt(&self) {
+        self.host.keep_prompt().await;
+    }
+
+    /// Deletes what's kept of the models' prompts: a deleted chat's words are
+    /// in there.
+    pub fn forget_prompts(&self) {
+        self.host.forget_prompts();
+    }
+
     /// Closes every open model.
     pub fn close(&mut self) {
         let State::Open(open) = self.state() else {

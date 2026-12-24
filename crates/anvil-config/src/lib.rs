@@ -80,6 +80,10 @@ pub struct ServerConfig {
     /// `#[serde(default)]`: may be left out; then it's an empty string.
     #[serde(default)]
     pub extra_args: String,
+    /// Keep what a model has read in a file while it's closed, so its next
+    /// prompt that starts the same isn't read again from the start.
+    #[serde(default = "yes")]
+    pub keep_prompt: bool,
 }
 
 impl ServerConfig {
