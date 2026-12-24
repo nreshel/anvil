@@ -128,6 +128,11 @@ learn from it. While a model runs, the status bar shows its
 speed, how much came from the cache and how full the context is, with the graphics card's
 memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
 
+On a laptop running on its battery, models think as little as they allow (`low`, or `off`
+for a model with only on and off), since thinking is most of what a reply costs. The status
+bar then says **On battery: thinking less**. **Settings → Models → Save battery** switches
+it off.
+
 This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
 yet (the lines about the computer are cut off):
 

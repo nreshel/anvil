@@ -90,6 +90,44 @@ pub fn apply(settings: &mut Settings, profile: &Profile, offer: Option<&Offer>, 
     settings.router = Router::default();
 }
 
+/// The least thinking a model allows, of its `levels`: a little rather than
+/// none where it can, since some models answer worse without any. None if it
+/// has no such level.
+pub fn least(levels: &[String]) -> Option<&str> {
+    const LEAST: [&str; 5] = ["low", "minimal", "none", "off", "disabled"];
+    LEAST
+        .into_iter()
+        .find(|least| levels.iter().any(|level| level == least))
+}
+
+/// Asks for as little thinking as the model allows, to save a laptop's
+/// battery: unless the task already thinks that little. True if it changed.
+pub fn think_least(settings: &mut Settings, profile: &Profile, offer: Option<&Offer>) -> bool {
+    let Some(offer) = offer else {
+        return false;
+    };
+    let Some(least) = least(&offer.thinking.levels) else {
+        return false;
+    };
+    let now = settings.sampling.reasoning_effort.as_deref();
+    let now = now.or(profile.reasoning_effort.as_deref());
+    let now = now.or(offer.thinking.default.as_deref());
+    if now.is_some_and(|now| least_or_less(now, &offer.thinking.levels, least)) {
+        return false;
+    }
+    apply(settings, profile, Some(offer), least);
+    true
+}
+
+/// `level` comes no later than `least` in `levels` (least first).
+fn least_or_less(level: &str, levels: &[String], least: &str) -> bool {
+    let at = |wanted: &str| levels.iter().position(|level| level == wanted);
+    match (at(level), at(least)) {
+        (Some(level), Some(least)) => level <= least,
+        _ => false,
+    }
+}
+
 /// Thinking comes out of a reply's tokens, and anvil.toml's limit suits the
 /// profile's own level. With more thinking the answer would be cut off, so the
 /// limit grows: twice for each of these steps.
@@ -172,5 +210,39 @@ mod tests {
         // Not one of its levels (any more): anvil.toml's, plan and all.
         let kept = ("low".to_string(), 4096, Some("medium".to_string()));
         assert_eq!(after(Some(&big), "off"), kept);
+    }
+
+    #[test]
+    fn on_battery_a_task_thinks_as_little_as_its_model_allows() {
+        let text = include_str!("../../../anvil.toml");
+        let config = Config::from_toml(text, Path::new(".")).unwrap();
+        let profile = config.profiles["gpt-oss-20b"].clone();
+        let offer = |levels: &[&str]| Offer {
+            thinking: Thinking {
+                levels: levels.iter().map(|level| level.to_string()).collect(),
+                default: None,
+            },
+            context: Some(131_072),
+        };
+        let eased = |offer: Option<&Offer>, chosen: &str| {
+            let mut settings = agent_settings(&config, &profile, None).unwrap();
+            apply(&mut settings, &profile, offer, chosen);
+            let changed = think_least(&mut settings, &profile, offer);
+            (changed, settings.sampling.reasoning_effort.unwrap())
+        };
+        let gpt_oss = offer(&["low", "medium", "high"]);
+        assert_eq!(eased(Some(&gpt_oss), "high"), (true, "low".into()));
+        assert_eq!(eased(Some(&gpt_oss), "low"), (false, "low".into()));
+        // On and off only: off.
+        let gemma = offer(&["off", "on"]);
+        assert_eq!(eased(Some(&gemma), "on"), (true, "off".into()));
+        // Less than "low" already: it stays.
+        let qwen = offer(&["off", "low", "high"]);
+        assert_eq!(eased(Some(&qwen), "off"), (false, "off".into()));
+        // Nothing known, or nothing to choose: as it was.
+        assert_eq!(eased(None, "high"), (false, "high".into()));
+        // (No levels: "high" wasn't applied either, so anvil.toml's stays.)
+        assert_eq!(eased(Some(&offer(&[])), "high"), (false, "low".into()));
+        assert_eq!(least(&["on".into()]), None);
     }
 }

@@ -1002,6 +1002,13 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.saving_battery() {
+                    ui.label(small("On battery: thinking less".to_string()))
+                        .on_hover_text(
+                            "While this computer runs on its battery, models think as little as \
+                         they allow. Switch it off in Settings → Models → Save battery.",
+                        );
+                }
                 if let Some((used, total)) = self.gpu.memory() {
                     let gib = |mib: u32| f64::from(mib) / 1024.0;
                     ui.label(small(format!(
