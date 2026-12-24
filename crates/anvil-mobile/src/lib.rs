@@ -34,6 +34,7 @@ uniffi::setup_scaffolding!();
 
 mod cards;
 mod github;
+mod measure;
 mod plugins;
 mod remote;
 mod review;
@@ -43,6 +44,7 @@ pub use github::{
     ChangedFile, FileChange, GitHubOrigin, github_branch_for, github_changes, github_has_token,
     github_name, github_open, github_origin, github_send,
 };
+pub use measure::{ModelMeasurement, measure};
 pub use plugins::{
     FoundServers, PluginCommand, PluginInfo, PluginsOn, ServerKey, ServerSuggestion,
     add_found_server, add_server, connect_server, install_plugins, make_plugin, plugins,
@@ -856,9 +858,7 @@ impl Model {
     /// The app's folder, if the model is in its `models`: those are the ones
     /// `recommend` knows.
     fn folder(&self) -> Option<PathBuf> {
-        let models = self.path.parent()?;
-        let folder = models.parent().filter(|_| models.ends_with("models"))?;
-        Some(folder.to_owned())
+        app_folder(&self.path)
     }
 
     /// The reply as the app sees it. None: stopped before it began.
@@ -909,6 +909,13 @@ impl Model {
             let _ = first_run::record_speed(&folder, &self.path, tokens, speed);
         }
     }
+}
+
+/// The app's folder, if the model at `path` is in its `models`.
+fn app_folder(path: &Path) -> Option<PathBuf> {
+    let models = path.parent()?;
+    let folder = models.parent().filter(|_| models.ends_with("models"))?;
+    Some(folder.to_owned())
 }
 
 /// Anvil's everyday assistant, as on a computer without Developer mode:

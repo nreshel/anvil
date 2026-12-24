@@ -207,6 +207,7 @@ impl Assessment {
             },
             measured: BTreeMap::new(),
             correction: 1.0,
+            measured_overhead: None,
             failed: failures::read(&root),
             engine: String::new(),
             disk: free_disk(&root)?,

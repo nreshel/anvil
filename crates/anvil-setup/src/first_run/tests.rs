@@ -59,6 +59,7 @@ fn fixture(dir: &Path) -> Assessment {
         ram_speed: if UNIFIED { gpu_speed(8 * GIB) } else { 60e9 },
         measured: BTreeMap::new(),
         correction: 1.0,
+        measured_overhead: None,
         failed: Vec::new(),
         engine: String::new(),
         disk: 25 * GIB,
