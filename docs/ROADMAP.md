@@ -163,7 +163,7 @@ Next:
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
-| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here and the profile using each, and deletes one or an unfinished download. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
+| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
 | **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
 | **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
 | **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |

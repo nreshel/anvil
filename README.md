@@ -115,9 +115,14 @@ always under **Settings → Models**. Choose **General chat** or **Coding**, and
 
 Below it, **Downloaded models** lists what setup downloaded into its folder
 (`~/.anvil/model-setup/models`): each model's size and parts, how fast it ran here, the profile
-that uses it, and downloads that never finished. The trash button deletes one, after asking;
-a model a profile uses can't be deleted until you set up another. Models elsewhere (Hugging
-Face's cache, a file you chose) are left alone. While a model runs, the status bar shows its
+that uses it, and downloads that never finished. A model's projector (the file that lets it see
+pictures) and its MTP file are in its line, which then says *sees pictures*. The trash button
+deletes one, after asking, with those files unless another model uses them; a model a profile
+uses can't be deleted until you set up another. **Elsewhere on this computer** lists the models
+Ollama, LM Studio and Hugging Face keep, and the files your settings name, with **Show** to find
+them: they're theirs to delete. The speed of each reply is kept
+(`~/.anvil/model-setup/speeds.json`, the latest 100), and setup's estimates for this computer
+learn from it. While a model runs, the status bar shows its
 speed, how much came from the cache and how full the context is, with the graphics card's
 memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
 
