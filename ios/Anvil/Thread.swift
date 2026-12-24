@@ -97,6 +97,9 @@ struct AnswerView: View {
             if !line.text.isEmpty {
                 MarkdownView(text: line.text)
                     .textSelection(.enabled)
+                if line.project != nil && line.outcome != nil {
+                    ReadButton(line: line)
+                }
             } else if going && !line.cards.contains(where: { $0.state == "running" || $0.state == "waiting" }) {
                 Working()
             }
@@ -150,10 +153,17 @@ struct AnswerView: View {
             case "length": Ended(text: "Stopped at its steps: say go on.", icon: "exclamationmark.triangle", color: Anvil.warn)
             default: Text(line.note ?? "That didn't work.").font(.inter(14)).foregroundStyle(Anvil.bad)
             }
-        } else if let note = line.note {
-            Text(note)
-                .font(.inter(12))
-                .foregroundStyle(line.outcome == "failed" ? Anvil.bad : Anvil.text3)
+        } else if !going {
+            HStack(spacing: 8) {
+                if !line.text.isEmpty {
+                    ReadButton(line: line)
+                }
+                if let note = line.note {
+                    Text(note)
+                        .font(.inter(12))
+                        .foregroundStyle(line.outcome == "failed" ? Anvil.bad : Anvil.text3)
+                }
+            }
         }
     }
 }

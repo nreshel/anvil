@@ -41,6 +41,14 @@ What the app does, as Anvil does on a computer:
   and **Add photos** gets it for a model downloaded before. It loads with your first photo, so
   chats in words don't use its memory. Photos are kept smaller (1024 pixels at most) beside
   your chats, and go when the chat does.
+- **Voice**: tap the microphone in the message box and talk: your words appear as you say
+  them. Tap it again when you're done, or just send. It switches off after 10 seconds of
+  silence. iOS turns speech into text on the device, and Anvil never sends it to Apple: a
+  language that needs that isn't offered. The answer to a message you spoke is read aloud
+  as it's written (work in a project, and your computer's answers, once they're done), without the
+  code. Settings → Voice has it read never or always, and the speaker under an answer reads
+  any of them. In Silent Mode nothing is read by itself. A better voice comes from the
+  iPhone's own Settings, under Accessibility. It works for your computer's chats too.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
