@@ -227,15 +227,11 @@ fn date(days: u64) -> (u64, u64, u64) {
     (era * 400 + year_of_era + next, month, day)
 }
 
-/// The first message: the repo map, files the task pinned with `@path` (each
-/// as read_file shows it), the task, and the request for a plan. That's design
-/// rule 4's order: system prompt, repo map, pinned files, then the conversation.
-pub fn task(task: &str, map: &str, pinned: &[String]) -> String {
-    let map = if map.is_empty() {
-        String::new()
-    } else {
-        format!("{map}\n\n")
-    };
+/// The end of the first message: files the task pinned with `@path` (each as
+/// read_file shows it), the task, and the request for a plan. The repo map
+/// comes before it in the same message. That's design rule 4's order: system
+/// prompt, repo map, pinned files, then the conversation.
+pub fn task(task: &str, pinned: &[String]) -> String {
     let files = if pinned.is_empty() {
         String::new()
     } else {
@@ -244,7 +240,7 @@ pub fn task(task: &str, map: &str, pinned: &[String]) -> String {
             pinned.join("\n\n")
         )
     };
-    format!("{map}{files}Task: {task}\n\nFirst, write a short plan: the steps you will take.")
+    format!("{files}Task: {task}\n\nFirst, write a short plan: the steps you will take.")
 }
 
 /// A pinned file that was left out: the model should know it's missing.
@@ -519,17 +515,10 @@ mod tests {
 
     #[test]
     fn pinned_files_come_before_the_task() {
-        let text = task(
-            "fix it",
-            "Repo map: ...",
-            &["a.rs (lines 1-1 of 1):\n1| x".into()],
-        );
-        assert!(
-            text.starts_with("Repo map: ...\n\nThe user pinned these files"),
-            "{text}"
-        );
+        let text = task("fix it", &["a.rs (lines 1-1 of 1):\n1| x".into()]);
+        assert!(text.starts_with("The user pinned these files"), "{text}");
         assert!(text.contains("1| x\n\nTask: fix it"), "{text}");
-        assert!(task("fix it", "", &[]).starts_with("Task: fix it"));
+        assert!(task("fix it", &[]).starts_with("Task: fix it"));
     }
 
     #[test]
