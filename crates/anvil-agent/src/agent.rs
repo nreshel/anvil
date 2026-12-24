@@ -30,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::action::{Action, Finish, Plan, describe_call};
 use crate::check;
+use crate::diagnostics::Diagnostics;
 use crate::event::{AgentEvent, Outcome};
 use crate::extras::Extras;
 use crate::memory::Memory;
@@ -83,6 +84,9 @@ pub struct Settings {
     /// streams in as [`AgentEvent::Answer`] and becomes the outcome's summary.
     /// Off: done's summary, one or two sentences, is all you get.
     pub write_answer: bool,
+    /// After every edit, the errors the language's server finds in the file
+    /// (rust-analyzer, pyright, typescript-language-server), if it's installed.
+    pub diagnostics: bool,
 }
 
 /// The model router: a reasoning effort per phase of a run. `None` keeps
@@ -608,6 +612,11 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         let mut fixes = Fixes::default();
         // Times a plugin's hook sent the model back when it wanted to finish.
         let mut held = 0;
+        // Started at the first edit of a file in their language; stopped with the run.
+        let mut diagnostics = Diagnostics::new(
+            self.toolbox.project(),
+            self.settings.diagnostics && !read_only,
+        );
 
         loop {
             if cancel.is_cancelled() {
@@ -882,8 +891,31 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             // So can a plugin's tool.
             let may_change =
                 edited || matches!(call, ToolCall::RunCommand { .. } | ToolCall::Extra(_));
+            let edited_path = match &call {
+                ToolCall::Edit { path, .. } if edited => Some(self.toolbox.shown(path)),
+                _ => None,
+            };
             send(events, AgentEvent::ToolResult { call, result });
 
+            if let Some(path) = edited_path
+                && let Some(found) = diagnostics.after_edit(&path, cancel).await
+            {
+                text.push_str(&format!("\n\n{}", found.text));
+                if found.errors > 0 {
+                    outcome.push_str(&format!("; {}", found.summary));
+                }
+                send(
+                    events,
+                    AgentEvent::Verified {
+                        command: found.server.to_string(),
+                        passed: found.errors == 0,
+                        summary: found.summary,
+                    },
+                );
+            }
+            if cancel.is_cancelled() {
+                return Ok(Outcome::Cancelled);
+            }
             if edited {
                 unverified = true;
                 edited_any = true;

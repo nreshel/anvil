@@ -174,6 +174,7 @@ pub fn agent_settings(
             fix: profile.fix_reasoning_effort.clone(),
         },
         write_answer: true,
+        diagnostics: agent.diagnostics,
     })
 }
 

@@ -1545,6 +1545,8 @@ fn lookup_settings(sampling: Sampling, context: u32) -> anvil_agent::Settings {
         sampling,
         router: Router::default(),
         write_answer: false,
+        // No other program runs on a phone.
+        diagnostics: false,
     }
 }
 

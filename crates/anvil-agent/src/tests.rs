@@ -81,6 +81,7 @@ fn settings() -> Settings {
         sampling: Sampling::default(),
         router: Router::default(),
         write_answer: false,
+        diagnostics: false,
     }
 }
 
@@ -1143,6 +1144,7 @@ async fn sorting_asks_once_and_reads_the_kind() {
 fn answering() -> Settings {
     Settings {
         write_answer: true,
+        diagnostics: false,
         ..settings()
     }
 }
@@ -1485,4 +1487,35 @@ async fn project_guidance_skills_and_command_hooks_reach_the_model() {
     ] {
         assert!(project.guidance.contains(expected));
     }
+}
+
+/// With the real pyright, where it's installed (`cargo test -- --ignored`): an
+/// edit that breaks the file comes back with pyright's error and its line.
+#[tokio::test]
+#[ignore = "needs pyright-langserver"]
+async fn an_edit_comes_back_with_the_language_servers_errors() {
+    let edit = r#"{"tool": "edit", "path": "a.py", "search": "x: int = 1", "replace": "x: int = \"text\""}"#;
+    let (run, _project) = play_task(
+        "break it",
+        &[("a.py", "x: int = 1\n")],
+        Settings {
+            approval: Approval::Full,
+            diagnostics: true,
+            ..settings()
+        },
+        vec![says(PLAN), says(edit), says(DONE)],
+        Answers::default(),
+    )
+    .await;
+    let told = run.told(2);
+    assert!(
+        told.contains("\n\npyright: 1 error in a.py:\n1. line 1: "),
+        "{told}"
+    );
+    assert!(told.contains("\n     1| x: int = \"text\""), "{told}");
+    assert!(
+        run.log.contains(&"verified false".to_string()),
+        "{:?}",
+        run.log
+    );
 }

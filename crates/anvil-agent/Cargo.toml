@@ -30,7 +30,8 @@ thiserror.workspace = true
 tracing.workspace = true
 # sync: the event channel (mpsc) and the answer channels (oneshot).
 # rt: spawn_blocking, for the repo map's file reading and parsing.
-tokio = { workspace = true, features = ["sync", "rt"] }
+# process, io-util, time, macros: a language server's diagnostics after an edit.
+tokio = { workspace = true, features = ["sync", "rt", "process", "io-util", "time", "macros"] }
 
 # iOS allows only the keychain store that uses data protection, and
 # `keyring` doesn't choose it there: `keys` does, through keyring-core.

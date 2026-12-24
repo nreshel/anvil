@@ -278,6 +278,19 @@ The agent writes a short plan, then takes one action per step: a tool call, `don
 After every edit the `verify_command` runs (default `cargo check --quiet`), and `done` is
 only accepted once it passes. Every step is printed; an edit always shows its diff.
 
+Before that, if the file's language server is installed (rust-analyzer, pyright or
+basedpyright, typescript-language-server), the edit's result says the errors it finds in the
+file, each with its line of code: a quicker and more precise signal than a whole build. The
+server starts at the task's first edit of a file in its language and stops with the task;
+rust-analyzer's own `cargo check` is off, so it doesn't wait on the verify command's.
+`[agent] diagnostics = false` turns this off.
+
+Each task's prompt starts the same: the system prompt, then the repo map's part that's ranked
+by how widely each definition is used, which changes only when the files do. The definitions
+the task's own words point to follow in a short "For this task" part. llama-server keeps the
+shared start cached from one task to the next, so only what follows it is read again, and it
+starts with `--cache-reuse 256` to reuse matching pieces after the first difference too.
+
 A failed check doesn't go back to the model as raw output. Anvil picks out the problems
 itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, and the
 `file:line:col: error:` form of most compilers) and sends a short numbered list, each with

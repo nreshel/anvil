@@ -172,13 +172,13 @@ Next:
 
 | Feature | Why | Size |
 | --- | --- | --- |
-| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. This is a faster and more precise signal than rerunning the build. | M |
+| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | **Done** (`anvil-agent/src/diagnostics.rs`): where one is installed, the edit's result has the file's errors with their lines; tried with pyright. Small models fix errors well once they see them. This is a faster and more precise signal than rerunning the build. Still to do: try rust-analyzer and typescript-language-server on a computer, and a switch in the window's settings. | M |
 | **Tab completion in the editor** (fill-in-the-middle) with a small coder model, loaded beside the main one when memory allows | It's the coding feature people use most. The router and the tuner already handle two models. | M |
 | **Project rules file** read into every task in a project | **Done**: the project's `AGENTS.md` (or `AGENTS.override.md`) is read into every task. | S |
 | **Git end to end**: a branch per task, a written commit message, and a PR through `gh` | The sandbox already uses git, so this is mostly glue. | S |
 | **Semantic code search** beside the repo map | Embeddings for "where do we handle X" in large projects. Shares its index with "Your documents". | M |
 | **Try N approaches** in parallel sandboxes (worktrees) and keep the one whose tests pass | It trades local compute for quality, which suits small models. | M |
-| **Keep the project's prompt cached** (`--cache-reuse`, slot save and restore) | The repo map and files at the start of every task are read once, not on every task. | S |
+| **Keep the project's prompt cached** (`--cache-reuse`, slot save and restore) | **Started**: the repo map's first part is the same for every task (ranked by use; the task's own definitions follow it), it comes before anything else in the first message, and llama-server runs with `--cache-reuse 256`. The repo map and files at the start of every task are read once, not on every task. Still to do: slot save and restore, so the cache outlives a model reload. | S |
 | **"Explain or fix this"** from the terminal: an error in the terminal tab becomes a task in one click | S |
 | **Containers for commands** (Docker or devcontainer) as a stricter sandbox, as an option | S |
 | **Eval dashboard**: `anvil eval` results over time, per model and setting, in the window | It shows whether a new model or tuning change actually helped. | S |
@@ -204,6 +204,7 @@ model's projector file).
    on the fast cores only.
 5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
    model for your computer is out".
-6. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
+6. **Developer mode quality** (started): diagnostics after edits and keeping the project's
+   prompt cached.
 7. **Voice**, then **your documents**.
 8. Android on the same mobile library; organization and learning on top of the mobile apps.
