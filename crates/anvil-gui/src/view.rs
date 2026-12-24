@@ -753,6 +753,10 @@ pub(crate) fn headline(card: &Card) -> Headline {
             ("run_command", _, true) => "Couldn't run",
             ("web_search", _, false) => "Searching the web for",
             ("web_search", _, true) => "Couldn't search the web for",
+            ("search_documents", _, false) => "Searching your documents for",
+            ("search_documents", _, true) => "Couldn't search your documents for",
+            ("read_document", _, false) => "Reading",
+            ("read_document", _, true) => "Couldn't read",
             ("web_read", _, false) => "Opening",
             ("web_read", _, true) => "Couldn't open",
             ("add_plugin", _, false) => "Adding plugin",
@@ -788,6 +792,7 @@ fn wanted(tool: &str) -> &'static str {
         "run_command" => "Wants to run",
         "edit" => "Wants to edit",
         "web_read" => "Wants to open",
+        "web_search" => "Wants to search the web for",
         "add_plugin" => "Wants to add plugin",
         "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
@@ -862,9 +867,9 @@ fn spans(text: &str) -> Vec<(Span, String)> {
 
 pub fn tool_icon(tool: &str) -> Icon {
     match tool {
-        "read_file" => Icon::File,
+        "read_file" | "read_document" => Icon::File,
         "list_dir" => Icon::Folder,
-        "search" => Icon::Search,
+        "search" | "search_documents" => Icon::Search,
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
@@ -1119,6 +1124,12 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             "From your next message on, the model follows this when it fits, in this project. Check \
              that you want it to do what it says. Anvil always asks before it adds one.",
         ),
+        About::WebSearch => (
+            Icon::Globe,
+            "Search the web for this?".to_string(),
+            "For this answer, Anvil read some of your documents. The search engine sees these \
+             words, so check that nothing private is in there.",
+        ),
         About::PluginPart { title, new, .. } => (
             Icon::Plug,
             title.clone(),
@@ -1161,6 +1172,7 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             About::PluginPart { new: true, .. } => "Add it",
             About::PluginPart { new: false, .. } => "Change it",
             About::Memory => "Remember",
+            About::WebSearch => "Search",
             _ => "Allow once",
         };
         if widgets::primary_button(ui, yes).clicked() {

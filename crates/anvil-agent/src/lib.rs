@@ -18,6 +18,7 @@ mod action;
 mod agent;
 mod check;
 mod diagnostics;
+mod documents;
 mod event;
 mod extras;
 pub mod helpers;
@@ -37,6 +38,8 @@ pub use action::{Action, Finish, Plan, arguments, describe, describe_call};
 pub use agent::{Agent, AgentError, Approval, Events, Router, Settings};
 /// Re-exported: callers fill it in `Settings` without naming anvil-context.
 pub use anvil_context::MapSettings;
+/// Re-exported: the user's documents, for `Agent::with_documents`.
+pub use anvil_docs::{Library, Status as DocumentsStatus};
 /// Re-exported: what web search is made with, for `Agent::with_web`.
 pub use anvil_mcp::{Connection, Provider, ServerSpec, Web};
 /// Re-exported: callers hand one to `Agent::with_sandbox`.

@@ -6,6 +6,8 @@ edition.workspace = true
 
 [dependencies]
 anvil-context.workspace = true
+# Your documents: what the assistant finds in the folders you chose.
+anvil-docs.workspace = true
 anvil-llm.workspace = true
 # Web search, and the tools of the servers that plugins bring.
 anvil-mcp.workspace = true

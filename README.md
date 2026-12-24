@@ -477,6 +477,22 @@ own. It won't keep a password or a long number such as a card's. Settings shows 
 **About you**: write there what Anvil should know, change or remove any line, or switch
 **Memory** off, and it neither reads nor adds to it.
 
+**Your documents.** Add folders in Settings, under **Your documents**, and ask: *How much notice
+do I have to give to move out?* Anvil reads what's in them (PDF, Word, PowerPoint, OpenDocument,
+web pages, Markdown and text), searches it with the words of each message, and hands the model
+the passages that fit. The step above the answer names the files, and opens to show the
+passages. The model can search again with other words, or read a whole document.
+
+- It all stays on your computer. The index, `~/.anvil/documents.sqlite`, holds a copy of the
+  text; it follows your files as they change, and removing a folder removes its text.
+- Once the model has read some of your documents, a web search asks first, and shows you the
+  words it would send.
+- It finds words, not meanings: *bike* doesn't find *bicycle* by itself. A scanned PDF has no
+  text to find, and files over 50 MB or with a password can't be read: Settings lists those. On
+  a Mac, files that are only in iCloud are left out until they're downloaded.
+- It's for the everyday assistant, also from your phone in remote mode. Developer mode has the
+  project's own files instead.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on
@@ -622,7 +638,8 @@ someone else, so it's off until you switch it on:
 - Both work without an account, up to a limit. For more, put your own key in Settings, or in
   `EXA_API_KEY` or `PARALLEL_API_KEY`. Settings keeps it as plain text.
 - The model may open addresses it has seen: in your message or in what it read. One it made up
-  asks you first, because it could carry something out of your project.
+  asks you first, because it could carry something out of your project. So does any search after
+  the assistant has read your documents.
 
 ### Tools from plugins (MCP)
 
@@ -778,6 +795,7 @@ crates/anvil-tools     the agent's five tools: the calls and their schema, and w
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
+crates/anvil-docs      your documents: reads the folders you chose, and finds the passages that fit
 crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
 crates/anvil-setup     anvil.toml to settings, what each model offers, and which model a task gets (opens and closes models); for both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events

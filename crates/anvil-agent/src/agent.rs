@@ -18,13 +18,14 @@ use std::time::Instant;
 use anvil_context::{
     Fitted, History, MESSAGE_OVERHEAD, MapSettings, RepoMap, Step, TokenCounts, mentions,
 };
+use anvil_docs::Library;
 use anvil_llm::{
     Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, Form, LlmError, Message,
     Sampling, Strategy, StreamEvent, StructuredError, chat_form,
 };
 use anvil_mcp::Web;
 use anvil_sandbox::Sandbox;
-use anvil_tools::{PluginCall, ToolCall, ToolError, Toolbox};
+use anvil_tools::{PluginCall, ToolCall, ToolError, Toolbox, WebCall};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
@@ -172,6 +173,8 @@ pub struct Agent<B> {
     skills: String,
     /// For the assistant: what it knows about you.
     memory: Option<Memory>,
+    /// For the assistant: your documents.
+    documents: Option<Library>,
     /// For the assistant: how you want it to answer, in your words.
     instructions: String,
     /// The model may hand jobs to helpers (`delegate`). Not a helper itself.
@@ -250,6 +253,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             assistant: false,
             skills: String::new(),
             memory: None,
+            documents: None,
             instructions: String::new(),
             delegation: true,
             role: String::new(),
@@ -313,6 +317,13 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
     /// once you say yes. Only the assistant uses it.
     pub fn with_memory(mut self, memory: Option<Memory>) -> Self {
         self.memory = memory;
+        self
+    }
+
+    /// Your documents: the assistant may search and read them, without asking,
+    /// since you chose the folders. Only the assistant uses them.
+    pub fn with_documents(mut self, documents: Option<Library>) -> Self {
+        self.documents = documents;
         self
     }
 
@@ -417,6 +428,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             .offer_plugins(self.store.take(), texts, !writable);
         if self.assistant {
             self.extras.offer_memory(self.memory.take());
+            self.extras.offer_documents(self.documents.take());
         } else if self.delegation {
             // Yours, in the folder it works in and your home folder.
             let root = self.toolbox.project().to_owned();
@@ -1485,6 +1497,11 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             // It changes what the model is told from now on, in other tasks too.
             (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
             (Approval::Full, _) => false,
+            // You chose the folders. What's in them stays here.
+            (_, ToolCall::Documents(_)) => false,
+            (_, ToolCall::Web(WebCall::WebSearch { .. })) if self.extras.has_read_documents() => {
+                true
+            }
             // You switched the web on, so searching is fine, and so is opening
             // what a search found. See `Web::knows` for the others.
             (_, ToolCall::Web(call)) => self.extras.unknown_address(call),

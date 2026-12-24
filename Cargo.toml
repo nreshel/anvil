@@ -110,6 +110,13 @@ if-addrs = "0.14"
 mdns-sd = "0.23"
 qrcode = { version = "0.14", default-features = false }
 flate2 = "1.1"
+# Your documents (anvil-docs): SQLite with full-text search, built from source so it's
+# the same everywhere, and readers for PDF, Word, PowerPoint and OpenDocument files.
+rusqlite = { version = "0.44", features = ["bundled"] }
+pdf-extract = "0.12"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.41"
+encoding_rs = "0.8"
 # Parses source code into syntax trees, fast and even with errors in the code: the
 # repo map's definitions and signatures (design rule 5). It's a C library; its build
 # script compiles it with the Visual Studio C compiler.
@@ -151,6 +158,7 @@ anvil-agent = { path = "crates/anvil-agent" }
 anvil-config = { path = "crates/anvil-config" }
 anvil-engine = { path = "crates/anvil-engine" }
 anvil-context = { path = "crates/anvil-context" }
+anvil-docs = { path = "crates/anvil-docs" }
 anvil-eval = { path = "crates/anvil-eval" }
 anvil-sandbox = { path = "crates/anvil-sandbox" }
 anvil-setup = { path = "crates/anvil-setup" }

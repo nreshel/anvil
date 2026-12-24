@@ -11,6 +11,7 @@
 
 pub use drafts::Draft;
 mod dialogs;
+mod documents;
 mod drafts;
 mod files;
 mod github;
@@ -29,7 +30,8 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anvil_agent::{
-    Agent, AgentError, AgentEvent, Approval, Memory, Outcome, RunningServers, Sandbox, Settings,
+    Agent, AgentError, AgentEvent, Approval, Library, Memory, Outcome, RunningServers, Sandbox,
+    Settings,
 };
 use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
@@ -144,6 +146,8 @@ pub struct Prefs {
     /// The assistant reads what it knows about you, and may add to it.
     #[serde(default = "remember_by_default")]
     pub remember: bool,
+    /// The folders the assistant may search: your documents.
+    pub documents: Vec<PathBuf>,
     /// Your phone may use Anvil here.
     pub remote: remote::Preferences,
     /// On battery, models think as little as they allow.
@@ -184,6 +188,7 @@ impl Default for Prefs {
             web: Default::default(),
             developer: false,
             remember: true,
+            documents: Vec::new(),
             remote: Default::default(),
             save_battery: true,
         }
@@ -267,6 +272,8 @@ pub struct App {
     own: PathBuf,
     /// What the assistant knows about you (`~/.anvil/memory.md`).
     memory: Option<Memory>,
+    /// Your documents, and how far Anvil is with reading them.
+    documents: Option<Library>,
     /// It, as Settings shows it while it's open.
     about_you: Option<String>,
     /// Where setup keeps its models (`first_run::home`), on a computer that
@@ -442,6 +449,7 @@ impl App {
             servers: RunningServers::new(),
             own,
             memory: Memory::home(),
+            documents: Library::home(),
             about_you: None,
             models_root: kept_models::models_root(options.demo),
             kept_models: None,
@@ -498,6 +506,9 @@ impl App {
             power: Power::watch(ctx),
             remote: remote::Remote::new(),
         };
+        if let Some(library) = app.documents.as_ref().filter(|_| !options.demo) {
+            library.set_folders(&app.prefs.documents);
+        }
         // Finder can launch the app in /. Never index the entire disk by default.
         let project = if app.prefs.developer {
             options
@@ -946,6 +957,7 @@ impl App {
         let source = project.clone();
         let memory = self.memory.clone();
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
+        let documents = self.documents.clone().filter(|_| !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
@@ -1067,6 +1079,7 @@ impl App {
                 .with_store(new_plugins)
                 .with_running(servers)
                 .with_memory(memory)
+                .with_documents(documents)
                 .as_assistant(!prefs.developer);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);

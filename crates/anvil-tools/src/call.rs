@@ -84,7 +84,7 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last four aren't in this type's schema, and serde never reads
+    // `skip`: the last ones aren't in this type's schema, and serde never reads
     // one. A run offers them only if you switched them on (or ask for a plugin);
     // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
@@ -93,6 +93,8 @@ pub enum ToolCall {
     Plugin(PluginCall),
     #[serde(skip)]
     Memory(MemoryCall),
+    #[serde(skip)]
+    Documents(DocumentsCall),
     #[serde(skip)]
     Extra(ExtraCall),
     #[serde(skip)]
@@ -121,6 +123,7 @@ impl Serialize for ToolCall {
             Self::Web(call) => return call.serialize(serializer),
             Self::Plugin(call) => return call.serialize(serializer),
             Self::Memory(call) => return call.serialize(serializer),
+            Self::Documents(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
             Self::Delegate(call) => return call.serialize(serializer),
         };
@@ -285,6 +288,28 @@ pub enum MemoryCall {
     },
 }
 
+/// The user's own documents, in the folders they chose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DocumentsCall {
+    /// Search the user's own documents, by the words in them and in their
+    /// names. Gives the passages that fit best, and which file each is from.
+    SearchDocuments {
+        /// A few words the text would have in it, like "rent deposit". Add
+        /// other words for the same thing.
+        query: String,
+    },
+    /// Show the text of one of the user's documents.
+    ReadDocument {
+        /// The file's name, as a search gave it or the user wrote it.
+        file: String,
+        /// Which page to start at. Leave out for the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1))]
+        page: Option<u32>,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -316,6 +341,8 @@ impl ToolCall {
             Self::Plugin(PluginCall::ReadPlugin { .. }) => "read_plugin",
             Self::Plugin(PluginCall::ChangePlugin { .. }) => "change_plugin",
             Self::Memory(MemoryCall::Remember { .. }) => "remember",
+            Self::Documents(DocumentsCall::SearchDocuments { .. }) => "search_documents",
+            Self::Documents(DocumentsCall::ReadDocument { .. }) => "read_document",
             Self::Extra(call) => &call.name,
             Self::Delegate(DelegateCall::Delegate { .. }) => "delegate",
         }
@@ -403,6 +430,10 @@ impl ToolCall {
                 PluginCall::ReadPlugin { plugin, .. } | PluginCall::ChangePlugin { plugin, .. },
             ) => require_text("plugin", plugin),
             Self::Memory(MemoryCall::Remember { fact }) => require_text("fact", fact),
+            Self::Documents(DocumentsCall::SearchDocuments { query }) => {
+                require_text("query", query)
+            }
+            Self::Documents(DocumentsCall::ReadDocument { file, .. }) => require_text("file", file),
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
             Self::Delegate(DelegateCall::Delegate { task, .. }) => require_text("task", task),
