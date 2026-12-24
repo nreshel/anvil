@@ -15,6 +15,7 @@ fn phone(dir: &Path, ram: u64, available: u64) -> Assessment {
         available,
         disk: 64 * GIB,
         memory_speed: Some(60e9),
+        engine: "Anvil 0.1.0 (1)".into(),
     };
     Assessment::device(device, dir.to_owned(), None, &runnable()).unwrap()
 }
@@ -75,6 +76,7 @@ fn a_downloaded_list_is_used_if_newer() {
             available: 10 * GIB,
             disk: 100 * GIB,
             memory_speed: None,
+            engine: "Anvil 0.1.0 (1)".into(),
         };
         Assessment::device(device, dir.path().to_owned(), Some(list), &runnable()).unwrap()
     };
@@ -116,4 +118,35 @@ fn speeds_measured_here_correct_the_estimates() {
     let corrected = after.outlook(&download, Purpose::Chat);
     assert!(!corrected.measured);
     assert!((corrected.speed / estimated - 2.0).abs() < 0.01);
+}
+
+#[test]
+fn a_phone_remembers_a_model_that_failed_until_another_app_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let models = dir.path().join("models");
+    fs::create_dir_all(&models).unwrap();
+    let path = models.join("qwen-7b.gguf");
+    fs::write(
+        &path,
+        gguf::tests::header("qwen2", "", gguf::tests::QWEN_7B),
+    )
+    .unwrap();
+    let scan = || phone(dir.path(), 12 * GIB, 8 * GIB);
+    let here = |scan: &Assessment| Candidate::Existing(scan.local[0].clone());
+    let file = "qwen-7b.gguf";
+    // The app checked it, with the llama.cpp it has.
+    note_check(dir.path(), file, Purpose::Chat, "Anvil 0.1.0 (1)", false).unwrap();
+    let after = scan();
+    assert!(after.failed(&here(&after), Purpose::Chat));
+    assert!(!after.failed(&here(&after), Purpose::Coding));
+    // An update of the app brings another llama.cpp.
+    fs::write(dir.path().join("failed-checks.json"), "").unwrap();
+    note_check(dir.path(), file, Purpose::Chat, "Anvil 0.2.0 (7)", false).unwrap();
+    let after = scan();
+    assert!(!after.failed(&here(&after), Purpose::Chat));
+    // It passed after all.
+    note_check(dir.path(), file, Purpose::Chat, "Anvil 0.1.0 (1)", false).unwrap();
+    note_check(dir.path(), file, Purpose::Chat, "Anvil 0.1.0 (1)", true).unwrap();
+    let after = scan();
+    assert!(!after.failed(&here(&after), Purpose::Chat));
 }

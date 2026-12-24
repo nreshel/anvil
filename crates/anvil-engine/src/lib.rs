@@ -20,6 +20,7 @@ mod tools;
 mod worker;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 
 use anvil_llm::{Backend, CancellationToken, ChatRequest, ChatResponse, LlmError, StreamEvent};
@@ -116,6 +117,29 @@ fn backend() -> Result<&'static LlamaBackend, EngineError> {
         .map_err(|reason| EngineError::Backend(reason.clone()))
 }
 
+/// Ends the thinking of the reply the model is writing now, so it answers
+/// with what it has thought so far. Cheap to clone: every copy is the same
+/// switch. A reply that isn't thinking, or a model that doesn't think, is
+/// left as it is.
+#[derive(Debug, Clone, Default)]
+pub struct AnswerNow(Arc<AtomicBool>);
+
+impl AnswerNow {
+    pub fn now(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// Asked for since the reply began.
+    pub(crate) fn asked(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// A new reply: an earlier "now" was for the one before it.
+    pub(crate) fn reset(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 /// One request for the model's thread.
 struct Job {
     request: ChatRequest,
@@ -132,6 +156,7 @@ enum Update {
 /// A model, loaded and ready, in this process.
 pub struct LocalEngine {
     jobs: mpsc::Sender<Job>,
+    answer_now: AnswerNow,
     model: Arc<LlamaModel>,
     info: ModelInfo,
 }
@@ -147,9 +172,11 @@ impl LocalEngine {
         let (ready, started) = mpsc::channel();
         let shared = Arc::clone(&model);
         let settings = settings.clone();
+        let answer_now = AnswerNow::default();
+        let asked = answer_now.clone();
         std::thread::Builder::new()
             .name("anvil-engine".into())
-            .spawn(move || worker::run(backend, &shared, &settings, &inbox, &ready))
+            .spawn(move || worker::run(backend, &shared, &settings, &inbox, &ready, &asked))
             .map_err(|error| EngineError::Backend(error.to_string()))?;
         let context = started.recv().map_err(|_| EngineError::Stopped)??;
         let info = ModelInfo {
@@ -163,11 +190,22 @@ impl LocalEngine {
                 .ok()
                 .and_then(|template| template.to_string().ok()),
         };
-        Ok(Self { jobs, model, info })
+        Ok(Self {
+            jobs,
+            answer_now,
+            model,
+            info,
+        })
     }
 
     pub fn info(&self) -> &ModelInfo {
         &self.info
+    }
+
+    /// The switch that makes the reply being written stop thinking and
+    /// answer: for a button while it thinks.
+    pub fn answer_now(&self) -> AnswerNow {
+        self.answer_now.clone()
     }
 }
 

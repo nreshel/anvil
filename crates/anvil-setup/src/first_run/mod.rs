@@ -3,10 +3,12 @@
 //! On a computer, `Assessment::scan` finds out what it has, and llama-server runs
 //! the model (`install`, `probe`). A phone tells its own (`Assessment::device`),
 //! and its app runs the model itself: only the list and the tuner are shared.
+pub mod check;
 #[cfg(feature = "desktop")]
 mod computer;
 #[cfg(test)]
 mod device_tests;
+mod failures;
 mod gguf;
 #[cfg(feature = "desktop")]
 mod install;
@@ -25,12 +27,13 @@ use anvil_config::{BackendKind, Config};
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "desktop")]
 pub use computer::{free_disk, has_model, home};
+pub use failures::note_check;
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};
 #[cfg(feature = "desktop")]
-pub use probe::{Verified, configure, download};
+pub use probe::{ModelFailed, Verified, configure, download};
 pub use rank::{Kv, Outlook, Place, Setting};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 pub use speeds::{FEWEST_TOKENS, record_speed};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -48,7 +51,7 @@ const UNIFIED: bool = cfg!(any(
 /// Bytes per second, where there's too little free memory to measure it.
 const SLOW_RAM: f64 = 20e9;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Purpose {
     Chat,
@@ -244,6 +247,14 @@ impl Candidate {
     pub fn existing(&self) -> bool {
         matches!(self, Self::Existing(_))
     }
+    /// The name of its file (of a model in parts, the first): the same before
+    /// the download and after it.
+    pub fn file_name(&self) -> Option<&str> {
+        match self {
+            Self::Existing(m) => m.path.file_name()?.to_str(),
+            Self::Download(m) => m.files.first().map(|file| file.name.as_str()),
+        }
+    }
     /// True for a mixture of experts: a token reads only a small part of it, so
     /// it's fast for its size.
     pub fn experts(&self) -> bool {
@@ -313,6 +324,10 @@ pub struct Assessment {
     measured: BTreeMap<String, f64>,
     /// How much faster than estimated other models ran here.
     correction: f64,
+    /// The models that failed their check here (`failures`).
+    failed: Vec<failures::Failure>,
+    /// A phone's llama.cpp, which is in its app (`Device::engine`).
+    engine: String,
     pub disk: u64,
     pub local: Vec<Local>,
     list: List,
@@ -342,6 +357,9 @@ pub struct Device {
     pub available: u64,
     /// Free space where models are kept.
     pub disk: u64,
+    /// The llama.cpp built into the app, such as its version and build: a
+    /// model that failed setup's check may pass with another (`failures`).
+    pub engine: String,
     /// How fast it reads its memory, in bytes per second, if the app knows.
     /// Otherwise measured.
     pub memory_speed: Option<f64>,
@@ -416,6 +434,8 @@ impl Assessment {
             ram_speed,
             measured: BTreeMap::new(),
             correction: 1.0,
+            failed: failures::read(&root),
+            engine: device.engine,
             disk: device.disk,
             local,
             list,
@@ -533,6 +553,42 @@ impl Assessment {
 
     /// True for a model Anvil downloaded that never passed its test: setup was
     /// left there, most likely for want of memory.
+    /// The llama.cpp that runs this model: the one you installed, or Anvil's.
+    fn runtime_for(&self, c: &Candidate) -> String {
+        match (self.selected_runtime(c), &self.runtime) {
+            (Some(path), _) => path.display().to_string(),
+            (None, Some(ours)) => ours.name.clone(),
+            (None, None) => self.engine.clone(),
+        }
+    }
+    /// True if the model failed its check here for `purpose`, with the same
+    /// llama.cpp. Setup then doesn't choose it by itself.
+    pub fn failed(&self, c: &Candidate, purpose: Purpose) -> bool {
+        let Some(file) = c.file_name() else {
+            return false;
+        };
+        let runtime = self.runtime_for(c);
+        let same =
+            |f: &failures::Failure| f.file == file && f.purpose == purpose && f.runtime == runtime;
+        self.failed.iter().any(same)
+    }
+    /// How a failure of this model is kept, if it has a file.
+    fn failure(&self, c: &Candidate, purpose: Purpose) -> Option<failures::Failure> {
+        Some(failures::Failure {
+            file: c.file_name()?.to_owned(),
+            purpose,
+            runtime: self.runtime_for(c),
+        })
+    }
+    /// Takes in a failure `configure` just saved, for a scan still in use. A
+    /// new scan reads it from the disk.
+    pub fn note_failed(&mut self, c: &Candidate, purpose: Purpose) {
+        if let Some(failure) = self.failure(c, purpose)
+            && !self.failed.contains(&failure)
+        {
+            self.failed.push(failure);
+        }
+    }
     pub fn unfinished(&self, c: &Candidate) -> bool {
         matches!(c, Candidate::Existing(model)
             if model.settings.is_none() && model.path.starts_with(self.root.join("models")))

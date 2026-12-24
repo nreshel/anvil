@@ -23,7 +23,9 @@ struct AnvilApp: App {
             // there, and goes on when you're back.
             switch phase {
             case .background: library.chat.pause()
-            case .active: library.chat.resume()
+            case .active:
+                library.chat.resume()
+                library.computer.resume()
             default: break
             }
         }
@@ -47,8 +49,10 @@ struct RootView: View {
         GeometryReader { screen in
             let width = Self.sidebarWidth(for: screen.size.width)
             let shown = Self.shown(open: library.sidebar, dragged: dragged, width: width)
+            // Your computer's chats are in their own list.
+            let sidebar = library.chat.model != nil && !library.computer.open
             ZStack(alignment: .topLeading) {
-                if library.chat.model != nil {
+                if sidebar {
                     Sidebar()
                         .frame(width: width, height: screen.size.height, alignment: .topLeading)
                         .offset(x: shown - width)
@@ -70,7 +74,7 @@ struct RootView: View {
                             .accessibilityHidden(!library.sidebar)
                     }
                     .offset(x: shown)
-                if library.chat.model != nil && !library.sidebar {
+                if sidebar && !library.sidebar {
                     // The left edge, under the bar at the top: a swipe from
                     // here opens the sidebar. Only here, so the chat scrolls
                     // and its buttons work as ever.
@@ -92,12 +96,35 @@ struct RootView: View {
         .task {
             await library.start()
         }
+        // A pairing QR code scanned with the Camera app opens Anvil with it.
+        .onOpenURL { url in
+            if url.scheme == "anvil" && url.host == "pair" {
+                library.computer.pairing = url.absoluteString
+            }
+        }
+        .sheet(isPresented: pairing) {
+            PairView(link: library.computer.pairing ?? "")
+                .environment(library)
+        }
+    }
+
+    private var pairing: Binding<Bool> {
+        Binding(
+            get: { library.computer.pairing != nil },
+            set: { shown in
+                if !shown {
+                    library.computer.pairing = nil
+                }
+            }
+        )
     }
 
     @ViewBuilder
     private var main: some View {
         NavigationStack {
-            if library.chat.model != nil {
+            if library.computer.open {
+                ComputerView()
+            } else if library.chat.model != nil {
                 ChatView()
             } else if let name = library.reopening {
                 Reopening(name: name)

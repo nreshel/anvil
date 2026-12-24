@@ -13,6 +13,7 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
 | `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop`, and the plugins (`plugins`, `installPlugins`, `makePlugin`, `suggestedServers`, `addServer`, `connectServer`, `removePlugin`) |
+| `crates/anvil-remote` without its `server` feature | Remote mode's client: pairing from the QR code, then the computer's chats over HTTPS, with its certificate pinned |
 | `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
 
 What the app does, as Anvil does on a computer:
@@ -36,6 +37,9 @@ What the app does, as Anvil does on a computer:
 - **Files**: the paperclip attaches text files, code and PDFs (their text). Photos need a model
   that sees, which the phone doesn't run yet.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
+  A model that thinks in circles still answers: after a quarter of the reply's length (at least
+  512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
+  by *Thinking…*, ends it straight away.
 - **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
   shows it for models that ran, and corrects its estimates for the others with it.
 - **Your own model**: *Use a GGUF file…* on the Models screen copies one from Files; the tuner
@@ -51,6 +55,14 @@ What the app does, as Anvil does on a computer:
   a phone: run commands. iOS lets no app start programs, so the model is told so, and a command
   it asks for anyway is refused. The same goes for git, the terminal, checks after each edit
   and plugins that start a program.
+
+- **Your computer** (remote mode): on the Models screen or in Settings, *Pair…*, and scan the
+  QR code Anvil shows on the computer (Settings → Your phone), or paste its link. Scanning it
+  with the Camera app opens Anvil too (`anvil://pair`). Then the computer's models and projects
+  are a tap away: the chats run there, in its sandbox, with its commands, checks and plugins.
+  They're in its window too. Its approvals come to the phone (Run, Always, Deny) and you can
+  answer them on either device. The changes are reviewed on the computer. It works on the same
+  network, or over Tailscale. The pairing key stays in the keychain.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
@@ -69,6 +81,10 @@ The script installs CMake and XcodeGen if needed, builds the app, signs it with 
 it and opens it. The first time, iOS asks you to trust the developer (you): Settings >
 General > VPN & Device Management. With a free Apple ID the app opens for 7 days; run the
 script again to renew it.
+
+If other iPhones or iPads have been paired with this Mac, the script installs on the one
+on the cable. If none of them is on a cable, it lists them and stops: run it again with
+the name, for example `ANVIL_DEVICE="Rod's iPhone" ios/install-on-iphone.sh`.
 
 ## Build it
 
@@ -111,4 +127,5 @@ that touches the app or the crates it uses.
   which iOS doesn't allow: remote mode is for those. Nor the desktop's Auto model (an everyday
   and a coding model, one per task): a phone holds one model at a time.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
-- Remote mode: using the models on your computer from the phone.
+- Reviewing remote mode's changes on the phone: they're listed, and kept or undone on the
+  computer.

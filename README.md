@@ -72,6 +72,16 @@ open, and nothing can be sent back. The iPhone app has both, under Projects.
 On an iPhone or iPad, Anvil runs a small model in the app itself, chosen for the device by
 the same tuner. It's early: build it with Xcode as [ios/README.md](ios/README.md) says.
 
+The phone can also use Anvil on your computer, with its bigger models, projects and
+Developer mode. In **Settings → Your phone**, switch on **Use Anvil from your phone** and
+choose **Show QR code…**. Scan the code with the iPhone's camera, or in the app under
+**Your computer → Pair…**. The phone's chats run on the computer as its own: they're in the
+window's list and use the same sandbox, and they ask the same approvals, which you can answer
+on either device. The phone reaches the computer on the same network, or anywhere over
+[Tailscale](https://tailscale.com). The connection is HTTPS. Each phone checks the computer's
+certificate (its fingerprint was in the QR code) and has a key of its own, which
+**Forget** takes back. Anvil answers phones only while it's open. Hidden in the Dock is fine.
+
 ## Set up a model
 
 On a computer without a model, Anvil opens **Set up a local model** when it starts. It's
@@ -478,6 +488,32 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   is a tool call that opens to show its output (a failed one opens by itself). A card
   stands out when it needs you: allow a command once or always, answer a question, keep
   going past the step limit.
+- **Helpers:** in a project, Anvil can hand a job to a helper with the `delegate` tool. A
+  helper is another agent on the same model and folder. It starts with an empty context,
+  works on its own and reports back in a few lines, so the main run keeps only what it
+  found. The general helper is always there and needs no setup. It's read-only, takes at
+  most 12 steps and can't hand jobs on itself. Its card lists its steps as they happen,
+  then its report. Anything it needs from you, like allowing an edit, asks you the same
+  way the agent would. To add your own named helpers, put a Markdown file in
+  `.agents/agents/`, either in the project or in your home folder. The project's file
+  wins over yours when they have the same name:
+
+  ```markdown
+  ---
+  name: reviewer
+  description: Reviews a change for bugs and missing tests. Use after an edit.
+  edits: false
+  steps: 12
+  ---
+  You review code changes. Read the changed files and the code that calls them.
+  Report real bugs first, then missing tests.
+  ```
+
+  The agent sees each helper's name and description and picks one by name. Only
+  `description` is required. The name defaults to the file's name, `edits: true` lets
+  that helper change files (when the mode allows it), and `steps` sets its limit.
+  This repository has one to copy: `.agents/agents/reviewer.md`, a read-only code
+  reviewer.
 - **Bottom:** the open model, load and close controls, tokens per second, the
   prompt-cache hit rate, the context budget and the GPU's memory.
 
@@ -684,6 +720,7 @@ crates/anvil-setup     anvil.toml to settings, what each model offers, and which
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model
 crates/anvil-gui       the `anvil-gui` window (egui): chats, review and apply, files and editor
+crates/anvil-remote    remote mode: the computer's HTTPS server for phones, pairing, and the phone's client
 .cargo/                Cargo settings (short build-output path, see LEARNING.md decision 8)
 scripts/               start the server, smoke test, make the model list
 evals/                 the eval tasks, and the results of each `anvil eval`

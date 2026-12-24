@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use anvil_llm::{
-    ChatRequest, ChatResponse, FinishReason, LlmError, Output, Role, Sampling, Stats, StreamEvent,
+    ChatRequest, ChatResponse, ENOUGH_THINKING, FinishReason, LlmError, Output, Role, Sampling,
+    Stats, StreamEvent, thinking_budget,
 };
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
@@ -21,7 +22,7 @@ use llama_cpp_2::token::LlamaToken;
 
 use crate::template::{Said, Template};
 use crate::think::{self, ThinkSplitter};
-use crate::{Cache, EngineError, Job, Settings, Update, tools};
+use crate::{AnswerNow, Cache, EngineError, Job, Settings, Update, tools};
 
 /// llama.cpp's `llama_flash_attn_type`. A cache in fewer than 16 bits needs
 /// flash attention for its values; otherwise llama.cpp decides.
@@ -86,6 +87,7 @@ pub(crate) fn run(
     settings: &Settings,
     inbox: &Receiver<Job>,
     ready: &Sender<Result<u32, EngineError>>,
+    answer_now: &AnswerNow,
 ) {
     let template = match model.chat_template(None) {
         Ok(template) => template,
@@ -108,8 +110,10 @@ pub(crate) fn run(
         template: &template,
         jinja: &jinja,
         cached: Vec::new(),
+        answer_now,
     };
     while let Ok(job) = inbox.recv() {
+        answer_now.reset();
         let result = turn.answer(&mut ctx, &job);
         if result.is_err() {
             // Whatever the model remembers may be half of something now.
@@ -151,6 +155,8 @@ struct Turn<'a> {
     jinja: &'a Template,
     /// The tokens in the model's memory, from the start.
     cached: Vec<LlamaToken>,
+    /// Set by a button while it thinks.
+    answer_now: &'a AnswerNow,
 }
 
 /// The reply as it's written.
@@ -261,6 +267,16 @@ impl Turn<'_> {
         let mut sampler = sampler(self.model, &request.sampling, grammar.as_deref())?;
         let most = request.max_tokens.map_or(usize::MAX, |most| most as usize);
         let mut splitter = ThinkSplitter::new(ThinkSplitter::opened_by(&prompt));
+        // Small models sometimes think in circles until the reply's limit
+        // and never answer. After this many tokens of thinking, or when you
+        // ask, the thinking is ended for them, as llama-server does: what
+        // they thought stays, and the rest of the room is for the answer.
+        let left = room - tokens.len();
+        let budget = request
+            .max_tokens
+            .map_or(left / 2, |most| thinking_budget(most) as usize)
+            .min(left / 2);
+        let mut thought = 0;
         let mut reply = Reply::default();
         let mut pending = Vec::new();
         let mut written = 0;
@@ -293,6 +309,20 @@ impl Turn<'_> {
                 .map_err(|error| failed("writing the reply failed", error))?;
             self.cached.push(token);
             position += 1;
+            // A reply held to a grammar never thinks (see above).
+            if grammar.is_none() && splitter.thinking() {
+                thought += 1;
+                if thought >= budget || self.answer_now.asked() {
+                    self.answer_now.reset();
+                    let rest = String::from_utf8_lossy(&std::mem::take(&mut pending)).into_owned();
+                    reply.take(splitter.push(&rest), job);
+                    position = self.end_thinking(ctx, &mut batch, &mut sampler, position, room)?;
+                    reply.take(
+                        splitter.push(&format!("{ENOUGH_THINKING}{}", think::CLOSE)),
+                        job,
+                    );
+                }
+            }
         };
         let rest = String::from_utf8_lossy(&pending).into_owned();
         reply.take(splitter.push(&rest), job);
@@ -310,6 +340,40 @@ impl Turn<'_> {
             response.finish = FinishReason::ToolCalls;
         }
         Ok(response)
+    }
+}
+
+impl Turn<'_> {
+    /// Writes the end of the thinking for the model, as if it had: the
+    /// next token it picks is the first of its answer. Returns the position
+    /// after it.
+    fn end_thinking(
+        &mut self,
+        ctx: &mut LlamaContext<'_>,
+        batch: &mut LlamaBatch,
+        sampler: &mut LlamaSampler,
+        position: usize,
+        room: usize,
+    ) -> Result<usize, LlmError> {
+        let text = format!("{ENOUGH_THINKING}{}\n\n", think::CLOSE);
+        // `true`: `</think>` is one special token in models that have it.
+        let forced = self.model.vocab().tokenize(text.as_bytes(), false, true);
+        if forced.is_empty() || position + forced.len() >= room {
+            return Ok(position);
+        }
+        batch.clear();
+        for (index, &token) in forced.iter().enumerate() {
+            // Only the last one's next token is wanted.
+            let last = index + 1 == forced.len();
+            batch
+                .add(token, position_of(position + index)?, &[0], last)
+                .map_err(|error| failed("a token doesn't fit a batch", error))?;
+        }
+        ctx.decode(batch)
+            .map_err(|error| failed("ending the thinking failed", error))?;
+        sampler.accept_many(&forced);
+        self.cached.extend_from_slice(&forced);
+        Ok(position + forced.len())
     }
 }
 

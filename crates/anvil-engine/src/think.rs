@@ -33,6 +33,11 @@ impl ThinkSplitter {
         }
     }
 
+    /// Inside `<think>` now.
+    pub(crate) fn thinking(&self) -> bool {
+        self.thinking
+    }
+
     /// Whether the prompt `text` leaves the reply inside `<think>`.
     pub fn opened_by(prompt: &str) -> bool {
         let tail = prompt.trim_end();

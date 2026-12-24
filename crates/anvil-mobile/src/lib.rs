@@ -35,6 +35,7 @@ uniffi::setup_scaffolding!();
 mod cards;
 mod github;
 mod plugins;
+mod remote;
 mod review;
 use cards::Cards;
 pub use cards::{Card, CardState};
@@ -76,6 +77,9 @@ pub struct DeviceInfo {
     pub disk: u64,
     /// Bytes per second it reads its memory, if known (`measure_memory_speed`).
     pub memory_speed: Option<f64>,
+    /// The app's version and build. Its llama.cpp comes with it, so a model
+    /// that failed `Model::check` may pass after an update.
+    pub engine: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -139,6 +143,9 @@ pub struct Recommendation {
     pub judges: Vec<String>,
     /// Why it can't run here, if it can't.
     pub problem: Option<String>,
+    /// It failed `Model::check` here for this purpose, with this app's
+    /// llama.cpp. Don't choose it by yourself: it can still be tried.
+    pub failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -202,6 +209,7 @@ pub fn recommend(
         available: device.available,
         disk: device.disk,
         memory_speed: device.memory_speed,
+        engine: device.engine,
     };
     let scan =
         Assessment::device(device, folder.into(), list.as_deref(), &runnable()).map_err(failed)?;
@@ -249,6 +257,7 @@ fn describe(
         points: rating.as_ref().map(|rating| rating.points),
         judges: rating.map(|rating| rating.judges).unwrap_or_default(),
         problem: scan.problem(candidate).map(str::to_owned),
+        failed: scan.failed(candidate, purpose),
     };
     match candidate {
         Candidate::Existing(model) => {
@@ -539,9 +548,22 @@ pub trait ReplyListener: Send + Sync {
 }
 
 /// Stops a reply: make one per reply, and call `stop` from any thread.
+/// `answer_now` ends its thinking instead, so it answers.
 #[derive(Debug, Default, uniffi::Object)]
 pub struct Stop {
     token: CancellationToken,
+    /// The engine's switch, once the reply has started on one.
+    answer: std::sync::Mutex<Option<anvil_engine::AnswerNow>>,
+}
+
+impl Stop {
+    /// The reply runs on `engine`: `answer_now` reaches it.
+    fn on(&self, engine: &LocalEngine) {
+        *self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(engine.answer_now());
+    }
 }
 
 #[uniffi::export]
@@ -554,7 +576,36 @@ impl Stop {
     pub fn stop(&self) {
         self.token.cancel();
     }
+
+    /// While it thinks: stop thinking and answer with what it has thought.
+    /// Nothing happens once it's answering, or with a model that doesn't
+    /// think.
+    pub fn answer_now(&self) {
+        let answer = self
+            .answer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(answer) = answer.as_ref() {
+            answer.now();
+        }
+    }
 }
+
+/// How `Model::check` went.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum Checked {
+    Passed,
+    /// Why, to show. Noted, so `recommend` says so (`Recommendation::failed`).
+    Failed {
+        reason: String,
+    },
+    /// You stopped it: nothing is noted.
+    Stopped,
+}
+
+/// The longest a check may take. A phone writes slower than a computer, whose
+/// check gets 90 seconds.
+const CHECK_LIMIT: Duration = Duration::from_secs(180);
 
 /// A model in memory. Replies are written one at a time.
 #[derive(uniffi::Object)]
@@ -614,6 +665,7 @@ impl Model {
         listener: Box<dyn ReplyListener>,
         stop: Arc<Stop>,
     ) -> Result<Reply, MobileError> {
+        stop.on(&self.engine);
         let (engine, cancel, listener) = (&self.engine, &stop.token, &*listener);
         // The assistant, as on a computer: what it knows about you, and the
         // plugins' skills and commands.
@@ -705,6 +757,7 @@ impl Model {
         listener: Box<dyn WorkListener>,
         stop: Arc<Stop>,
     ) -> Result<Work, MobileError> {
+        stop.on(&self.engine);
         let folder = PathBuf::from(folder);
         let context = self.engine.info().context;
         let work = runtime()?.block_on(work(
@@ -724,7 +777,90 @@ impl Model {
     }
 }
 
+#[uniffi::export]
 impl Model {
+    /// Setup's check, as on a computer: for chat a simple question, asked
+    /// after your `instructions`; for coding a read and an edit with Anvil's
+    /// tools, in a folder of its own. How it went is noted for a model in the
+    /// app's folder, with the app's llama.cpp (`DeviceInfo::engine`), so
+    /// `recommend` knows. Takes seconds for chat, up to a few minutes for coding.
+    pub fn check(
+        &self,
+        purpose: Purpose,
+        instructions: String,
+        engine: String,
+        stop: Arc<Stop>,
+    ) -> Result<Checked, MobileError> {
+        // Thinking comes out of the reply's tokens: as little as it has.
+        let low = self.details().thinking.iter().any(|level| level == "low");
+        let sampling = Sampling {
+            reasoning_effort: low.then(|| "low".to_owned()),
+            ..Sampling::default()
+        };
+        const MAX_TOKENS: u32 = 1024;
+        let asking = first_run::check::Asking {
+            chat: ChatRequest {
+                messages: vec![Message::system(instructions)],
+                max_tokens: Some(MAX_TOKENS),
+                sampling: sampling.clone(),
+                ..ChatRequest::default()
+            },
+            sampling,
+            max_tokens: MAX_TOKENS,
+            strategy: Strategy::Schema,
+            tools: tool_settings(),
+        };
+        let folder = std::env::temp_dir().join(format!(
+            "anvil-check-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&folder).map_err(failed)?;
+        let cancel = &stop.token;
+        // The time limit needs the runtime's clock: made inside it.
+        let checked = runtime()?.block_on(async {
+            let check =
+                first_run::check::check(&self.engine, purpose.into(), asking, &folder, cancel);
+            tokio::time::timeout(CHECK_LIMIT, check).await
+        });
+        let _ = std::fs::remove_dir_all(&folder);
+        if cancel.is_cancelled() {
+            return Ok(Checked::Stopped);
+        }
+        let checked = match checked {
+            Ok(Ok(stats)) => {
+                self.remember_speed(&stats);
+                Checked::Passed
+            }
+            Ok(Err(error)) => Checked::Failed {
+                reason: format!("{error:#}"),
+            },
+            Err(_) => Checked::Failed {
+                reason: format!(
+                    "The model didn't finish the check in {} minutes",
+                    CHECK_LIMIT.as_secs() / 60
+                ),
+            },
+        };
+        if let (Some(folder), Some(file)) = (self.folder(), self.path.file_name()) {
+            let passed = checked == Checked::Passed;
+            let file = file.to_string_lossy();
+            // A note it couldn't keep changes nothing.
+            let _ = first_run::note_check(&folder, &file, purpose.into(), &engine, passed);
+        }
+        Ok(checked)
+    }
+}
+
+impl Model {
+    /// The app's folder, if the model is in its `models`: those are the ones
+    /// `recommend` knows.
+    fn folder(&self) -> Option<PathBuf> {
+        let models = self.path.parent()?;
+        let folder = models.parent().filter(|_| models.ends_with("models"))?;
+        Some(folder.to_owned())
+    }
+
     /// The reply as the app sees it. None: stopped before it began.
     fn finished(&self, answered: Option<ChatResponse>) -> Reply {
         let Some(response) = answered else {
@@ -765,15 +901,12 @@ impl Model {
     /// model in the app's own folder (`models` in it): those are the ones
     /// `recommend` knows.
     fn remember_speed(&self, stats: &anvil_llm::Stats) {
-        let Some(models) = self.path.parent() else {
-            return;
-        };
-        let Some(folder) = models.parent().filter(|_| models.ends_with("models")) else {
+        let Some(folder) = self.folder() else {
             return;
         };
         if let (Some(tokens), Some(speed)) = (stats.generated_tokens, stats.tokens_per_second) {
             // A note it couldn't keep changes nothing.
-            let _ = first_run::record_speed(folder, &self.path, tokens, speed);
+            let _ = first_run::record_speed(&folder, &self.path, tokens, speed);
         }
     }
 }
@@ -1390,7 +1523,48 @@ mod tests {
             available: (available * GIB as f64) as u64,
             disk: 64 * GIB,
             memory_speed: Some(60e9),
+            engine: "Anvil 0.1.0 (1)".into(),
         }
+    }
+
+    /// ANVIL_TEST_MODEL: a small GGUF model. It may pass or fail: what's
+    /// tested is that `recommend` then says what the check said.
+    #[test]
+    #[ignore = "runs a model: set ANVIL_TEST_MODEL to a small GGUF file"]
+    fn how_a_check_went_is_noted_for_the_recommendations() {
+        let Some(model) = std::env::var_os("ANVIL_TEST_MODEL") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        let path = models.join(Path::new(&model).file_name().unwrap());
+        std::fs::copy(&model, &path).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let settings = LoadSettings {
+            context: 4096,
+            cache_bits: 8,
+        };
+        let loaded = Model::load(path.clone(), settings).unwrap();
+        let instructions = "You are Anvil, a helpful assistant. Answer clearly and briefly.";
+        let device = iphone(6.0);
+        let checked = loaded
+            .check(
+                Purpose::Chat,
+                instructions.into(),
+                device.engine.clone(),
+                Stop::new(),
+            )
+            .unwrap();
+        println!("{checked:?}");
+        assert_ne!(checked, Checked::Stopped);
+        let folder = dir.path().to_string_lossy().into_owned();
+        let found = recommend(device, folder.clone(), None, Purpose::Chat).unwrap();
+        let here = found.models.iter().find(|m| m.path == path).unwrap();
+        assert_eq!(here.failed, checked != Checked::Passed);
+        // Only for chat.
+        let found = recommend(iphone(6.0), folder, None, Purpose::Coding).unwrap();
+        assert!(!found.models.iter().find(|m| m.path == path).unwrap().failed);
     }
 
     #[test]
@@ -2276,5 +2450,67 @@ mod tests {
             reply.thinking.is_empty() && reply.text.contains('4'),
             "{reply:?}"
         );
+    }
+    /// The app's "Answer now": the thinking ends where it is, and the model
+    /// answers. With ANVIL_THINKING_MODEL (Qwen3 0.6B).
+    #[test]
+    #[ignore = "needs ANVIL_THINKING_MODEL"]
+    fn answer_now_ends_the_thinking_and_it_answers() {
+        let Ok(path) = std::env::var("ANVIL_THINKING_MODEL") else {
+            return;
+        };
+        struct Impatient {
+            stop: Arc<Stop>,
+            pieces: std::sync::atomic::AtomicU32,
+        }
+        impl ReplyListener for Arc<Impatient> {
+            fn text(&self, _: String) {}
+            fn thinking(&self, _: String) {
+                let pieces = self
+                    .pieces
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if pieces == 30 {
+                    self.stop.answer_now();
+                }
+            }
+            fn card(&self, _: u32, _: Card) {}
+            fn ask(&self, _: String, _: String) -> bool {
+                false
+            }
+        }
+        let settings = LoadSettings {
+            context: 4096,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let question = ChatMessage {
+            role: Role::User,
+            text: "Check every whole number from 2 to 400, one by one, and tell me how \
+                   many of them are prime."
+                .into(),
+        };
+        let options = ReplyOptions {
+            max_tokens: Some(2048),
+            temperature: Some(0.6),
+            thinking: Some("on".into()),
+            web: None,
+            memory: None,
+            attachments: Vec::new(),
+            plugins: None,
+            web_key: None,
+        };
+        let stop = Stop::new();
+        let impatient = Arc::new(Impatient {
+            stop: Arc::clone(&stop),
+            pieces: Default::default(),
+        });
+        let reply = model
+            .reply(vec![question], options, Box::new(impatient), stop)
+            .unwrap();
+        assert!(
+            reply.thinking.contains(anvil_llm::ENOUGH_THINKING.trim()),
+            "{reply:?}"
+        );
+        assert!(!reply.text.trim().is_empty(), "{reply:?}");
     }
 }

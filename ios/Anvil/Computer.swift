@@ -1,0 +1,1090 @@
+import AVFoundation
+import Foundation
+import Observation
+import SwiftUI
+import UIKit
+
+/// Remote mode: Anvil on your computer, over your network or Tailscale. The
+/// chats run there, with its models, projects and approvals, and are in its
+/// window too; this phone shows them and answers what they ask.
+@Observable
+@MainActor
+final class ComputerSession {
+    /// The computer you paired with, its key and all, from the keychain.
+    private(set) var computer: RemoteComputer?
+    /// Its screen is up, in place of this phone's own models.
+    var open = false
+    private(set) var about: RemoteAbout?
+    private(set) var chats: [RemoteChat] = []
+    /// The chat on screen; nil: a new one.
+    private(set) var chatID: UInt64?
+    private(set) var title: String?
+    private(set) var status: RemoteStatus?
+    /// The chat's project's name; empty for Anvil's own folder.
+    private(set) var project = ""
+    private(set) var turns: [RemoteTurn] = []
+    private(set) var waiting: RemoteWaiting?
+    /// The files it changed, to review on the computer.
+    private(set) var changed: [String] = []
+    var error: String?
+    private(set) var sending = false
+    /// How a new message works there, with Developer mode on there.
+    var mode: ChatSession.Mode = .agent
+    /// For a new chat: a project's path, from `about`; nil, the computer's
+    /// current one.
+    var newProject: String?
+    /// A pairing link that came from outside: the Camera app, a paste.
+    var pairing: String?
+
+    private var remote: Remote?
+    private var revision: UInt64?
+    private var watching: Task<Void, Never>?
+
+    private static let account = "computer"
+
+    init() {
+        computer = Self.load()
+    }
+
+    var name: String { about?.computer ?? computer?.name ?? "your computer" }
+
+    /// The chat as this phone's own threads show one.
+    var lines: [ChatSession.Line] { Self.lines(turns, chat: chatID ?? 0) }
+
+    static func lines(_ turns: [RemoteTurn], chat: UInt64) -> [ChatSession.Line] {
+        var lines: [ChatSession.Line] = []
+        for (index, turn) in turns.enumerated() {
+            if !turn.you.isEmpty {
+                var you = ChatSession.Line(role: .user, text: turn.you)
+                you.id = Self.id(chat, index, 0)
+                lines.append(you)
+            }
+            var answer = ChatSession.Line(role: .assistant, text: turn.text)
+            answer.id = Self.id(chat, index, 1)
+            answer.thinking = turn.thinking
+            answer.cards = turn.steps.map { ChatSession.Step($0) }
+            answer.outcome = turn.outcome
+            answer.note = turn.note
+            // Work ends with a line across, as on the computer.
+            answer.project = turn.outcome == nil ? nil : there
+            lines.append(answer)
+        }
+        return lines
+    }
+
+    /// Where a turn's work happened: on the computer.
+    private static let there = UUID()
+
+    /// The same id for the same line each time, so the thread stays put.
+    private static func id(_ chat: UInt64, _ turn: Int, _ role: Int) -> UUID {
+        let text = String(format: "00000000-%04lX-%04lX-%04lX-%012llX", role, turn & 0xFFFF, (turn >> 16) & 0xFFFF, chat)
+        return UUID(uuidString: text) ?? UUID()
+    }
+
+    var working: Bool { status == .running || status == .needsYou }
+
+    // MARK: Pairing
+
+    /// Pairs with the computer the link (its QR code) is for, and opens it.
+    func pair(_ link: String) async throws {
+        let phone = UIDevice.current.name
+        let computer = try await Task.detached(priority: .userInitiated) {
+            try remotePair(link: link, phone: phone)
+        }.value
+        Self.save(computer)
+        self.computer = computer
+        remote = nil
+        about = nil
+        chats = []
+        newChat()
+        use()
+    }
+
+    /// This phone no longer uses it. (The computer keeps it in its list until
+    /// you forget it there too.)
+    func forget() {
+        leave()
+        Keychain.set("", for: Self.account)
+        computer = nil
+        remote = nil
+        about = nil
+        chats = []
+        newChat()
+    }
+
+    // MARK: Using it
+
+    /// Its screen, and its chats.
+    func use() {
+        guard computer != nil else {
+            return
+        }
+        open = true
+        refresh()
+        if chatID != nil {
+            watch()
+        }
+    }
+
+    /// Back to this phone's own models.
+    func leave() {
+        open = false
+        watching?.cancel()
+        watching = nil
+    }
+
+    /// Back in the app: news it missed.
+    func resume() {
+        guard open else {
+            return
+        }
+        refresh()
+        if chatID != nil {
+            revision = nil
+            watch()
+        }
+    }
+
+    private func connect() -> Remote? {
+        if let remote {
+            return remote
+        }
+        guard let computer else {
+            return nil
+        }
+        do {
+            remote = try Remote(computer: computer)
+        } catch {
+            self.error = message(error)
+        }
+        return remote
+    }
+
+    /// The address that answered last goes first next time.
+    private func keepAddresses(_ remote: Remote) {
+        let now = remote.computer()
+        if now.hosts != computer?.hosts {
+            Self.save(now)
+            computer = now
+        }
+    }
+
+    /// What it has: its models and projects, and its chats.
+    func refresh() {
+        guard let remote = connect() else {
+            return
+        }
+        Task {
+            do {
+                let (about, chats) = try await Task.detached(priority: .userInitiated) {
+                    (try remote.about(), try remote.chats())
+                }.value
+                self.about = about
+                self.chats = chats
+                self.error = nil
+                if !about.developer {
+                    mode = .auto
+                }
+                keepAddresses(remote)
+            } catch {
+                self.error = message(error)
+            }
+        }
+    }
+
+    func newChat() {
+        watching?.cancel()
+        watching = nil
+        chatID = nil
+        title = nil
+        status = nil
+        project = ""
+        turns = []
+        waiting = nil
+        changed = []
+        revision = nil
+    }
+
+    func select(_ chat: RemoteChat) {
+        newChat()
+        chatID = chat.id
+        title = chat.title
+        status = chat.status
+        project = chat.project
+        watch()
+    }
+
+    func send(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let remote = connect() else {
+            return
+        }
+        sending = true
+        error = nil
+        let chat = chatID
+        let mode = self.mode.rawValue
+        let project = chat == nil ? newProject : nil
+        Task {
+            do {
+                let id = try await Task.detached(priority: .userInitiated) {
+                    try remote.send(chat: chat, text: text, modeName: mode, project: project)
+                }.value
+                if chatID != id {
+                    newChat()
+                    chatID = id
+                    title = text
+                }
+                status = .running
+                revision = nil
+                watch()
+                refresh()
+            } catch {
+                self.error = message(error)
+            }
+            sending = false
+        }
+    }
+
+    func answer(_ answer: RemoteAnswer) {
+        guard let remote = connect(), let chat = chatID else {
+            return
+        }
+        let shown = waiting
+        waiting = nil
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try remote.answer(chat: chat, answer: answer)
+                }.value
+                revision = nil
+                watch()
+            } catch {
+                waiting = shown
+                self.error = message(error)
+            }
+        }
+    }
+
+    func stop() {
+        guard let remote = connect(), let chat = chatID else {
+            return
+        }
+        Task {
+            do {
+                try await Task.detached(priority: .userInitiated) { try remote.stop(chat: chat) }.value
+                revision = nil
+                watch()
+            } catch {
+                self.error = message(error)
+            }
+        }
+    }
+
+    /// Follows the chat: each answer waits on the computer until something
+    /// changes, half a minute at most. It stops once the chat is done.
+    private func watch() {
+        watching?.cancel()
+        guard let remote = connect(), let chat = chatID else {
+            return
+        }
+        watching = Task {
+            var failures = 0
+            while !Task.isCancelled {
+                let have = UInt64(turns.count)
+                let revision = self.revision
+                do {
+                    let view = try await Task.detached(priority: .userInitiated) {
+                        try remote.view(chat: chat, have: have, revision: revision)
+                    }.value
+                    if Task.isCancelled || chatID != chat {
+                        return
+                    }
+                    take(view)
+                    failures = 0
+                    error = nil
+                    if !working && waiting == nil {
+                        refresh()
+                        return
+                    }
+                } catch {
+                    if Task.isCancelled {
+                        return
+                    }
+                    failures += 1
+                    self.error = message(error)
+                    try? await Task.sleep(for: .seconds(min(10, 2 * failures)))
+                }
+            }
+        }
+    }
+
+    private func take(_ view: RemoteChatView) {
+        let from = min(Int(view.from), turns.count)
+        turns = Array(turns.prefix(from)) + view.turns
+        title = view.title
+        status = view.status
+        project = view.project
+        waiting = view.waiting
+        changed = view.changed
+        revision = view.revision
+    }
+
+    // MARK: Kept in the keychain
+
+    private struct Saved: Codable {
+        var name: String
+        var hosts: [String]
+        var port: UInt16
+        var fingerprint: String
+        var key: String
+    }
+
+    private static func load() -> RemoteComputer? {
+        guard let text = Keychain.get(account),
+              let saved = try? JSONDecoder().decode(Saved.self, from: Data(text.utf8)) else {
+            return nil
+        }
+        return RemoteComputer(
+            name: saved.name, hosts: saved.hosts, port: saved.port, fingerprint: saved.fingerprint, key: saved.key
+        )
+    }
+
+    private static func save(_ computer: RemoteComputer) {
+        let saved = Saved(
+            name: computer.name, hosts: computer.hosts, port: computer.port,
+            fingerprint: computer.fingerprint, key: computer.key
+        )
+        guard let data = try? JSONEncoder().encode(saved), let text = String(data: data, encoding: .utf8) else {
+            return
+        }
+        Keychain.set(text, for: account)
+    }
+}
+
+extension RemoteStatus {
+    var name: String {
+        switch self {
+        case .running: "Running"
+        case .needsYou: "Needs you"
+        case .readyToReview: "Ready to review"
+        case .done: "Done"
+        case .stopped: "Stopped"
+        case .failed: "Failed"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .running: Anvil.accent
+        case .needsYou: Anvil.warn
+        case .readyToReview: Anvil.info
+        case .done: Anvil.good
+        case .stopped, .failed: Anvil.bad
+        }
+    }
+}
+
+// MARK: - The computer's screen
+
+/// Chatting with Anvil on your computer: the thread as it is there, what it
+/// waits for, and the message box.
+struct ComputerView: View {
+    @Environment(Library.self) private var library
+    @State private var draft = ""
+    @State private var showingChats = false
+    @FocusState private var typing: Bool
+
+    private var computer: ComputerSession { library.computer }
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if computer.turns.isEmpty {
+                        welcome
+                    }
+                    ForEach(computer.lines) { line in
+                        Group {
+                            if line.role == .user {
+                                UserBubble(line: line)
+                            } else {
+                                AnswerView(line: line)
+                            }
+                        }
+                        .id(line.id)
+                    }
+                    waiting
+                    if !computer.changed.isEmpty && !computer.working {
+                        changes
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: computer.lines.last?.text) {
+                if let last = computer.lines.last {
+                    scroll.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: computer.lines.last?.cards.count) {
+                if let last = computer.lines.last {
+                    scroll.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: computer.waiting?.title) {
+                withAnimation { scroll.scrollTo("waiting", anchor: .bottom) }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+        .background(Anvil.bg)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { buttons }
+        .sheet(isPresented: $showingChats) { ComputerChatsView() }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(computer.name, systemImage: "desktopcomputer")
+                .font(.inter(22, semibold: true))
+                .labelStyle(AccentIcon())
+            Text(welcomeText)
+                .font(.inter(15))
+                .foregroundStyle(Anvil.text2)
+        }
+        .padding(.top, 40)
+    }
+
+    private var welcomeText: String {
+        guard let about = computer.about else {
+            return "Reaching it…"
+        }
+        let model = about.model.map { " with \($0)" } ?? ""
+        return about.developer
+            ? "Anvil runs there\(model): in its projects, with its sandbox, and asks you here before a command. "
+                + "Your chats are in its window too."
+            : "Anvil answers there\(model). Your chats are in its window too."
+    }
+
+    @ViewBuilder
+    private var waiting: some View {
+        if let waiting = computer.waiting {
+            Group {
+                switch waiting.asking {
+                case .yesNo:
+                    let question = ChatSession.Question(
+                        title: waiting.title, detail: waiting.detail, said: waiting.yes, answer: { _ in }
+                    )
+                    let always: (() -> Void)? = waiting.always ? { computer.answer(.always) } : nil
+                    ApprovalCard(
+                        question: question,
+                        always: always,
+                        alwaysTitle: waiting.always ? "Always" : nil
+                    ) { yes in
+                        computer.answer(yes ? .yes : .no)
+                    }
+                case .words:
+                    let inquiry = ChatSession.Inquiry(question: waiting.title, answer: { _ in })
+                    InquiryCard(inquiry: inquiry) { said in
+                        computer.answer(said.isEmpty ? .no : .words(text: said))
+                    }
+                case .choice:
+                    ChoiceCard(waiting: waiting) { computer.answer(.choice(choice: $0)) }
+                }
+            }
+            .id("waiting")
+        }
+    }
+
+    /// What it changed: reviewed in the computer's window, where the
+    /// sandbox is.
+    private var changes: some View {
+        let count = computer.changed.count
+        let files = count == 1 ? computer.changed[0] : "\(count) files"
+        return HStack(spacing: 12) {
+            Image(systemName: "doc.badge.ellipsis")
+                .font(.system(size: 18))
+                .foregroundStyle(Anvil.info)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Changed \(files)")
+                    .font(.inter(15, semibold: true))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("Review it on \(computer.name): keep it, or undo any part.")
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.text3)
+            }
+        }
+        .card(padding: 12, radius: 10)
+    }
+
+    @ToolbarContentBuilder
+    private var buttons: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Chats on \(computer.name)", systemImage: "list.bullet") {
+                typing = false
+                computer.refresh()
+                showingChats = true
+            }
+            .foregroundStyle(Anvil.text2)
+        }
+        ToolbarItem(placement: .principal) {
+            HStack(spacing: 8) {
+                Text(computer.title ?? computer.name)
+                    .font(.inter(16, semibold: true))
+                    .foregroundStyle(Anvil.text)
+                    .lineLimit(1)
+                if let status = computer.status {
+                    StatusPill(text: status.name, color: status.color)
+                        .fixedSize()
+                }
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("New chat", systemImage: "square.and.pencil") { computer.newChat() }
+                .foregroundStyle(Anvil.text2)
+                .disabled(computer.chatID == nil)
+        }
+    }
+
+    private var bottom: some View {
+        VStack(spacing: 6) {
+            if let error = computer.error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.bad)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            composer
+            HStack(spacing: 6) {
+                Image(systemName: "desktopcomputer").font(.system(size: 11))
+                Text(where_)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Button("This iPhone") { computer.leave() }
+                    .font(.inter(12, semibold: true))
+                    .foregroundStyle(Anvil.accent)
+            }
+            .font(.inter(12))
+            .foregroundStyle(Anvil.text3)
+            .padding(.horizontal, 6)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .background(Anvil.bg)
+    }
+
+    /// "On Rod's Mac · anvil".
+    private var where_: String {
+        var said = "On \(computer.name)"
+        let project = computer.chatID == nil
+            ? computer.about?.projects.first { $0.path == computer.newProject }?.name ?? ""
+            : computer.project
+        if !project.isEmpty {
+            said += " · \(project)"
+        }
+        return said
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField(
+                "Message", text: $draft,
+                prompt: Text(computer.turns.isEmpty ? "Describe a task…" : "Send a follow-up…")
+                    .foregroundStyle(Anvil.text3),
+                axis: .vertical
+            )
+            .font(.inter(16))
+            .foregroundStyle(Anvil.text)
+            .lineLimit(1...8)
+            .focused($typing)
+            HStack(spacing: 6) {
+                if computer.about?.developer == true {
+                    modes
+                    if computer.chatID == nil, let projects = computer.about?.projects, !projects.isEmpty {
+                        projectMenu(projects)
+                    }
+                }
+                Spacer(minLength: 4)
+                send
+            }
+        }
+        .padding(EdgeInsets(top: 13, leading: 16, bottom: 10, trailing: 10))
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(typing ? Anvil.text3 : Anvil.borderStrong))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 2)
+    }
+
+    private var modes: some View {
+        @Bindable var session = library.computer
+        return Menu {
+            Picker("Mode", selection: $session.mode) {
+                ForEach(ChatSession.Mode.allCases) { choice in
+                    Label {
+                        Text(choice.name)
+                        Text(choice.explained)
+                    } icon: {
+                        Image(systemName: choice.icon)
+                    }
+                    .tag(choice)
+                }
+            }
+        } label: {
+            pill(icon: computer.mode.icon, text: computer.mode.name)
+        }
+        .accessibilityLabel("Mode: \(computer.mode.name)")
+    }
+
+    private func projectMenu(_ projects: [RemoteProject]) -> some View {
+        @Bindable var session = library.computer
+        let chosen = projects.first { $0.path == session.newProject }
+        return Menu {
+            Picker("Project", selection: $session.newProject) {
+                Text("Its current project").tag(String?.none)
+                ForEach(projects, id: \.path) { project in
+                    Text(project.name).tag(String?.some(project.path))
+                }
+            }
+        } label: {
+            pill(icon: "folder", text: chosen?.name ?? "Project")
+        }
+        .accessibilityLabel("Project: \(chosen?.name ?? "its current one")")
+    }
+
+    private func pill(icon: String, text: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 13))
+            Text(text).font(.inter(14)).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(Anvil.text)
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
+        .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.borderStrong))
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private var send: some View {
+        if computer.working {
+            Button {
+                computer.stop()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(Anvil.bg)
+                    .frame(width: 32, height: 32)
+                    .background(Anvil.text, in: Circle())
+            }
+            .accessibilityLabel("Stop")
+        } else {
+            let ready = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !computer.sending
+            Button {
+                let sent = draft
+                draft = ""
+                computer.send(sent)
+                // What the keyboard hands back after the box was cleared goes
+                // too: the message is sent.
+                DispatchQueue.main.async { draft = "" }
+            } label: {
+                Group {
+                    if computer.sending {
+                        ProgressView().tint(Anvil.bg)
+                    } else {
+                        Image(systemName: "arrow.up").font(.system(size: 14, weight: .bold))
+                    }
+                }
+                .foregroundStyle(Anvil.bg)
+                .frame(width: 32, height: 32)
+                .background(ready ? Anvil.accent : Anvil.text3, in: Circle())
+            }
+            .disabled(!ready)
+            .accessibilityLabel("Send")
+        }
+    }
+}
+
+/// Chat couldn't do it there: which mode should. Your message goes again.
+struct ChoiceCard: View {
+    let waiting: RemoteWaiting
+    let choose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(waiting.title, systemImage: "arrow.triangle.branch")
+                .font(.inter(15, semibold: true))
+                .labelStyle(AccentIcon())
+            if !waiting.detail.isEmpty {
+                Text(waiting.detail).font(.inter(14)).foregroundStyle(Anvil.text2)
+            }
+            Flow(spacing: 8) {
+                ForEach(Array(waiting.choices.enumerated()), id: \.offset) { index, choice in
+                    if index == 0 {
+                        Button(choice) { choose(choice) }.buttonStyle(PrimaryButton())
+                    } else {
+                        Button(choice) { choose(choice) }.buttonStyle(SecondaryButton())
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(Anvil.accentSoft, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Anvil.accent.opacity(0.75)))
+    }
+}
+
+/// The computer's chats, the latest first: those from its window too.
+struct ComputerChatsView: View {
+    @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
+
+    private var computer: ComputerSession { library.computer }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button("New chat", systemImage: "square.and.pencil") {
+                        computer.newChat()
+                        dismiss()
+                    }
+                }
+                .listRowBackground(Anvil.surface)
+                Section {
+                    if computer.chats.isEmpty {
+                        Text("No chats there yet.").foregroundStyle(Anvil.text3)
+                    }
+                    ForEach(computer.chats, id: \.id) { chat in
+                        Button {
+                            computer.select(chat)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(chat.title)
+                                        .font(.inter(15))
+                                        .foregroundStyle(Anvil.text)
+                                        .lineLimit(2)
+                                    if !chat.project.isEmpty {
+                                        Text(chat.project).font(.inter(12)).foregroundStyle(Anvil.text3)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Circle().fill(chat.status.color).frame(width: 8, height: 8)
+                                    .accessibilityLabel(chat.status.name)
+                            }
+                        }
+                    }
+                } header: {
+                    SectionLabel(text: "On \(computer.name)")
+                }
+                .listRowBackground(Anvil.surface)
+            }
+            .anvilForm()
+            .refreshable { computer.refresh() }
+            .navigationTitle("Chats")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Pairing
+
+/// "Your computer" where you choose a model, and in Settings: use it, or pair
+/// with one.
+struct ComputerCard: View {
+    @Environment(Library.self) private var library
+    @State private var pairing = false
+
+    var body: some View {
+        let computer = library.computer
+        VStack(alignment: .leading, spacing: 10) {
+            Label(computer.computer?.name ?? "Your computer", systemImage: "desktopcomputer")
+                .font(.inter(16, semibold: true))
+                .labelStyle(AccentIcon())
+            Text(computer.computer == nil
+                ? "Use Anvil on your computer from here: its bigger models, its projects and Developer mode. "
+                    + "On the computer, open Anvil's Settings, Your phone, and show the QR code."
+                : "Its models and projects, from here, at home or over Tailscale.")
+                .font(.inter(14))
+                .foregroundStyle(Anvil.text2)
+            HStack(spacing: 10) {
+                if computer.computer != nil {
+                    Button("Use it") {
+                        library.sidebar = false
+                        computer.use()
+                    }
+                    .buttonStyle(PrimaryButton())
+                }
+                Button(computer.computer == nil ? "Pair…" : "Pair another…") { pairing = true }
+                    .buttonStyle(SecondaryButton())
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(padding: 14, radius: 10)
+        .sheet(isPresented: $pairing) { PairView(link: "") }
+    }
+}
+
+/// Pairing: scan the QR code the computer shows, or paste its link.
+struct PairView: View {
+    @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    @State var link: String
+    @State private var working = false
+    @State private var problem: String?
+    @State private var scanning = true
+
+    /// The computer the link is for, once it's a link to pair with.
+    private var computerName: String? {
+        try? remoteLinkName(link: link)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if scanning && link.isEmpty {
+                    Section {
+                        QRScanner { found in
+                            link = found
+                            scanning = false
+                        } failed: { _ in
+                            scanning = false
+                        }
+                        .frame(height: 280)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .listRowInsets(EdgeInsets())
+                    } footer: {
+                        Text("On the computer: Anvil's Settings, Your phone, Pair a phone.")
+                    }
+                }
+                Section {
+                    TextField("anvil://pair?…", text: $link, axis: .vertical)
+                        .font(.mono(13))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .lineLimit(1...4)
+                    if let name = computerName {
+                        Label("For \(name)", systemImage: "desktopcomputer")
+                            .foregroundStyle(Anvil.text2)
+                    }
+                } header: {
+                    SectionLabel(text: "Or paste its link")
+                } footer: {
+                    Text("This phone and the computer have to be on the same network, or both on Tailscale. "
+                        + "The link works once, for ten minutes.")
+                }
+                .listRowBackground(Anvil.surface)
+                if let problem {
+                    Section {
+                        Text(problem).foregroundStyle(Anvil.bad)
+                    }
+                    .listRowBackground(Anvil.surface)
+                }
+                Section {
+                    Button {
+                        pair()
+                    } label: {
+                        if working {
+                            HStack {
+                                ProgressView()
+                                Text("Pairing…")
+                            }
+                        } else {
+                            Text(computerName.map { "Pair with \($0)" } ?? "Pair")
+                        }
+                    }
+                    .disabled(working || computerName == nil)
+                }
+                .listRowBackground(Anvil.surface)
+            }
+            .anvilForm()
+            .navigationTitle("Pair with your computer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(working)
+                }
+            }
+            .interactiveDismissDisabled(working)
+            .onChange(of: link) {
+                problem = nil
+                // A scanned or pasted link pairs at once.
+                if computerName != nil && !working && !scanning {
+                    pair()
+                }
+            }
+        }
+    }
+
+    private func pair() {
+        guard !working else {
+            return
+        }
+        working = true
+        problem = nil
+        let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                try await library.computer.pair(link)
+                library.sidebar = false
+                dismiss()
+            } catch {
+                problem = message(error)
+            }
+            working = false
+        }
+    }
+}
+
+/// The camera, finding a QR code.
+struct QRScanner: UIViewControllerRepresentable {
+    let found: (String) -> Void
+    let failed: (String) -> Void
+
+    func makeUIViewController(context: Context) -> Scanner {
+        let scanner = Scanner()
+        scanner.found = found
+        scanner.failed = failed
+        return scanner
+    }
+
+    func updateUIViewController(_ scanner: Scanner, context: Context) {}
+
+    final class Scanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+        var found: ((String) -> Void)?
+        var failed: ((String) -> Void)?
+        private let session = AVCaptureSession()
+        private var preview: AVCaptureVideoPreviewLayer?
+        private var done = false
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .black
+            AVCaptureDevice.requestAccess(for: .video) { allowed in
+                DispatchQueue.main.async {
+                    if allowed {
+                        self.start()
+                    } else {
+                        self.failed?("Anvil may not use the camera: paste the link instead.")
+                    }
+                }
+            }
+        }
+
+        private func start() {
+            guard let camera = AVCaptureDevice.default(for: .video),
+                  let input = try? AVCaptureDeviceInput(device: camera),
+                  session.canAddInput(input) else {
+                failed?("There's no camera to scan with: paste the link instead.")
+                return
+            }
+            session.addInput(input)
+            let output = AVCaptureMetadataOutput()
+            guard session.canAddOutput(output) else {
+                failed?("The camera can't read QR codes: paste the link instead.")
+                return
+            }
+            session.addOutput(output)
+            output.setMetadataObjectsDelegate(self, queue: .main)
+            output.metadataObjectTypes = [.qr]
+            let preview = AVCaptureVideoPreviewLayer(session: session)
+            preview.videoGravity = .resizeAspectFill
+            preview.frame = view.layer.bounds
+            view.layer.addSublayer(preview)
+            self.preview = preview
+            let session = session
+            DispatchQueue.global(qos: .userInitiated).async { session.startRunning() }
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            preview?.frame = view.layer.bounds
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            let session = session
+            DispatchQueue.global(qos: .userInitiated).async { session.stopRunning() }
+        }
+
+        nonisolated func metadataOutput(
+            _ output: AVCaptureMetadataOutput,
+            didOutput objects: [AVMetadataObject],
+            from connection: AVCaptureConnection
+        ) {
+            guard let code = objects.first as? AVMetadataMachineReadableCodeObject,
+                  let text = code.stringValue,
+                  text.hasPrefix("anvil://pair") else {
+                return
+            }
+            // Its queue is the main one.
+            MainActor.assumeIsolated { self.read(text) }
+        }
+
+        private func read(_ text: String) {
+            guard !done else {
+                return
+            }
+            done = true
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let session = session
+            DispatchQueue.global(qos: .userInitiated).async { session.stopRunning() }
+            found?(text)
+        }
+    }
+}
+
+/// Settings: the computer you paired with, to use or forget.
+struct ComputerSection: View {
+    @Environment(Library.self) private var library
+    /// Settings closes as the computer's screen comes.
+    let using: () -> Void
+    @State private var pairing = false
+    @State private var forgetting = false
+
+    var body: some View {
+        let computer = library.computer
+        Section {
+            if let paired = computer.computer {
+                dialogs(LabeledContent("Paired with", value: paired.name))
+                Button("Use \(paired.name)") {
+                    using()
+                    library.sidebar = false
+                    computer.use()
+                }
+                Button("Pair another…") { pairing = true }
+                Button("Forget it", role: .destructive) { forgetting = true }
+            } else {
+                dialogs(Button("Pair…") { pairing = true })
+            }
+        } header: {
+            SectionLabel(text: "Your computer")
+        } footer: {
+            Text("Use Anvil on your computer from here: its bigger models, its projects and Developer mode, "
+                + "at home or over Tailscale. On the computer: Anvil's Settings, Your phone.")
+        }
+        .listRowBackground(Anvil.surface)
+    }
+
+    /// On one row: a Form's section would give each row its own.
+    private func dialogs(_ row: some View) -> some View {
+        let computer = library.computer
+        return row
+            .sheet(isPresented: $pairing) { PairView(link: "") }
+            .confirmationDialog("Forget \(computer.computer?.name ?? "it")?", isPresented: $forgetting) {
+                Button("Forget it", role: .destructive) { computer.forget() }
+            } message: {
+                Text("To use it again, pair again. Forget this phone on the computer too, in Anvil's Settings.")
+            }
+    }
+}

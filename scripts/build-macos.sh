@@ -23,7 +23,9 @@ binary="$target/release/anvil-gui"
 version=$("$binary" --version | awk '{print $NF}')
 arch=$(uname -m)
 mkdir -p dist
-work=$(mktemp -d "$PWD/dist/.anvil-build.XXXXXXXX")
+# Staged outside the repository: a folder that iCloud syncs (Documents, Desktop)
+# gives files Finder information, which codesign refuses to sign.
+work=$(mktemp -d "${TMPDIR:-/tmp}/anvil-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 stage="$work/image"
 app="$stage/Anvil.app"
@@ -66,6 +68,8 @@ cat > "$contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$contents/Info.plist"
+# The same for attributes the source files brought with them.
+xattr -cr "$app"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose "$app"
 "$contents/MacOS/Anvil" --version

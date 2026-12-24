@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use anvil_tools::{ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -149,6 +149,10 @@ pub fn describe_call(call: &ToolCall) -> String {
         },
         ToolCall::Plugin(PluginCall::AddPlugin { name, .. }) => format!("add_plugin {name}"),
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("remember \"{fact}\""),
+        ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => match agent {
+            Some(agent) => format!("delegate to {agent}: \"{task}\""),
+            None => format!("delegate \"{task}\""),
+        },
         ToolCall::Extra(call) => match arguments(call).as_str() {
             "" => call.name.clone(),
             given => format!("{} {given}", call.name),

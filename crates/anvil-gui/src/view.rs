@@ -706,16 +706,16 @@ fn title(ui: &Ui, verb: &str, color: Color32, rest: &str) -> LayoutJob {
 /// A card's title, taken apart: "Ran `cargo test`: exit 101 in 2.1 s" is
 /// "Ran", "`cargo test`" and "exit 101 · 2.1 s".
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Headline {
-    verb: String,
-    rest: String,
+pub(crate) struct Headline {
+    pub verb: String,
+    pub rest: String,
     /// For the right-hand side.
-    meta: String,
+    pub meta: String,
     /// Why the call didn't run at all.
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
-fn headline(card: &Card) -> Headline {
+pub(crate) fn headline(card: &Card) -> Headline {
     // While it runs (and if it couldn't), the title is the call as the agent
     // describes it: "edit src/lib.rs". After, it's the tool's summary.
     if let Some(rest) = card.title.strip_prefix(&card.tool) {

@@ -14,7 +14,7 @@ final class AnvilTests: XCTestCase {
     func testAnIPhoneIsOfferedModelsThatFit() throws {
         let iphone = DeviceInfo(
             name: "iPhone", chip: "iPhone17,1", ram: 8 << 30, available: 6 << 30,
-            disk: 64 << 30, memorySpeed: 60e9
+            disk: 64 << 30, memorySpeed: 60e9, engine: "Anvil 0.1.0 (1)"
         )
         let found = try recommend(device: iphone, folder: try folder().path, list: nil, purpose: .chat)
         let best = try XCTUnwrap(found.models.first)
@@ -38,6 +38,43 @@ final class AnvilTests: XCTestCase {
         XCTAssertThrowsError(try Model.load(path: "/nowhere/model.gguf", settings: LoadSettings(context: 4096, cacheBits: 8))) { error in
             XCTAssertFalse(message(error).isEmpty)
         }
+    }
+
+    func testAPairingLinkNamesItsComputer() throws {
+        let link = "anvil://pair?v=1&name=Rod%27s%20Mac&port=47823&hosts=192.168.1.20,100.88.1.2&fp="
+            + String(repeating: "ab", count: 32) + "&code=c0de"
+        XCTAssertEqual(try remoteLinkName(link: link), "Rod's Mac")
+        XCTAssertThrowsError(try remoteLinkName(link: "https://example.com")) { error in
+            XCTAssertFalse(message(error).isEmpty)
+        }
+    }
+
+    func testAComputerThatIsntThereSaysSo() throws {
+        let computer = RemoteComputer(
+            name: "Nowhere", hosts: ["127.0.0.1"], port: 9, fingerprint: String(repeating: "ab", count: 32), key: "key"
+        )
+        let remote = try Remote(computer: computer)
+        XCTAssertThrowsError(try remote.chats()) { error in
+            XCTAssertTrue(message(error).contains("Nowhere"), message(error))
+        }
+    }
+
+    @MainActor
+    func testTheComputersTurnsReadAsThisPhonesThread() {
+        let step = Card(tool: "run_command", verb: "Ran", rest: "`cargo test`", meta: "", detail: "ok", state: .done)
+        let turns = [
+            RemoteTurn(you: "Fix it", text: "Fixed.", thinking: "", steps: [step], outcome: "done", note: "Done."),
+            RemoteTurn(you: "And test it", text: "", thinking: "Let me", steps: [], outcome: nil, note: nil),
+        ]
+        let lines = ComputerSession.lines(turns, chat: 7)
+        XCTAssertEqual(lines.map(\.role), [.user, .assistant, .user, .assistant])
+        XCTAssertEqual(lines[1].cards.first?.verb, "Ran")
+        XCTAssertEqual(lines[1].outcome, "done")
+        XCTAssertNotNil(lines[1].project, "work ends with a line across")
+        XCTAssertNil(lines[3].project)
+        // The same ids each time: the thread doesn't jump as news comes.
+        XCTAssertEqual(lines.map(\.id), ComputerSession.lines(turns, chat: 7).map(\.id))
+        XCTAssertEqual(Set(lines.map(\.id)).count, 4)
     }
 
     func testMarkdownIsReadInBlocks() {
@@ -278,6 +315,28 @@ final class AnvilTests: XCTestCase {
         for left in ["damaged.json", "damaged.json.checking", "whole.json.checking"] {
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent(left).path), left)
         }
+    }
+
+    /// Before you use a model, it answers a simple question, as setup has it
+    /// do on a computer. SmolLM2 135M is too small for the list, so it may
+    /// pass or fail: either way it finishes, and a check you stop says so.
+    func testAModelIsCheckedBeforeYouUseIt() throws {
+        guard let path = ProcessInfo.processInfo.environment["ANVIL_TEST_MODEL"] else {
+            throw XCTSkip("Set ANVIL_TEST_MODEL to a small GGUF model")
+        }
+        let model = try Model.load(path: path, settings: LoadSettings(context: 2048, cacheBits: 8))
+        let stopped = Stop()
+        stopped.stop()
+        let engine = Device.engine
+        XCTAssertEqual(
+            try model.check(purpose: .chat, instructions: "You are a helpful assistant.", engine: engine, stop: stopped),
+            .stopped
+        )
+        let checked = try model.check(
+            purpose: .chat, instructions: "You are a helpful assistant.", engine: engine, stop: Stop()
+        )
+        XCTAssertNotEqual(checked, .stopped)
+        print("The check on the simulator: \(checked)")
     }
 
     /// With a real model: CI downloads SmolLM2 135M and passes its path as

@@ -17,7 +17,8 @@ use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
 use anvil_tools::{
-    ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox, WebCall,
+    DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox,
+    WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -26,6 +27,7 @@ use tokio::task::JoinSet;
 
 use crate::action::Action;
 use crate::event::{AgentEvent, ServerNews};
+use crate::helpers::{self, Helper};
 use crate::memory::Memory;
 use crate::plugins::{self, PluginError, Store};
 use crate::project::Project;
@@ -72,6 +74,9 @@ pub(crate) struct Extras {
     look_only: bool,
     /// What the assistant knows about you, which it may add to.
     memory: Option<Memory>,
+    /// The model may hand a job to a helper: these are your own agents
+    /// (there's always a general one). None: it may not.
+    helpers: Option<Vec<Helper>>,
     servers: Vec<Started>,
     offered: Vec<Offered>,
     /// Where the servers go when the run ends. None: they're closed.
@@ -352,7 +357,24 @@ impl Extras {
             let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
             text.push_str(&prompt::extra_tools(&names));
         }
+        if let Some(helpers) = &self.helpers {
+            text.push_str(&helpers::guidance(helpers));
+        }
         text
+    }
+
+    /// Lets the model hand a job to a helper (`delegate`): a general one, or
+    /// one of `helpers`.
+    pub(crate) fn offer_helpers(&mut self, helpers: Vec<Helper>) {
+        self.helpers = Some(helpers);
+    }
+
+    /// Your agent called `name`.
+    pub(crate) fn helper(&self, name: &str) -> Option<&Helper> {
+        self.helpers
+            .iter()
+            .flatten()
+            .find(|helper| helper.name == name)
     }
 
     /// Lets the assistant read and add to what it knows about you.
@@ -435,7 +457,9 @@ impl Extras {
         let plugin = plugin.and_then(|_| schema_of::<PluginCall>().ok());
         let memory = self.memory.as_ref();
         let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
-        let schemas = memory.into_iter().chain(web).chain(plugin);
+        let delegate = self.helpers.as_ref();
+        let delegate = delegate.and_then(|_| schema_of::<DelegateCall>().ok());
+        let schemas = memory.into_iter().chain(web).chain(plugin).chain(delegate);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -466,6 +490,30 @@ impl Extras {
         if self.memory.is_some() && name == "remember" {
             let call = MemoryCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Memory(call)));
+        }
+        if let Some(helpers) = &self.helpers
+            && name == "delegate"
+        {
+            let DelegateCall::Delegate { task, agent } =
+                DelegateCall::deserialize(&value).map_err(words)?;
+            // "" or "general" are how models write "not given".
+            let agent = agent.filter(|agent| !matches!(agent.trim(), "" | "general" | "helper"));
+            if let Some(agent) = &agent
+                && !helpers.iter().any(|helper| &helper.name == agent)
+            {
+                let names: Vec<_> = helpers.iter().map(|helper| helper.name.as_str()).collect();
+                return Err(match names.is_empty() {
+                    true => format!("there's no agent called {agent}; leave agent out"),
+                    false => format!(
+                        "there's no agent called {agent}; name one of {} or leave agent out",
+                        names.join(", ")
+                    ),
+                });
+            }
+            return Ok(Action::Tool(ToolCall::Delegate(DelegateCall::Delegate {
+                task,
+                agent,
+            })));
         }
         if self.store.is_some() && name == "add_plugin" {
             let PluginCall::AddPlugin {

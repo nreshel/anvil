@@ -110,6 +110,7 @@ async fn a_plugins_tools_are_offered_asked_about_and_called() {
         names[4..],
         [
             "run_command",
+            "delegate",
             "clock__get_time",
             "clock__set_alarm",
             "done",
@@ -197,7 +198,8 @@ async fn a_server_you_say_no_to_is_never_contacted() {
     };
     let run = play(setup, vec![says(PLAN), says(DONE)]).await;
     assert_eq!(run.log[0], "hook? when a task starts");
-    assert_eq!(offered(&run, 1).len(), 7);
+    // One more than before helpers: delegate.
+    assert_eq!(offered(&run, 1).len(), 8);
     assert!(fake.asked().is_empty());
 }
 
@@ -413,7 +415,8 @@ async fn without_web_search_nothing_changes() {
     };
     let search = says(r#"{"tool": "web_search", "query": "clocks"}"#);
     let run = play(setup, vec![says(PLAN), search, says(DONE)]).await;
-    assert_eq!(offered(&run, 1).len(), 7);
+    // One more than before helpers: delegate.
+    assert_eq!(offered(&run, 1).len(), 8);
     assert!(!run.requests[0].messages[0].content.contains("web_search"));
     assert!(run.told(2).contains("unknown variant `web_search`"));
 }

@@ -259,3 +259,91 @@ async fn a_thinking_model_still_fits_a_schema() {
         assert!(value["tool"].is_string(), "{value}");
     }
 }
+
+fn thinking_engine(ctx: u32) -> Option<LocalEngine> {
+    let path = std::env::var("ANVIL_THINKING_MODEL").ok()?;
+    let settings = Settings {
+        ctx,
+        batch: 256,
+        ..Settings::default()
+    };
+    Some(LocalEngine::load(&PathBuf::from(path), &settings).expect("the model loads"))
+}
+
+/// A question small models think about for a long time.
+fn long_question() -> ChatRequest {
+    let question = "Check every whole number from 2 to 400, one by one, and tell me how \
+                    many of them are prime.";
+    let mut asked = request(vec![Message::user(question)], Output::Text);
+    asked.sampling.reasoning_effort = Some("on".into());
+    asked
+}
+
+/// Thinking that goes on past its budget is ended for the model, which
+/// then answers in the room that's left, instead of thinking to the limit.
+#[tokio::test]
+#[ignore = "needs ANVIL_THINKING_MODEL"]
+async fn thinking_past_its_budget_is_ended_and_answered() {
+    let Some(engine) = thinking_engine(4096) else {
+        return;
+    };
+    let mut asked = long_question();
+    asked.max_tokens = Some(1024);
+    let reply = engine
+        .chat(&asked, &CancellationToken::new(), &mut |_| {})
+        .await
+        .unwrap();
+    // The budget is a quarter of the reply, and at least 512 tokens.
+    assert_eq!(anvil_llm::thinking_budget(1024), 512);
+    assert!(
+        reply.reasoning.contains(anvil_llm::ENOUGH_THINKING.trim()),
+        "{reply:?}"
+    );
+    assert!(!reply.content.trim().is_empty(), "{reply:?}");
+    assert!(!reply.content.contains("</think>"), "{reply:?}");
+}
+
+/// "Answer now" ends the thinking where it is.
+#[tokio::test]
+#[ignore = "needs ANVIL_THINKING_MODEL"]
+async fn answer_now_ends_the_thinking_where_it_is() {
+    let Some(engine) = thinking_engine(4096) else {
+        return;
+    };
+    let mut asked = long_question();
+    asked.max_tokens = Some(2048);
+    let answer_now = engine.answer_now();
+    let mut pieces = 0;
+    let mut on_event = |event: StreamEvent| {
+        if let StreamEvent::Reasoning(_) = event {
+            pieces += 1;
+            if pieces == 40 {
+                answer_now.now();
+            }
+        }
+    };
+    let reply = engine
+        .chat(&asked, &CancellationToken::new(), &mut on_event)
+        .await
+        .unwrap();
+    assert!(
+        reply.reasoning.contains(anvil_llm::ENOUGH_THINKING.trim()),
+        "{reply:?}"
+    );
+    assert!(!reply.content.trim().is_empty(), "{reply:?}");
+    // Well before the budget of 512: it stopped when asked.
+    let thought = reply.reasoning.split_whitespace().count();
+    assert!(thought < 200, "{thought} words: {}", reply.reasoning);
+    // The next reply starts afresh: the switch was for that one only.
+    let mut short = request(vec![Message::user("What is 2+2?")], Output::Text);
+    short.max_tokens = Some(256);
+    short.sampling.reasoning_effort = Some("on".into());
+    let next = engine
+        .chat(&short, &CancellationToken::new(), &mut |_| {})
+        .await
+        .unwrap();
+    assert!(
+        !next.reasoning.contains(anvil_llm::ENOUGH_THINKING.trim()),
+        "{next:?}"
+    );
+}
