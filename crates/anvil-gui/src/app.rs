@@ -276,6 +276,8 @@ pub struct App {
     kept_error: Option<String>,
     /// Settings → Models → Tuning, while it's open.
     tuning: Option<tuning::Tuning>,
+    /// Settings → Models: the models elsewhere on this computer.
+    elsewhere: Option<kept_models::Elsewhere>,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -436,6 +438,7 @@ impl App {
             deleting_model: None,
             kept_error: None,
             tuning: None,
+            elsewhere: None,
             config,
             config_error,
             config_path_missing,
@@ -966,6 +969,7 @@ impl App {
                      the picture."
                 )));
             }
+            let events = kept_models::timed(events, profile, anvil_setup::first_run::home().ok());
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
             let known = offers.of(name);

@@ -1467,6 +1467,42 @@ fn a_project_from_github_sends_its_changes_back() {
 }
 
 #[test]
+fn models_other_apps_keep_are_listed_to_find_not_to_delete() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("models")).unwrap();
+    let mut harness = demo(project.path());
+    harness.state_mut().models_root = Some(home.path().to_owned());
+    let found = anvil_setup::first_run::Found {
+        name: "llama3.2:3b (Ollama)".into(),
+        path: "/ollama/blobs/sha256-0".into(),
+        bytes: 2 << 30,
+        place: "Ollama",
+        tokens_per_second: Some(61.0),
+    };
+    harness.step();
+    harness.state_mut().settings_open = true;
+    harness.step();
+    // Not what this computer has: this. (Settings reads it as it opens.)
+    let found = Some(vec![found]);
+    harness.state_mut().elsewhere = Some(std::sync::Arc::new(std::sync::Mutex::new(found)));
+    frames(&mut harness, 4);
+    picture(&mut harness, "models-elsewhere");
+    harness.get_by_label_contains("Elsewhere on this computer");
+    harness.get_by_label_contains("2.0 GB · Ollama · 61 tok/s here");
+    assert!(
+        harness
+            .query_by_label("Show llama3.2:3b (Ollama)")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label("Delete llama3.2:3b (Ollama)")
+            .is_none()
+    );
+}
+
+#[test]
 fn a_downloaded_model_is_deleted_from_settings_after_you_say_yes() {
     let project = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();

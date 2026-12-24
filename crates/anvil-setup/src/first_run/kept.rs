@@ -2,8 +2,9 @@
 //! what each takes on disk, how fast it ran here, and deleting one. Models
 //! are gigabytes each, and setup only ever adds them.
 //!
-//! Only Anvil's own folder: models you keep elsewhere (Hugging Face's cache,
-//! a file you chose) are yours to delete.
+//! Only Anvil's own folder is deleted from: models you keep elsewhere
+//! (Hugging Face's cache, Ollama, LM Studio, a file you chose) are listed
+//! (`elsewhere`), and are yours to delete.
 
 use anyhow::{Context, Result, ensure};
 use std::fs;
@@ -33,13 +34,20 @@ pub struct Kept {
     pub kind: KeptKind,
     /// The first is the one to load; the rest are its other parts.
     pub files: Vec<PathBuf>,
+    /// A model's files that help it, in the folder: the one that lets it see
+    /// pictures (its projector), the one that guesses ahead (MTP). They go
+    /// with it, unless another model here uses them too.
+    pub extras: Vec<PathBuf>,
+    /// Its files and its extras.
     pub bytes: u64,
     /// How fast it usually wrote here (`speeds`), if it ran here.
     pub tokens_per_second: Option<f64>,
+    /// It has its projector here: it sees pictures.
+    pub sees: bool,
 }
 
 impl Kept {
-    /// True if `path` is one of its files.
+    /// True if `path` is one of its files, or of its extras.
     pub fn has(&self, path: &Path) -> bool {
         let same = |file: &PathBuf| {
             file == path
@@ -47,7 +55,7 @@ impl Kept {
                     .ok()
                     .is_some_and(|file| fs::canonicalize(path).is_ok_and(|path| path == file))
         };
-        self.files.iter().any(same)
+        self.files.iter().chain(&self.extras).any(same)
     }
 }
 
@@ -55,7 +63,10 @@ impl Kept {
 /// first, then the files that go with them, then unfinished downloads.
 pub fn kept(root: &Path) -> Vec<Kept> {
     let speeds = speeds::measured(root);
+    let list = listed(root);
     let mut found: Vec<Kept> = Vec::new();
+    // Each model's file, and the names of the files the list says help it.
+    let mut helpers: Vec<(PathBuf, String, bool)> = Vec::new();
     for path in entries(&root.join("models")) {
         if !path.is_file() {
             continue;
@@ -73,6 +84,8 @@ pub fn kept(root: &Path) -> Vec<Kept> {
                 files: vec![path],
                 bytes,
                 tokens_per_second: None,
+                extras: Vec::new(),
+                sees: false,
             });
             continue;
         }
@@ -98,7 +111,16 @@ pub fn kept(root: &Path) -> Vec<Kept> {
             .sum();
         let stem = file.trim_end_matches(".gguf").to_owned();
         let (name, kind) = match Local::from_file(path.clone()) {
-            Ok(model) => {
+            Ok(mut model) => {
+                if let Some(list) = &list {
+                    list.complete(&mut model);
+                }
+                let helps = [(&model.mmproj, true), (&model.mtp, false)];
+                for (asset, sees) in helps {
+                    if let Some(asset) = asset {
+                        helpers.push((path.clone(), asset.name.clone(), sees));
+                    }
+                }
                 let extra = model.about.helper
                     || ["mmproj", "embedding", "reranker"]
                         .iter()
@@ -120,8 +142,11 @@ pub fn kept(root: &Path) -> Vec<Kept> {
             files,
             bytes,
             tokens_per_second: speeds.get(&file).copied(),
+            extras: Vec::new(),
+            sees: false,
         });
     }
+    attach_extras(&mut found, &helpers);
     let order = |kind: KeptKind| match kind {
         KeptKind::Model => 0,
         KeptKind::Extra => 1,
@@ -136,11 +161,79 @@ pub fn kept(root: &Path) -> Vec<Kept> {
     found
 }
 
-/// Deletes every file of `kept`. Only files in Anvil's models folder under
-/// `root` are deleted: anything else is refused before a file goes.
+/// Moves the extras that help a model into its line: those the list names
+/// for it, and a projector named after it ("mmproj-Qwen3.5-9B-GGUF-F16.gguf"
+/// for "Qwen3.5-9B-Q4_K_M.gguf"). One that helps several stays with each.
+fn attach_extras(found: &mut Vec<Kept>, helpers: &[(PathBuf, String, bool)]) {
+    let file_name = |path: &PathBuf| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let extras: Vec<(PathBuf, u64)> = found
+        .iter()
+        .filter(|kept| kept.kind == KeptKind::Extra && kept.files.len() == 1)
+        .map(|kept| (kept.files[0].clone(), kept.bytes))
+        .collect();
+    let mut attached = Vec::new();
+    for model in found.iter_mut().filter(|kept| kept.kind == KeptKind::Model) {
+        let stem = file_name(&model.files[0]).to_lowercase();
+        for (extra, bytes) in &extras {
+            let name = file_name(extra);
+            let listed = helpers
+                .iter()
+                .find(|(path, helper, _)| *path == model.files[0] && *helper == name);
+            let named = list::is_mmproj(&name)
+                && projector_base(&name).is_some_and(|base| stem.starts_with(&base));
+            if listed.is_some() || named {
+                model.extras.push(extra.clone());
+                model.bytes += bytes;
+                model.sees |= listed.map_or(named, |(_, _, sees)| *sees);
+                attached.push(extra.clone());
+            }
+        }
+    }
+    found.retain(|kept| kept.kind != KeptKind::Extra || !attached.contains(&kept.files[0]));
+}
+
+/// "mmproj-Qwen3.5-9B-GGUF-F16.gguf" → "qwen3.5-9b-": the start of its
+/// model's file names. None for a projector that doesn't say whose it is.
+fn projector_base(name: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    let rest = lower.strip_prefix("mmproj-")?;
+    let (repo, _) = rest.split_once("-gguf")?;
+    (!repo.is_empty()).then(|| format!("{repo}-"))
+}
+
+/// The model list setup has, to know which files help which model. Only a
+/// computer has setup's runtime list.
+fn listed(root: &Path) -> Option<list::List> {
+    #[cfg(feature = "desktop")]
+    {
+        let runtimes: super::Runtimes = serde_json::from_str(include_str!("runtimes.json")).ok()?;
+        let saved = fs::read(root.join("model-list.json")).ok();
+        list::newest(saved.as_deref(), &runtimes.architectures).ok()
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = root;
+        None
+    }
+}
+
+/// Deletes every file of `kept`, and its extras that no other model in the
+/// folder uses. Only files in Anvil's models folder under `root` are
+/// deleted: anything else is refused before a file goes.
 pub fn delete_kept(root: &Path, kept: &Kept) -> Result<()> {
     let folder = fs::canonicalize(root.join("models")).context("Anvil's models folder")?;
-    for file in &kept.files {
+    let others: Vec<PathBuf> = self::kept(root)
+        .into_iter()
+        .filter(|other| other.files != kept.files)
+        .flat_map(|other| other.extras)
+        .collect();
+    let extras = kept.extras.iter().filter(|extra| !others.contains(extra));
+    let files: Vec<&PathBuf> = kept.files.iter().chain(extras).collect();
+    for file in &files {
         let parent = file
             .parent()
             .and_then(|parent| fs::canonicalize(parent).ok());
@@ -150,7 +243,7 @@ pub fn delete_kept(root: &Path, kept: &Kept) -> Result<()> {
             file.display()
         );
     }
-    for file in &kept.files {
+    for file in files {
         match fs::remove_file(file) {
             Ok(()) => {}
             // Gone already: that's what was asked.
@@ -161,6 +254,63 @@ pub fn delete_kept(root: &Path, kept: &Kept) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A model on this computer outside Anvil's folder: listed, never deleted
+/// here.
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub name: String,
+    pub path: PathBuf,
+    /// All its parts.
+    pub bytes: u64,
+    /// Who keeps it: "Ollama", "LM Studio", "Hugging Face", or "Your file".
+    pub place: &'static str,
+    pub tokens_per_second: Option<f64>,
+}
+
+/// The models setup would find outside Anvil's folder: the files your
+/// settings name, and those of Hugging Face, Ollama and LM Studio. The
+/// largest first. Reads a few MB of each, so not on the window's thread.
+#[cfg(feature = "desktop")]
+pub fn elsewhere(root: &Path, config: Option<&anvil_config::Config>) -> Vec<Found> {
+    use super::computer::{hub_caches, lm_studio, ollama_dir, on_disk};
+    let anvil = root.join("models");
+    let anvil = fs::canonicalize(&anvil).unwrap_or(anvil);
+    let speeds = speeds::measured(root);
+    let (ollama, hub, lm) = (ollama_dir(), hub_caches(), lm_studio());
+    let mut found: Vec<Found> = on_disk(root, config)
+        .into_iter()
+        .filter(|local| {
+            let real = fs::canonicalize(&local.path).unwrap_or_else(|_| local.path.clone());
+            !real.starts_with(&anvil)
+        })
+        .map(|local| {
+            let path = &local.path;
+            let place = if ollama.as_ref().is_some_and(|dir| path.starts_with(dir)) {
+                "Ollama"
+            } else if hub.iter().any(|dir| path.starts_with(dir)) {
+                "Hugging Face"
+            } else if lm.iter().any(|dir| path.starts_with(dir)) {
+                "LM Studio"
+            } else {
+                "Your file"
+            };
+            let file = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            Found {
+                tokens_per_second: file.and_then(|file| speeds.get(&file).copied()),
+                name: local.name,
+                bytes: local.bytes,
+                path: local.path,
+                place,
+            }
+        })
+        .collect();
+    found.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.name.cmp(&b.name)));
+    found
 }
 
 /// "Qwen3-30B-Q4_K_M-00002-of-00003.gguf" → ("Qwen3-30B-Q4_K_M", 2, 3).
@@ -255,9 +405,85 @@ mod tests {
             files: vec![inside.clone(), elsewhere.clone()],
             bytes: 0,
             tokens_per_second: None,
+            extras: Vec::new(),
+            sees: false,
         };
         assert!(delete_kept(dir.path(), &sneaky).is_err());
         assert!(elsewhere.is_file() && inside.is_file());
+    }
+
+    #[test]
+    fn a_projector_goes_with_its_models_and_last_of_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = dir.path().join("models");
+        fs::create_dir(&models).unwrap();
+        model(&models.join("Qwen3.5-9B-Q4_K_M.gguf"), "");
+        model(&models.join("Qwen3.5-9B-Q8_0.gguf"), "");
+        let projector = models.join("mmproj-Qwen3.5-9B-GGUF-F16.gguf");
+        model(&projector, "");
+        // Whose it is can't be told: it stays a line of its own.
+        model(&models.join("mmproj-F16.gguf"), "");
+
+        let kept = kept(dir.path());
+        let lines: Vec<_> = kept
+            .iter()
+            .map(|kept| (kept.kind, kept.extras.len(), kept.sees))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (KeptKind::Model, 1, true),
+                (KeptKind::Model, 1, true),
+                (KeptKind::Extra, 0, false),
+            ]
+        );
+        let size = |path: &Path| path.metadata().unwrap().len();
+        let q8 = kept
+            .iter()
+            .find(|k| k.files[0].ends_with("Qwen3.5-9B-Q8_0.gguf"))
+            .unwrap();
+        assert_eq!(q8.bytes, size(&q8.files[0]) + size(&projector));
+        assert!(q8.has(&projector));
+
+        // The other one still needs it.
+        delete_kept(dir.path(), q8).unwrap();
+        assert!(projector.is_file());
+        let q4 = self::kept(dir.path()).remove(0);
+        assert!(q4.files[0].ends_with("Qwen3.5-9B-Q4_K_M.gguf"));
+        delete_kept(dir.path(), &q4).unwrap();
+        assert!(!projector.exists());
+        assert!(models.join("mmproj-F16.gguf").is_file());
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn models_elsewhere_are_listed_with_who_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("setup");
+        fs::create_dir_all(root.join("models")).unwrap();
+        let ours = root.join("models/ours.gguf");
+        model(&ours, "");
+        let yours = dir.path().join("yours.gguf");
+        model(&yours, "");
+        super::super::record_speed(&root, &yours, 40, 31.0).unwrap();
+        let mut text = include_str!("defaults.toml").to_owned();
+        for (name, path) in [("mine", &yours), ("chat", &ours)] {
+            text += &format!(
+                "\n[profiles.{name}]\nbackend = \"llama-server\"\n\
+                 base_url = \"http://127.0.0.1:8080/v1\"\nmodel = \"{name}\"\n\
+                 model_path = {path:?}\n"
+            );
+        }
+        let config: anvil_config::Config = toml::from_str(&text).unwrap();
+
+        let found = elsewhere(&root, Some(&config));
+        let yours_found: Vec<_> = found.iter().filter(|found| found.path == yours).collect();
+        assert_eq!(yours_found.len(), 1);
+        assert_eq!(yours_found[0].place, "Your file");
+        assert_eq!(yours_found[0].tokens_per_second, Some(31.0));
+        assert!(yours_found[0].bytes > 0);
+        // Anvil's own are in the other list.
+        assert!(found.iter().all(|found| found.path != ours));
     }
 
     #[test]
