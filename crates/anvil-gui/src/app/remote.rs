@@ -147,6 +147,30 @@ fn wire_mode(mode: wire::Mode) -> Mode {
     }
 }
 
+/// The largest file sent to a phone to review, before and after together.
+const LARGEST_DIFF: usize = 512 << 10;
+
+fn file_diff(file: crate::changes::FileChange) -> wire::FileDiff {
+    let kind = match file.kind {
+        anvil_sandbox::ChangeKind::Added => "added",
+        anvil_sandbox::ChangeKind::Modified => "modified",
+        anvil_sandbox::ChangeKind::Deleted => "deleted",
+    };
+    let left_out = file.binary || file.old.len() + file.new.len() > LARGEST_DIFF;
+    let (before, after) = if left_out {
+        (String::new(), String::new())
+    } else {
+        (file.old, file.new)
+    };
+    wire::FileDiff {
+        path: file.path,
+        kind: kind.into(),
+        before,
+        after,
+        left_out,
+    }
+}
+
 fn status(task: &Task) -> wire::Status {
     match task.status() {
         Status::Running => wire::Status::Running,
@@ -468,6 +492,13 @@ impl App {
                 } => {
                     let _ = reply.send(self.remote_answer(chat, answer, ctx));
                 }
+                Call::Changes { chat, reply } => self.remote_changes(chat, reply),
+                Call::Apply { chat, reply } => {
+                    let _ = reply.send(self.remote_settle(chat, true));
+                }
+                Call::Discard { chat, reply } => {
+                    let _ = reply.send(self.remote_settle(chat, false));
+                }
                 Call::Stop { chat, reply } => {
                     let index = self.chat_for_phone(chat);
                     let stopped = match index.map(|index| &mut self.tasks[index]) {
@@ -523,6 +554,8 @@ impl App {
             } else {
                 Vec::new()
             },
+            // The server adds where it can be reached.
+            hosts: Vec::new(),
         }
     }
 
@@ -568,8 +601,72 @@ impl App {
             total,
             waiting,
             changed,
+            settled: task.settled,
             revision: hasher.finish(),
         }
+    }
+
+    /// What the chat changed, read from its sandbox in the background and
+    /// sent from there.
+    fn remote_changes(&self, chat: u64, reply: anvil_remote::Reply<Result<wire::Changes, String>>) {
+        let Some(task) = self.chat_for_phone(chat).map(|index| &self.tasks[index]) else {
+            let _ = reply.send(Err("That chat isn't on the computer any more.".into()));
+            return;
+        };
+        let Some(sandbox) = task.sandbox.clone().filter(|_| !task.settled) else {
+            let _ = reply.send(Ok(wire::Changes {
+                files: Vec::new(),
+                can_settle: false,
+            }));
+            return;
+        };
+        let can_settle = !task.running();
+        self.handle.spawn_blocking(move || {
+            let files = crate::changes::changed_files(&sandbox)
+                .map(|files| files.into_iter().map(file_diff).collect())
+                .map_err(|error| format!("Its changes can't be read: {error}"));
+            let _ = reply.send(files.map(|files| wire::Changes { files, can_settle }));
+        });
+    }
+
+    /// Applies or discards the chat's changes as the window's buttons do.
+    /// The window shows that chat: what happens is seen there too, and
+    /// anything it has to ask (unsaved edits) is asked there.
+    fn remote_settle(&mut self, chat: u64, apply: bool) -> Result<(), String> {
+        let index = self
+            .chat_for_phone(chat)
+            .ok_or("That chat isn't on the computer any more.")?;
+        let task = &self.tasks[index];
+        if task.settled {
+            return Err("Its changes were applied or discarded already.".into());
+        }
+        if task.sandbox.is_none() {
+            return Err("It changed nothing to apply.".into());
+        }
+        if task.running() {
+            return Err("It's still working: wait until it's done.".into());
+        }
+        if task.review.busy() {
+            return Err("Anvil is still busy with its changes: try again in a moment.".into());
+        }
+        if self.ask.is_some() || self.restore.is_some() {
+            return Err("Anvil on the computer is asking something: answer it there first.".into());
+        }
+        if !self.select_chat(index) {
+            return Err("Its project can't be opened on the computer.".into());
+        }
+        if apply {
+            self.apply();
+            if self.ask.is_some() {
+                return Err(
+                    "There are unsaved edits on the computer: answer there whether to keep them."
+                        .into(),
+                );
+            }
+        } else {
+            self.review(crate::changes::Request::Discard);
+        }
+        Ok(())
     }
 
     /// Where a phone's new chat works.

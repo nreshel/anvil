@@ -196,8 +196,10 @@ delete, Measure on the iPhone, plugin servers that stay running, and the project
 2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
    workspace, and only on one branch or by hand.
 3. **Vision** (in progress): photos in chat on both apps, with the projector file.
-4. **Remote mode's rough edges**: reconnect after the phone sleeps or changes network, find
-   the computer on the network, and review its changes on the phone.
+4. **Remote mode's rough edges** (started): the phone connects again when it changes network,
+   finds the computer by its mDNS name when its address changes, and reviews, applies or
+   discards a chat's changes. Still to do: undo a part from the phone, and Tailscale's own
+   names (MagicDNS) for when the phone isn't on the same network.
 5. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
    tuning visible and keep a hot phone or a laptop on battery responsive.
 6. **The rest of the model manager**: "update" when the list has a newer file, and "a better
