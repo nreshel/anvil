@@ -306,6 +306,11 @@ pub fn server_command(
     if let Some(file) = profile.mmproj_file.as_ref().filter(|file| file.is_file()) {
         add("--mmproj", Some(file.display().to_string()));
     }
+    // The fast cores only, where llama.cpp would use the slow ones too.
+    let cores = crate::cores::performance_cores();
+    if let Some(threads) = crate::cores::threads_argument(&server.extra_args, cores) {
+        args.extend(threads);
+    }
     args.extend(server.extra_args.split_whitespace().map(str::to_string));
     Ok((server.binary.clone(), args))
 }

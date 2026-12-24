@@ -1566,12 +1566,15 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, MobileError> {
         .map_err(|reason| MobileError::Failed(reason.clone()))
 }
 
-/// Threads for what the processor does: one core left for the app, and no
-/// more than 4. llama.cpp's threads wait for each other at every step, so one
-/// the system puts aside holds up all of them.
+/// Threads for what the processor does: its fast cores (an iPhone's two, an
+/// iPad's four), or else one core left for the app; no more than 4.
+/// llama.cpp's threads wait for each other at every step, so one on a slow
+/// core, or one the system puts aside, holds up all of them.
 fn threads() -> u32 {
     let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
-    u32::try_from(cores.saturating_sub(1).clamp(1, 4)).unwrap_or(1)
+    let fallback = u32::try_from(cores.saturating_sub(1)).unwrap_or(1);
+    let fast = anvil_setup::cores::performance_cores();
+    fast.unwrap_or(fallback).clamp(1, 4)
 }
 
 #[cfg(test)]

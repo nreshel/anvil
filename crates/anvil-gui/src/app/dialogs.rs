@@ -353,6 +353,7 @@ impl App {
             self.about_you = None;
             self.kept_models = None;
             self.kept_error = None;
+            self.elsewhere = None;
             return;
         }
         let config_path: Option<PathBuf> = self.config.as_ref().map(|(_, path)| path.clone());

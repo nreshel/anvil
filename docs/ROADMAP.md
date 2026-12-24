@@ -90,7 +90,7 @@ perplexity check of a downloaded file against its published numbers.
 
 | Item | Why | Size |
 | --- | --- | --- |
-| **Threads on hybrid CPUs**: `--threads` = performance cores only | Intel 12th gen+ and Apple chips slow down when llama.cpp also uses efficiency cores. | S |
+| **Threads on hybrid CPUs**: `--threads` = performance cores only (done, to be measured) | Intel 12th gen+ and Apple chips slow down when llama.cpp also uses efficiency cores. Done (`anvil-setup/src/cores.rs`): on macOS, iOS and Windows, llama-server gets `--threads` with the fast cores' count unless `extra_args` sets one, and the phone app uses them too; llama.cpp already does this itself on Linux. Still to do: time it with a model partly on the processor (or with experts in the file). | S |
 | **Split K/V cache types** (K in 8 bits, V in 4) | K is more sensitive than V. This needs a llama.cpp built with `GGML_CUDA_FA_ALL_QUANTS`; Anvil pins the release in `runtimes.json`, so check it there first. | S |
 | **A "Tuning" panel** in Settings → Models | Show the chosen context, cache, batch, quantization and placement, with the estimated memory for each, and let the user override them. LEARNING.md already notes this as your idea. | M |
 | **Re-tune on change** | When free memory, the GPU or the driver changes, offer to tune again instead of failing to load. Reuse `Assessment::plan` with the new numbers. | M |
@@ -163,7 +163,7 @@ Next:
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
-| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here and the profile using each, and deletes one or an unfinished download. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
+| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
 | **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
 | **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
 | **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |
@@ -200,8 +200,9 @@ model's projector file).
    discards a chat's changes. Still to do: undo a part from the phone, and Tailscale's own
    names (MagicDNS) for when the phone isn't on the same network.
 4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
-   tuning visible and keep a hot phone or a laptop on battery responsive. A hot phone, or
-   one in Low Power Mode, now replies shorter and thinks less.
+   tuning visible and keep a hot phone or a laptop on battery responsive. llama.cpp now runs
+   on the fast cores only.
+   A hot phone, or one in Low Power Mode, now replies shorter and thinks less.
 5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
    model for your computer is out".
 6. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
