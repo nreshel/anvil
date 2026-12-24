@@ -384,7 +384,9 @@ fn plain_picture(rgb: [u8; 3]) -> Picture {
     }
     let side = 64u32;
     // Each row: no filter, then its pixels.
-    let row: Vec<u8> = std::iter::once(0).chain(rgb.repeat(side as usize)).collect();
+    let row: Vec<u8> = std::iter::once(0)
+        .chain(rgb.repeat(side as usize))
+        .collect();
     let raw = row.repeat(side as usize);
     // Stored, not compressed: zlib's header, one block, its checksum.
     let mut zlib = vec![0x78, 0x01, 1];
