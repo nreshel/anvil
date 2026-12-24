@@ -2367,7 +2367,9 @@ my tools" and to run them.
 
 - Servers that need a sign-in through the browser (OAuth), and the old kind of connection (SSE).
 - A project's own `.mcp.json`, and plugins in `anvil run`.
-- Servers start again for each message. Keeping them between messages would be quicker.
+- ~~Servers start again for each message.~~ Done since: **Keep running between messages**, a
+  switch on each server's card, keeps that server up between tasks in the same folder (off by
+  default, since it takes memory; closed after 15 minutes idle). See the README's plugin section.
 
 ## How hard each model thinks (2026-12-11)
 
