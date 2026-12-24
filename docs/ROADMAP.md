@@ -160,7 +160,7 @@ Next:
 | Feature | Why | Size |
 | --- | --- | --- |
 | **Your documents** | Index a folder (notes, PDFs, mail exports) with a small embedding model and SQLite, and answer from it with sources. This is the most-asked-for feature in local assistants. | L |
-| **Voice** | **Started** on the iPhone (`ios/Anvil/Voice.swift`): talk instead of typing, and hear the answers, with iOS's own speech on the device, so there's no model to download. Still to do: the same on the desktop, with speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro); and a hands-free conversation, which sends when you stop talking and listens again after the answer. | M |
+| **Voice** | **Started**: talk instead of typing, and hear the answers. On the iPhone (`ios/Anvil/Voice.swift`) with iOS's own speech on the device, so there's no model to download. On the desktop (`anvil-gui`'s `voice` and `app/voice.rs`) a small speech model writes down what you say in Anvil's own llama.cpp, so it needs no second engine such as whisper.cpp, and the system's voices read aloud; still to be tried on a real Windows PC and Mac. Still to do: a hands-free conversation, which sends when you stop talking and listens again after the answer; and perhaps a more natural local voice (Piper or Kokoro) on Windows. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
 | **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Done since: **Update** when the list has a newer version of a downloaded file, and "a better model is out" (clearly better, by the tuner's 15-point margin, and runs here now) with **Set it up…**, both from today's list when Settings opens (`first_run/news.rs`). | S |
@@ -208,5 +208,6 @@ model's projector file).
    list has a newer file, and "a better model for your computer is out".
 6. **Developer mode quality** (started): a language server's diagnostics after edits (a
    quick check already runs) and keeping the project's prompt cached.
-7. **Voice**, then **your documents**.
+7. **Voice** (started on the iPhone and the desktop; hands-free is left), then **your
+   documents**.
 8. Android on the same mobile library; organization and learning on top of the mobile apps.

@@ -64,6 +64,8 @@ cat > "$contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Anvil writes down what you say, on this Mac. Your voice never leaves it.</string>
 </dict>
 </plist>
 PLIST

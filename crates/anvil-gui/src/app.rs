@@ -23,6 +23,7 @@ mod remote;
 mod talk;
 mod thinking;
 mod tuning;
+mod voice;
 mod web;
 mod workspace;
 
@@ -148,6 +149,8 @@ pub struct Prefs {
     pub remote: remote::Preferences,
     /// On battery, models think as little as they allow.
     pub save_battery: bool,
+    /// Which answers are read aloud by themselves.
+    aloud: voice::Aloud,
 }
 
 fn remember_by_default() -> bool {
@@ -186,6 +189,7 @@ impl Default for Prefs {
             remember: true,
             remote: Default::default(),
             save_battery: true,
+            aloud: Default::default(),
         }
     }
 }
@@ -339,6 +343,8 @@ pub struct App {
     power: Power,
     /// Phones using Anvil here.
     remote: remote::Remote,
+    /// Listening to you, and reading answers aloud.
+    voice: voice::Voice,
 }
 
 impl App {
@@ -497,6 +503,7 @@ impl App {
             server_memory,
             power: Power::watch(ctx),
             remote: remote::Remote::new(),
+            voice: voice::Voice::new(kept_models::models_root(options.demo)),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
         let project = if app.prefs.developer {
@@ -753,6 +760,10 @@ impl App {
     /// Starts a turn from the composer's text. `leave`: without the edits you
     /// haven't saved; else it asks about those first.
     fn send(&mut self, ctx: &egui::Context, leave: bool) {
+        // You're still talking: your last words belong to it.
+        if self.voice.hold() {
+            return;
+        }
         let text = self.composer.trim().to_string();
         if text.is_empty() {
             return;
@@ -827,6 +838,7 @@ impl App {
                     task.thread.items.push(Item::Note(note));
                 }
                 task.append_turn(self.current_task(), turn);
+                self.voice.sent(self.prefs.aloud, task.thread.items.len());
                 if let Some(index) = self.current {
                     self.tasks[index] = task;
                 } else {
@@ -835,6 +847,8 @@ impl App {
                 }
                 self.panel_over = false;
                 self.clear_draft();
+                // A new chat is the one you're in already.
+                self.shown = self.current;
             }
             Err(error) => self.error = Some(format!("{error:#}")),
         }
@@ -859,6 +873,7 @@ impl App {
             return;
         };
         self.prefs.mode = mode;
+        self.voice.stop_listening();
         let draft = std::mem::replace(&mut self.composer, asked);
         let files = files.unwrap_or_default();
         let attached = std::mem::replace(&mut self.attachments, files);
@@ -1294,7 +1309,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.plugins.modal_open() {
+        if self.plugins.modal_open() || self.voice.asking() {
             return;
         }
         let (palette, new_task, panel, file, save, send, escape) = ctx.input_mut(|input| {
@@ -1345,6 +1360,8 @@ impl App {
                 self.settings_open = false;
             } else if self.plugins.open {
                 self.plugins.open = false;
+            } else if self.voice.stop() {
+                // It doesn't listen or read any more.
             } else if !self.leaves_field(ctx) {
                 self.run(Command::Stop, ctx);
             }
@@ -1476,6 +1493,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
         }
         self.sync_drafts(&ctx);
+        self.poll_voice(&ctx);
         self.go_on(&ctx);
         self.closing(&ctx);
         let soon = |task: &Task| task.stopping() || task.review.unsettled();
@@ -1499,6 +1517,7 @@ impl eframe::App for App {
         self.model_setup_dialog(&ctx);
         self.github_dialog(&ctx);
         self.pairing_dialog(&ctx);
+        self.speech_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -1526,6 +1545,10 @@ impl eframe::App for App {
         // Stop the runs (their commands too), then give them a moment.
         for task in &mut self.tasks {
             task.stop();
+        }
+        // It doesn't listen or speak any more, whatever takes its time below.
+        if let Some(runtime) = &self.runtime {
+            self.voice.quit(runtime);
         }
         // The tool servers that kept running: a moment to stop by themselves.
         // Meanwhile the model's prompt is kept for next time, before `Models`

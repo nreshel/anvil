@@ -91,6 +91,26 @@ Needs Developer mode, and one of these installed:
       edit, with the error and its line, and then *no errors* after the fix.
 - [ ] Did it come on Windows, a Mac, or both? ______
 
+### A7. Voice
+
+You need a microphone, and sound.
+
+- [ ] Click the microphone by your message.
+      **You should see** a question about a 0.9 GB download. Choose **Download**. When it's
+      done, it listens by itself. A Mac first asks whether Anvil may use the microphone.
+- [ ] Say two sentences with a pause between them, and look at the box while you talk.
+      **You should see** the words come. How long after you say them: ______ s
+- [ ] Choose **Send** right after your last word, while the microphone is still on.
+      **You should see** the message go with all your words, and hear the answer.
+- [ ] While it reads, press Esc.
+      **You should** hear it stop at once.
+- [ ] Ask for an answer in another language, and click the speaker under it.
+      **You should** hear a voice for that language, if your computer has one.
+- [ ] Click the microphone and say nothing.
+      **You should see** it switch off after 10 seconds, with no words made up.
+- [ ] Do it once with a fan or music on.
+      **You should see** only what you said, or nothing much else: ______
+
 ## B. On a laptop
 
 ### B1. Thinks less on battery
@@ -160,8 +180,8 @@ What I did:
 What I saw:
 ```
 
-If a model didn't load or stopped, add the last 30 lines of its log, `anvil-llama-server.log`,
-in the system's temporary folder. The log can hold parts of your chats: read it before you
+If a model didn't load or stopped, add the last 30 lines of its log, `anvil-llama-server.log`
+(for voice, `anvil-speech-server.log`), in the system's temporary folder. The log can hold parts of your chats: read it before you
 share it.
 
 ```text

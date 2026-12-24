@@ -142,6 +142,11 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 # How much memory a program on a Mac would give back (sysinfo only has what it
 # shares with others too).
 libc = "0.2.191"
+# The microphone, for talking with Anvil. On Windows and macOS: on Linux it would
+# need ALSA's headers to build, and Anvil sets up no models there.
+cpal = "0.18.2"
+# Which language an answer is in, to read it aloud with a voice that speaks it.
+whatlang = "0.18"
 # Tests for the window: runs it headless, finds widgets by their accessibility
 # labels and clicks them; `wgpu` + `snapshot` render a frame to a PNG on request.
 egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }
