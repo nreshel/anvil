@@ -175,7 +175,7 @@ Next:
 | --- | --- | --- |
 | **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. This is a faster and more precise signal than rerunning the build. | M |
 | **Tab completion in the editor** (fill-in-the-middle) with a small coder model, loaded beside the main one when memory allows | It's the coding feature people use most. The router and the tuner already handle two models. | M |
-| **Project rules file** (`ANVIL.md`) read into every task in a project | Conventions, commands and things to avoid, the way other agents do it. | S |
+| **Project rules file** read into every task in a project | **Done**: the project's `AGENTS.md` (or `AGENTS.override.md`) is read into every task. | S |
 | **Git end to end**: a branch per task, a written commit message, and a PR through `gh` | The sandbox already uses git, so this is mostly glue. | S |
 | **Semantic code search** beside the repo map | Embeddings for "where do we handle X" in large projects. Shares its index with "Your documents". | M |
 | **Try N approaches** in parallel sandboxes (worktrees) and keep the one whose tests pass | It trades local compute for quality, which suits small models. | M |
@@ -186,9 +186,22 @@ Next:
 
 ## Suggested order
 
-1. Tuning panel + threads + model manager + live meter (small things that make the new tuning visible).
-2. Diagnostics after edits + project rules file + prompt caching (developer mode quality).
-3. Real-iPhone measurements.
-4. Vision + your documents.
-5. Android on the same mobile library.
-6. Voice, organization and learning on top of the mobile apps.
+Revised 2026-12-24. Done since the first order: the live meter, the model manager's list and
+delete, Measure on the iPhone, plugin servers that stay running, and the project rules file
+(`AGENTS.md`, read into every task).
+
+1. **Finish the real-iPhone measurements**: run Measure on 6, 8 and 12 GB phones, fold the
+   shared results into the phone defaults, and ship llama.cpp's Metal shaders built (`.metallib`)
+   so the first launch doesn't wait.
+2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
+   workspace, and only on one branch or by hand.
+3. **Vision** (in progress): photos in chat on both apps, with the projector file.
+4. **Remote mode's rough edges**: reconnect after the phone sleeps or changes network, find
+   the computer on the network, and review its changes on the phone.
+5. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
+   tuning visible and keep a hot phone or a laptop on battery responsive.
+6. **The rest of the model manager**: "update" when the list has a newer file, and "a better
+   model for your computer is out".
+7. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
+8. **Voice**, then **your documents**.
+9. Android on the same mobile library; organization and learning on top of the mobile apps.
