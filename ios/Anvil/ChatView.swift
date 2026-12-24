@@ -29,7 +29,10 @@ struct ChatView: View {
     // In parts: as one expression it's more than Swift's type checker takes.
     var body: some View {
         withFiles
-            .talks(draft: draft, line: chat.lines.last, writing: chat.replying, grows: true)
+            .talks(
+                draft: draft, line: chat.lines.last, writing: chat.replying, grows: true,
+                asks: chat.question != nil || chat.inquiry != nil
+            )
             // Each chat keeps what you typed and didn't send.
             .onChange(of: chat.chatID) { old, new in
                 library.voice.stop()
@@ -288,6 +291,10 @@ struct ChatView: View {
     private var bottom: some View {
         VStack(spacing: 6) {
             ReadingBar()
+            ConversationBar {
+                chat.stop()
+                library.voice.interrupt()
+            }
             if chat.developer && chat.mode != .chat && chat.project == nil {
                 Button("Works in Scratch · open a project", systemImage: "folder.badge.plus") {
                     showingProjects = true
@@ -440,24 +447,15 @@ struct ChatView: View {
                     .background(Anvil.text, in: Circle())
             }
             .accessibilityLabel("Stop")
+        } else if !canSend && library.voice.listening == .off && !library.voice.conversing {
+            ConverseButton {
+                typing = false
+                library.voice.converse(into: $draft) { sendDraft() }
+            }
         } else {
             let ready = canSend
             Button {
-                let sent = draft
-                library.voice.sent(after: chat.lines.last?.id)
-                draft = ""
-                chat.send(sent, files: files, photos: chat.sees ? photos : [])
-                files = []
-                photos = []
-                UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
-                // The keyboard may hand back what it was still finishing (a
-                // word it was correcting, dictation) after the box was
-                // cleared: the message is sent, so that goes too.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    if Self.leftOver(draft, after: sent) {
-                        draft = ""
-                    }
-                }
+                sendDraft()
             } label: {
                 Image(systemName: "arrow.up")
                     .font(.system(size: 15, weight: .semibold))
@@ -467,6 +465,25 @@ struct ChatView: View {
             }
             .disabled(!ready)
             .accessibilityLabel("Send")
+        }
+    }
+
+    private func sendDraft() {
+        let sent = draft
+        let heard = library.voice.conversing
+        library.voice.sent(after: chat.lines.last?.id)
+        draft = ""
+        chat.send(sent, files: files, photos: chat.sees ? photos : [], heard: heard)
+        files = []
+        photos = []
+        UserDefaults.standard.removeObject(forKey: "draft.\(chat.chatID)")
+        // The keyboard may hand back what it was still finishing (a
+        // word it was correcting, dictation) after the box was
+        // cleared: the message is sent, so that goes too.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            if Self.leftOver(draft, after: sent) {
+                draft = ""
+            }
         }
     }
 

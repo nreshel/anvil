@@ -608,7 +608,12 @@ final class ChatSession {
         details?.sees == true && (!developer || mode == .chat)
     }
 
-    func send(_ text: String, files: [Attached] = [], photos: [String] = []) {
+    /// The message was said in a conversation: its answer is heard, so it's
+    /// a short one.
+    @ObservationIgnored private var heard = false
+
+    func send(_ text: String, files: [Attached] = [], photos: [String] = [], heard: Bool = false) {
+        self.heard = heard
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let model, !replying, !text.isEmpty || !photos.isEmpty else {
             return
@@ -656,7 +661,8 @@ final class ChatSession {
             memory: memory ? Folders.anvil.path : nil,
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
             plugins: plugins.options,
-            webKey: web ? webKey : nil
+            webKey: web ? webKey : nil,
+            heard: heard
         )
         let stop = Stop()
         stopper = stop
@@ -719,7 +725,8 @@ final class ChatSession {
             plugins: plugins.options,
             auto: mode == .auto,
             webKey: web ? webKey : nil,
-            maxSteps: UInt32(max(steps, 1))
+            maxSteps: UInt32(max(steps, 1)),
+            heard: heard
         )
         let stop = Stop()
         stopper = stop

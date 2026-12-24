@@ -1,4 +1,6 @@
+import AVFoundation
 import CryptoKit
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Anvil
@@ -402,6 +404,203 @@ final class AnvilTests: XCTestCase {
         XCTAssertNil(voice.reading)
         voice.follow(now(answer))
         XCTAssertNil(voice.reading, "you stopped it")
+    }
+
+    /// A microphone without a sound: the test says what it hears.
+    private final class Told: Hearing {
+        let tell: @Sendable (Microphone.News) -> Void
+        private(set) var finished = false
+        private(set) var cancelled = false
+
+        init(_ tell: @escaping @Sendable (Microphone.News) -> Void) {
+            self.tell = tell
+        }
+
+        func finish() { finished = true }
+        func cancel() { cancelled = true }
+        func reconnect() throws {}
+    }
+
+    /// A conversation, with what the chat's screen does for it.
+    @MainActor
+    private final class Conversation {
+        let voice = Voice()
+        var draft = ""
+        var sent: [String] = []
+        var microphones: [Told] = []
+        var utterances: [AVSpeechUtterance] = []
+
+        init() {
+            voice.permission = { nil }
+            voice.switchOn = { [unowned self] _, tell in
+                let told = Told(tell)
+                self.microphones.append(told)
+                return told
+            }
+            voice.speak = { [unowned self] in self.utterances.append($0) }
+        }
+
+        func start() async {
+            let box = Binding<String>(
+                get: { MainActor.assumeIsolated { self.draft } },
+                set: { text in MainActor.assumeIsolated { self.draft = text } }
+            )
+            voice.converse(into: box) { [unowned self] in
+                self.sent.append(self.draft)
+                self.voice.sent(after: nil)
+                self.draft = ""
+            }
+            await listening(1)
+        }
+
+        /// Waits until it listens for the `times`th time.
+        func listening(_ times: Int) async {
+            await until { self.microphones.count == times && self.voice.listening == .on }
+        }
+
+        func until(_ done: () -> Bool, line: UInt = #line) async {
+            for _ in 0..<500 where !done() {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(done(), "it took too long", line: line)
+        }
+
+        /// You say this, and iOS says that was all.
+        func say(_ words: String) {
+            microphones.last?.tell(.words(words, ended: true))
+            microphones.last?.tell(.finished)
+        }
+
+        /// The answer so far.
+        func answer(_ line: ChatSession.Line, writing: Bool, asks: Bool = false) {
+            voice.follow(Voice.Now(line, writing: writing, grows: true, asks: asks))
+        }
+
+        /// All of it was heard.
+        func heardAll() {
+            for utterance in utterances {
+                voice.said(ObjectIdentifier(utterance))
+            }
+        }
+    }
+
+    /// It sends what you said, reads the answer whatever you chose, and
+    /// listens again.
+    @MainActor
+    func testAConversationGoesOnByItself() async {
+        let kept = UserDefaults.standard.string(forKey: "voice.aloud")
+        defer { UserDefaults.standard.set(kept, forKey: "voice.aloud") }
+        let talk = Conversation()
+        talk.voice.aloud = .never
+        await talk.start()
+        XCTAssertEqual(talk.voice.turn, .yours)
+        XCTAssertTrue(UIApplication.shared.isIdleTimerDisabled, "a locked phone stops it")
+        talk.say("How are you?")
+        await talk.until { talk.sent == ["How are you?"] }
+        XCTAssertEqual(talk.voice.turn, .working)
+
+        var line = ChatSession.Line(role: .assistant, text: "")
+        talk.answer(line, writing: true)
+        XCTAssertEqual(talk.voice.turn, .working, "nothing to say yet")
+        line.text = "Fine, thanks. And"
+        talk.answer(line, writing: true)
+        XCTAssertEqual(talk.voice.turn, .speaking)
+        talk.heardAll()
+        XCTAssertEqual(talk.voice.turn, .working, "it's still writing")
+        line.text = "Fine, thanks. And you?"
+        talk.answer(line, writing: false)
+        XCTAssertEqual(talk.utterances.map(\.speechString), ["Fine, thanks.", "And you?"])
+        XCTAssertEqual(talk.microphones.count, 1, "it doesn't listen while it speaks")
+        talk.heardAll()
+        await talk.listening(2)
+        XCTAssertEqual(talk.voice.turn, .yours)
+
+        // iOS gave up before you did: it listens on.
+        talk.microphones.last?.tell(.finished)
+        await talk.listening(3)
+        XCTAssertEqual(talk.sent.count, 1)
+
+        // Cut short, it's your turn.
+        talk.say("Tell me a story.")
+        await talk.until { talk.sent.count == 2 }
+        let story = ChatSession.Line(role: .assistant, text: "Once upon a time. There was")
+        talk.answer(story, writing: true)
+        XCTAssertEqual(talk.voice.turn, .speaking)
+        talk.voice.interrupt()
+        XCTAssertEqual(talk.voice.turn, .working, "it's still stopping")
+        talk.answer(story, writing: false)
+        await talk.listening(4)
+
+        // Goodbye isn't a message.
+        talk.say("Goodbye, Anvil.")
+        await talk.until { !talk.voice.conversing }
+        XCTAssertEqual(talk.sent.count, 2)
+        XCTAssertEqual(talk.draft, "")
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled)
+    }
+
+    /// What it asks takes a tap: it says so once, and goes on after.
+    @MainActor
+    func testAConversationSaysWhenItNeedsYou() async {
+        let talk = Conversation()
+        await talk.start()
+        talk.say("Remember I like tea.")
+        await talk.until { talk.sent.count == 1 }
+        var line = ChatSession.Line(role: .assistant, text: "")
+        talk.answer(line, writing: true, asks: true)
+        XCTAssertEqual(talk.voice.turn, .needsYou)
+        XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "it may wait long")
+        line.thinking = "Hm"
+        talk.answer(line, writing: true, asks: true)
+        XCTAssertEqual(talk.utterances.map(\.speechString), ["I need you at the screen."])
+        line.text = "Noted."
+        talk.answer(line, writing: false)
+        XCTAssertEqual(talk.voice.turn, .speaking)
+        talk.heardAll()
+        await talk.listening(2)
+        talk.voice.stop()
+    }
+
+    /// Typing ends it, and so does an answer that failed, or no microphone.
+    @MainActor
+    func testWhatEndsAConversation() async {
+        let typed = Conversation()
+        await typed.start()
+        typed.voice.edited("")
+        XCTAssertTrue(typed.voice.conversing)
+        typed.voice.edited("H")
+        XCTAssertFalse(typed.voice.conversing)
+        XCTAssertEqual(typed.microphones.last?.cancelled, true)
+
+        let failed = Conversation()
+        await failed.start()
+        failed.say("Hello")
+        await failed.until { failed.sent.count == 1 }
+        var line = ChatSession.Line(role: .assistant, text: "")
+        line.outcome = "failed"
+        failed.answer(line, writing: false)
+        XCTAssertFalse(failed.voice.conversing)
+
+        let deaf = Conversation()
+        deaf.voice.permission = { Voice.Problem(text: "No.", permission: true) }
+        deaf.voice.converse(into: .constant("")) {}
+        await deaf.until { deaf.voice.problem != nil }
+        XCTAssertFalse(deaf.voice.conversing)
+        XCTAssertTrue(deaf.microphones.isEmpty)
+    }
+
+    @MainActor
+    func testWhenYourTurnIsOver() {
+        XCTAssertLessThan(Voice.pause(after: "How are you?"), Voice.pause(after: "How are you"))
+        for unfinished in ["I want tea and", "Well, um.", "First,", "Let me see...", "So\u{2026}"] {
+            XCTAssertGreaterThan(Voice.pause(after: unfinished), .seconds(3), unfinished)
+        }
+        for goodbye in ["Stop.", "Goodbye, Anvil!", "bye bye"] {
+            XCTAssertTrue(Voice.isGoodbye(goodbye), goodbye)
+        }
+        for message in ["Stop the music", "Anvil", "", "How do I say goodbye?"] {
+            XCTAssertFalse(Voice.isGoodbye(message), message)
+        }
     }
 
     /// The thinking slider names its stops as the desktop does.
