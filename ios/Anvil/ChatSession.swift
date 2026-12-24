@@ -583,6 +583,23 @@ final class ChatSession {
         details?.sees == true && (!developer || mode == .chat)
     }
 
+    /// The thinking for one reply while the device is strained (hot, or in
+    /// Low Power Mode): at most "low", where a long think would take minutes.
+    /// nil: as chosen. The level you chose stays for later replies.
+    nonisolated static func easing(
+        _ chosen: String?, levels: [String], usual: String?, strained: Bool
+    ) -> String? {
+        guard strained, let low = levels.firstIndex(of: "low"),
+              let current = chosen ?? usual, let index = levels.firstIndex(of: current), index > low
+        else {
+            return nil
+        }
+        return "low"
+    }
+
+    /// Replies that thought less than you chose, and why: said at their end.
+    private var eased: [UUID: String] = [:]
+
     func send(_ text: String, files: [Attached] = [], photos: [String] = []) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let model, !replying, !text.isEmpty || !photos.isEmpty else {
@@ -618,14 +635,26 @@ final class ChatSession {
         lines.append(answer)
         save()
         let (id, chat) = (answer.id, chatID)
+        let strain = Device.strained
+        let lighter = Self.easing(
+            thinking, levels: details?.thinking ?? [], usual: details?.thinkingDefault,
+            strained: strain != nil
+        )
+        if lighter != nil, let strain {
+            eased[id] = "thought less: \(strain)"
+        }
+        let level = lighter ?? thinking
         if let working {
-            work(text, files: files, earlier: earlier, in: working, model: model, answer: id, chat: chat)
+            work(
+                text, files: files, earlier: earlier, in: working, model: model, thinking: level,
+                answer: id, chat: chat
+            )
             return
         }
         let options = ReplyOptions(
             maxTokens: nil,
             temperature: nil,
-            thinking: thinking,
+            thinking: level,
             web: web ? search : nil,
             memory: memory ? Folders.anvil.path : nil,
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
@@ -682,7 +711,7 @@ final class ChatSession {
     /// Ask and Agent: the model works in the project, as on a computer.
     private func work(
         _ task: String, files: [Attached], earlier: [ChatMessage], in folder: URL, model: Model,
-        answer id: UUID, chat: UUID
+        thinking: String?, answer id: UUID, chat: UUID
     ) {
         let options = WorkOptions(
             thinking: thinking,
@@ -772,6 +801,14 @@ final class ChatSession {
         defer { letGo() }
         replying = false
         stopper = nil
+        let why = eased.removeValue(forKey: id)
+        func finishing(_ line: inout Line) {
+            also(&line)
+            if let why, line.outcome != "failed" {
+                line.note = [line.note, why].compactMap { $0 }.filter { !$0.isEmpty }
+                    .joined(separator: ", ")
+            }
+        }
         question = nil
         inquiry = nil
         // The model may have made one, with your yes, or a new file.
@@ -787,7 +824,7 @@ final class ChatSession {
         }
         if chat == chatID, let index = lines.firstIndex(where: { $0.id == id }) {
             Self.write(result, into: &lines[index])
-            also(&lines[index])
+            finishing(&lines[index])
             if pausedAnswer == id, lines[index].outcome == "stopped" {
                 lines[index].note = lines[index].project == nil
                     ? "paused while you were away"
@@ -797,7 +834,7 @@ final class ChatSession {
         } else if var kept = SavedChat.load(chat), let index = kept.lines.firstIndex(where: { $0.id == id }) {
             // You went to another chat meanwhile: the answer goes with its own.
             Self.write(result, into: &kept.lines[index])
-            also(&kept.lines[index])
+            finishing(&kept.lines[index])
             kept.save()
         }
     }

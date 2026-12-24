@@ -25,6 +25,19 @@ final class AnvilTests: XCTestCase {
         XCTAssertFalse(found.listDate.isEmpty)
     }
 
+    /// Hot, or in Low Power Mode: a reply thinks at most "low", once. A model
+    /// without "low" (on and off only) is left as it is.
+    func testAStrainedPhoneThinksLess() {
+        let levels = ["off", "low", "medium", "high"]
+        XCTAssertEqual(ChatSession.easing("high", levels: levels, usual: nil, strained: true), "low")
+        XCTAssertEqual(ChatSession.easing(nil, levels: levels, usual: "medium", strained: true), "low")
+        XCTAssertNil(ChatSession.easing("high", levels: levels, usual: nil, strained: false))
+        XCTAssertNil(ChatSession.easing("low", levels: levels, usual: nil, strained: true))
+        XCTAssertNil(ChatSession.easing("off", levels: levels, usual: nil, strained: true))
+        XCTAssertNil(ChatSession.easing("on", levels: ["off", "on"], usual: nil, strained: true))
+        XCTAssertNil(ChatSession.easing(nil, levels: levels, usual: nil, strained: true))
+    }
+
     func testThisDeviceIsMeasured() throws {
         let device = Device.info(folder: try folder())
         XCTAssertGreaterThan(device.ram, 0)

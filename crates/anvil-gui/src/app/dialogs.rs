@@ -350,6 +350,7 @@ impl App {
         if !self.settings_open {
             // Read again next time: the assistant may have added to it, and
             // setup may have downloaded a model.
+            self.tuning = None;
             self.about_you = None;
             self.kept_models = None;
             self.kept_error = None;
@@ -445,6 +446,7 @@ impl App {
             self.kept_models_settings(ui);
             self.kept_models_error(ui);
         }
+        self.tuning_settings(ui);
         if sets_up || self.models_root.is_some() {
             ui.add_space(16.0);
         }

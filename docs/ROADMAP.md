@@ -90,14 +90,14 @@ perplexity check of a downloaded file against its published numbers.
 
 | Item | Why | Size |
 | --- | --- | --- |
-| **Threads on hybrid CPUs**: `--threads` = performance cores only | Intel 12th gen+ and Apple chips slow down when llama.cpp also uses efficiency cores. | S |
+| **Threads on hybrid CPUs**: `--threads` = performance cores only | **Done** on computers: llama-server gets the performance cores (`anvil_setup::cores`), which matters on Windows, where llama.cpp counts every core. Left: the phone, once Measure shows whether its 2 performance cores beat today's 4 threads. | S |
 | **Split K/V cache types** (K in 8 bits, V in 4) | K is more sensitive than V. This needs a llama.cpp built with `GGML_CUDA_FA_ALL_QUANTS`; Anvil pins the release in `runtimes.json`, so check it there first. | S |
-| **A "Tuning" panel** in Settings → Models | Show the chosen context, cache, batch, quantization and placement, with the estimated memory for each, and let the user override them. LEARNING.md already notes this as your idea. | M |
+| **A "Tuning" panel** in Settings → Models | **Started**: Settings → Tuning shows each model's context, cache, placement, batch, MTP, cores and estimated memory. Left: changing them there (today: Set up a model…, or anvil.toml). LEARNING.md already notes this as your idea. | M |
 | **Re-tune on change** | When free memory, the GPU or the driver changes, offer to tune again instead of failing to load. Reuse `Assessment::plan` with the new numbers. | M |
 | **Measure two candidates** instead of one | Today setup estimates speed and only measures the winner. For the top two settings, time a short reply (with `--cache-ram`, a reload is quick) and keep the faster one. | M |
 | **Expert placement on discrete GPUs** (`--n-cpu-moe N`) | `--fit` already moves experts to RAM first. Compare its choice with an explicit N on a 8–12 GB card running a 30B MoE, and add the knob only if it's faster. | S |
 | **Draft-model speculative decoding** | The same idea as MTP, for models without it: a 0.5–1.5B model from the same family drafts tokens. List entries would gain a `draft` like `mtp_file`. | M |
-| **Laptop and phone profiles** | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). | M |
+| **Laptop and phone profiles** | On battery or when hot, prefer a smaller quantization or a shorter context. Phones need this (see below). **Started**: a hot iPhone, or one in Low Power Mode, thinks at most "low" for that reply. Left: laptops on battery, and a lighter model setting. | M |
 | **Long-context quality check** | Since contexts up to 128K are now offered, add an eval task that needs something from far back in the context, run it with a Q4 cache, and adjust `Kv::loss` from the result. | S |
 
 ## Mobile: iOS and Android
@@ -200,7 +200,8 @@ model's projector file).
    discards a chat's changes. Still to do: undo a part from the phone, and Tailscale's own
    names (MagicDNS) for when the phone isn't on the same network.
 4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
-   tuning visible and keep a hot phone or a laptop on battery responsive.
+   tuning visible and keep a hot phone or a laptop on battery responsive. Started: the panel
+   (read-only), performance cores on computers, and a hot iPhone thinking less.
 5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
    model for your computer is out".
 6. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.

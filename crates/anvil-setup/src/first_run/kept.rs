@@ -314,7 +314,7 @@ pub fn elsewhere(root: &Path, config: Option<&anvil_config::Config>) -> Vec<Foun
 }
 
 /// "Qwen3-30B-Q4_K_M-00002-of-00003.gguf" → ("Qwen3-30B-Q4_K_M", 2, 3).
-fn part_of(file: &str) -> Option<(&str, u32, u32)> {
+pub(super) fn part_of(file: &str) -> Option<(&str, u32, u32)> {
     let stem = file.strip_suffix(".gguf")?;
     let (rest, count) = stem.rsplit_once("-of-")?;
     let (prefix, index) = rest.rsplit_once('-')?;

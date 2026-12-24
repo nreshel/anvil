@@ -304,6 +304,36 @@ pub(super) fn demo_with_config<'a>(project: &Path) -> Harness<'a, App> {
         .build_eframe(|cc| App::new(cc, options, runtime))
 }
 
+/// Settings → Tuning says how each model Anvil starts runs. Models in Ollama
+/// are Ollama's to tune: not there.
+#[test]
+fn tuning_says_how_each_model_runs() {
+    let project = tempfile::tempdir().unwrap();
+    let mut h = demo_with_config(project.path());
+    h.step();
+    // A file that isn't a model: the settings still show, without memory.
+    let file = project.path().join("model.gguf");
+    std::fs::write(&file, b"not a model").unwrap();
+    let (config, _) = h.state_mut().config.as_mut().unwrap();
+    config.profiles.get_mut("gpt-oss-20b").unwrap().model_path = Some(file);
+    h.state_mut().settings_open = true;
+    frames(&mut h, 4);
+    h.get_by_label_contains("Set up a model… tunes again");
+    h.get_by_label("gpt-oss-20b");
+    h.get_by_label("Its file can't be read");
+    h.get_by_label("Context: 128K tokens");
+    h.get_by_label("Cache: 8-bit");
+    h.get_by_label("Placement: All on the GPU");
+    assert!(h.query_by_label("gpt-oss-ollama").is_none());
+    let tunings = h.state().tuning.as_ref().unwrap();
+    assert_eq!(tunings.len(), 1);
+    picture(&mut h, "tuning");
+    // Read again when Settings next opens: setup may have tuned again.
+    h.state_mut().settings_open = false;
+    frames(&mut h, 2);
+    assert!(h.state().tuning.is_none());
+}
+
 #[test]
 fn the_picker_has_auto_and_every_profile() {
     let project = tempfile::tempdir().unwrap();

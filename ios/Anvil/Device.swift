@@ -49,6 +49,20 @@ enum Device {
         }
     }
 
+    /// Why a reply should cost less now, if it should: iOS slows a hot device
+    /// down, and Low Power Mode slows every one.
+    static var strained: String? {
+        let name = String(machine.prefix { $0.isLetter })
+        let device = name.isEmpty ? "iPhone" : name
+        if [.serious, .critical].contains(ProcessInfo.processInfo.thermalState) {
+            return "this \(device) is hot"
+        }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return "Low Power Mode is on"
+        }
+        return nil
+    }
+
     static func info(folder: URL) -> DeviceInfo {
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey]
         let free = try? folder.resourceValues(forKeys: keys).volumeAvailableCapacityForImportantUsage

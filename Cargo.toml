@@ -142,6 +142,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 # How much memory a program on a Mac would give back (sysinfo only has what it
 # shares with others too).
 libc = "0.2.191"
+windows-sys = "0.61"
 # Tests for the window: runs it headless, finds widgets by their accessibility
 # labels and clicks them; `wgpu` + `snapshot` render a frame to a PNG on request.
 egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }

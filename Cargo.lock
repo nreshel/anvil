@@ -506,6 +506,7 @@ dependencies = [
  "anvil-llm",
  "anvil-tools",
  "anyhow",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
@@ -516,6 +517,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

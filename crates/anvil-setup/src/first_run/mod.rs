@@ -22,6 +22,8 @@ mod speeds;
 #[cfg(test)]
 #[cfg(feature = "desktop")]
 mod tests;
+#[cfg(feature = "desktop")]
+mod tuning;
 
 use anvil_config::Profile;
 #[cfg(feature = "desktop")]
@@ -45,6 +47,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
+pub use tuning::{Tuning, gigabytes, tuning};
 pub const GIB: u64 = 1 << 30;
 
 /// Apple silicon, and phones: the GPU uses the same memory as everything else.

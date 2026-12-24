@@ -240,6 +240,23 @@ pub fn server_command(
     name: &str,
     profile: &Profile,
 ) -> Result<(PathBuf, Vec<String>), SetupError> {
+    // This crate's tests compare whole command lines: the same on every
+    // computer they run on.
+    let cores = if cfg!(test) {
+        None
+    } else {
+        crate::cores::here()
+    };
+    server_command_on(config, name, profile, cores)
+}
+
+/// `server_command` on a computer with these cores.
+fn server_command_on(
+    config: &Config,
+    name: &str,
+    profile: &Profile,
+    cores: Option<crate::cores::Cores>,
+) -> Result<(PathBuf, Vec<String>), SetupError> {
     if profile.backend != BackendKind::LlamaServer {
         return Err(SetupError::NotLlamaServer(name.to_string(), "ollama"));
     }
@@ -306,7 +323,17 @@ pub fn server_command(
     if let Some(file) = profile.mmproj_file.as_ref().filter(|file| file.is_file()) {
         add("--mmproj", Some(file.display().to_string()));
     }
-    args.extend(server.extra_args.split_whitespace().map(str::to_string));
+    let extra: Vec<String> = server
+        .extra_args
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    // The performance cores, unless [server] extra_args says how many.
+    let own = extra.iter().any(|arg| arg == "-t" || arg == "--threads");
+    if let Some(threads) = cores.and_then(|cores| cores.threads()).filter(|_| !own) {
+        add("--threads", Some(threads.to_string()));
+    }
+    args.extend(extra);
     Ok((server.binary.clone(), args))
 }
 
@@ -424,6 +451,35 @@ cache_type_k = "q8_0"
         // Deleted since: the model runs without it.
         drop(file);
         assert!(!line(&config).contains("--spec-type"));
+    }
+
+    #[test]
+    fn a_hybrid_processor_runs_the_model_on_its_performance_cores() {
+        use crate::cores::Cores;
+        let mut config = Config::from_toml(CONFIG, std::path::Path::new(".")).unwrap();
+        let line = |config: &Config, cores| {
+            let (name, profile) = config.profile(None).unwrap();
+            server_command_on(config, name, profile, cores)
+                .unwrap()
+                .1
+                .join(" ")
+        };
+        let hybrid = Some(Cores {
+            performance: 8,
+            efficiency: 4,
+        });
+        assert!(line(&config, hybrid).ends_with("--threads 8 --metrics --no-webui"));
+        // One kind of core, or none known: llama.cpp's own count.
+        let plain = Some(Cores {
+            performance: 8,
+            efficiency: 0,
+        });
+        assert!(!line(&config, plain).contains("--threads"));
+        assert!(!line(&config, None).contains("--threads"));
+        // Yours, in [server] extra_args, is the one.
+        config.server.extra_args = "-t 4".into();
+        assert!(line(&config, hybrid).ends_with(" -t 4"));
+        assert!(!line(&config, hybrid).contains("--threads"));
     }
 
     #[test]

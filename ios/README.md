@@ -44,7 +44,9 @@ What the app does, as Anvil does on a computer:
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
-  by *Thinking…*, ends it straight away.
+  by *Thinking…*, ends it straight away. While the phone is hot, or in Low Power Mode, a
+  reply thinks at most *low* (for models that have it), and says so at its end: iOS slows the
+  phone down then, and a long think would take minutes. The level you chose stays for later.
 - **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
   shows it for models that ran, and corrects its estimates for the others with it.
 - **Measure**: on the Models screen, *Measure* by a model you have loads it, reads a long

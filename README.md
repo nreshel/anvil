@@ -126,6 +126,15 @@ learn from it. While a model runs, the status bar shows its
 speed, how much came from the cache and how full the context is, with the graphics card's
 memory (NVIDIA) or, on a Mac and other computers, the RAM its llama-server holds.
 
+**Tuning**, below that, says how each model Anvil starts runs: its context, the cache's
+precision, where its layers are (all on the GPU, some, or the processor's), the prompt batch,
+how many tokens it guesses ahead, and about how much memory the model and its cache take. It
+also shows the processor's cores. On a processor with performance and efficiency cores (Apple's
+chips, Intel's 12th generation and later), llama-server runs on the performance cores only
+(`--threads`): its threads wait for each other at every step, so one on a slow core holds all
+of them up. llama.cpp already does that on a Mac and on Linux, but not on Windows. A
+`--threads` or `-t` in `[server] extra_args` wins.
+
 This is its suggestion for coding on a PC with 32 GB of RAM, a 16 GB graphics card and no model
 yet (the lines about the computer are cut off):
 

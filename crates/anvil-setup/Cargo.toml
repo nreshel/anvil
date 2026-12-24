@@ -39,6 +39,13 @@ desktop = [
     "dep:tracing-subscriber",
 ]
 
+# Telling performance cores from efficiency cores (`cores`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 # test-util: a clock that skips the waiting, so a 60-second limit is tested at once.

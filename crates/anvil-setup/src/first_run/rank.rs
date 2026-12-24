@@ -123,7 +123,7 @@ impl Kv {
 
     /// Bytes for a cache that takes `full` in 16 bits. A block of 32 numbers
     /// takes 34 bytes in 8 bits and 18 in 4, where 16 bits take 64.
-    fn bytes(self, full: u64) -> u64 {
+    pub(super) fn bytes(self, full: u64) -> u64 {
         match self {
             Self::Full => full,
             Self::Q8 => full / 64 * 34,

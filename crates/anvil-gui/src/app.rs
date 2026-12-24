@@ -21,6 +21,7 @@ mod plugins;
 mod remote;
 mod talk;
 mod thinking;
+mod tuning;
 mod web;
 mod workspace;
 
@@ -264,6 +265,8 @@ pub struct App {
     memory: Option<Memory>,
     /// It, as Settings shows it while it's open.
     about_you: Option<String>,
+    /// Settings → Models → Tuning, while Settings is open.
+    tuning: Option<tuning::Tunings>,
     /// Where setup keeps its models (`first_run::home`), on a computer that
     /// sets models up.
     models_root: Option<PathBuf>,
@@ -430,6 +433,7 @@ impl App {
             own,
             memory: Memory::home(),
             about_you: None,
+            tuning: None,
             models_root: kept_models::models_root(options.demo),
             kept_models: None,
             deleting_model: None,
