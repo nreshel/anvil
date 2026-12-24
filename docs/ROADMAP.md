@@ -160,7 +160,7 @@ Next:
 | Feature | Why | Size |
 | --- | --- | --- |
 | **Your documents** | Index a folder (notes, PDFs, mail exports) with a small embedding model and SQLite, and answer from it with sources. This is the most-asked-for feature in local assistants. | L |
-| **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
+| **Voice** | **Started** on the iPhone (`ios/Anvil/Voice.swift`): talk instead of typing, and hear the answers, with iOS's own speech on the device, so there's no model to download. Still to do: the same on the desktop, with speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro); and a hands-free conversation, which sends when you stop talking and listens again after the answer. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
 | **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here (every reply's), extra files and the profile using each, deletes one or an unfinished download, and lists the models other apps keep. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
