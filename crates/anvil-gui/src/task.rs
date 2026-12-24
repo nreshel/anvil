@@ -39,6 +39,9 @@ pub struct Turn {
     /// The files you had edited yourself, as the model was told.
     #[serde(default)]
     pub by_hand: Vec<String>,
+    /// You said it in a conversation, and hear the answer.
+    #[serde(skip)]
+    pub heard: bool,
 }
 
 #[derive(Serialize, Deserialize)]

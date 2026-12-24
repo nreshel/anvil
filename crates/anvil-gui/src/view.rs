@@ -37,6 +37,8 @@ pub struct ThreadView {
 /// What you clicked in the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Click {
+    /// Read this answer aloud, or stop.
+    Read(usize),
     Edit(usize),
     Restore(usize),
     /// Allow (true) or deny an approval; go on (true) or stop at a limit.
@@ -71,6 +73,8 @@ pub fn show(
     thread: &Thread,
     waiting: bool,
     finished_ok: bool,
+    // Answers can be read aloud, and which one is now.
+    reading: Option<Option<usize>>,
     reply: &mut String,
 ) -> Option<Click> {
     let mut click = None;
@@ -127,6 +131,17 @@ pub fn show(
                                 draw(ui, item, place, waiting, finished_ok, edited, reply)
                             {
                                 click = Some(clicked);
+                            }
+                            let written = !(thread.answering && after.is_none());
+                            if let (Item::Reply(_), Some(now), true) = (item, reading, written) {
+                                let (icon, name) = if now == Some(index) {
+                                    (Icon::Stop, "Stop reading")
+                                } else {
+                                    (Icon::Speaker, "Read aloud")
+                                };
+                                if widgets::icon_button(ui, icon, name).clicked() {
+                                    click = Some(Click::Read(index));
+                                }
                             }
                             if matches!(item, Item::User(_))
                                 && (thread.outcome.is_some() || thread.error.is_some())
@@ -1264,7 +1279,7 @@ fn end(ui: &mut Ui, text: &str, color: Color32, ok: bool) {
 
 /// A piece of a line: text as it is, or a link.
 #[derive(Debug, PartialEq, Eq)]
-enum Piece<'a> {
+pub(crate) enum Piece<'a> {
     Text(&'a str),
     Link { text: &'a str, address: &'a str },
 }
@@ -1272,7 +1287,7 @@ enum Piece<'a> {
 /// Takes the links out of a line: `[text](https://...)` and bare addresses,
 /// not those in `code`. Only web addresses: another kind could start a
 /// program.
-fn links(line: &str) -> Vec<Piece<'_>> {
+pub(crate) fn links(line: &str) -> Vec<Piece<'_>> {
     let web = |text: &str| text.starts_with("https://") || text.starts_with("http://");
     let mut pieces = Vec::new();
     // Where the text since the last link starts.
@@ -1420,13 +1435,13 @@ fn formatted(ui: &mut Ui, text: &str, size: f32, color: Color32) {
 
 /// What a line starts with, and the rest of it.
 #[derive(Debug, PartialEq, Eq)]
-struct Line<'a> {
-    mark: Mark<'a>,
-    text: &'a str,
+pub(crate) struct Line<'a> {
+    pub mark: Mark<'a>,
+    pub text: &'a str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Mark<'a> {
+pub(crate) enum Mark<'a> {
     None,
     Heading,
     Bullet,
@@ -1434,7 +1449,7 @@ enum Mark<'a> {
     Number(&'a str),
 }
 
-fn line_of(line: &str) -> Line<'_> {
+pub(crate) fn line_of(line: &str) -> Line<'_> {
     let line = line.trim();
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let (mark, text) = if let Some(heading) = line.strip_prefix('#') {
@@ -1538,7 +1553,7 @@ fn closing(text: &str) -> bool {
 }
 
 /// The text without any marks, for where it has one look anyway.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let pieces = looks(text, &mut Marks::default()).into_iter();
     pieces.map(|(_, text)| text).collect()
 }

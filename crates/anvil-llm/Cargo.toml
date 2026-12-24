@@ -7,7 +7,8 @@ edition.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-reqwest.workspace = true
+# multipart: speech goes to a model that listens as a form with a file.
+reqwest = { workspace = true, features = ["multipart"] }
 # "macros" gives us tokio::select!, to wait on the network and on cancellation at once.
 tokio = { workspace = true, features = ["macros"] }
 tokio-util.workspace = true

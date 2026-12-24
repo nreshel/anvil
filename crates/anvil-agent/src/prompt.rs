@@ -109,6 +109,12 @@ pub fn assistant_tools(names: &[&str]) -> String {
     )
 }
 
+/// After a message said in a conversation: how long an answer should be that's
+/// heard, not read.
+pub const HEARD: &str = "\n\n(The user said this out loud, and hears your answer. Answer the way \
+     you'd talk: a few short sentences, without lists, tables or code, unless they ask for more. A \
+     word that makes no sense here may have been misheard.)";
+
 /// Before the assistant answers: a tool first? See `Agent::assist`.
 pub const USE_A_TOOL: &str = "Before you answer: would one of your tools help with this message? \
      Reply with one JSON object: a call to the tool, or {\"tool\": \"answer\"} if you can answer \

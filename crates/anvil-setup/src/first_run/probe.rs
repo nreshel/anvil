@@ -450,7 +450,7 @@ async fn measured_again(scan: &Assessment) -> Result<Assessment> {
 /// is starting holds a copy of every open file until it runs, a lock a setup
 /// just let go of too: so it tries for a little while before saying another
 /// setup is running.
-async fn lock(root: &Path) -> Result<fs::File> {
+pub(super) async fn lock(root: &Path) -> Result<fs::File> {
     const TRIES: u32 = 20;
     fs::create_dir_all(root)?;
     let lock = fs::OpenOptions::new()

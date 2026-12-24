@@ -29,6 +29,9 @@ impl App {
         if self.current == self.shown {
             return false;
         }
+        // Listening writes in the composer, and reading was for the chat you
+        // left.
+        self.voice.stop();
         self.stash_draft();
         self.shown = self.current;
         let draft = match self.shown.and_then(|index| self.tasks.get_mut(index)) {
@@ -84,6 +87,9 @@ impl App {
         }
         self.stash_draft();
         let task = self.tasks.remove(index);
+        if let Some(models) = &self.models {
+            models.forget_prompts();
+        }
         // Later chats move up one.
         let moved = |at: Option<usize>| match at {
             Some(at) if at == index => None,
@@ -96,6 +102,7 @@ impl App {
         self.current = moved(self.current);
         // The composer held the deleted chat's draft: show New chat's now.
         if self.shown == Some(index) {
+            self.voice.stop();
             let draft = std::mem::take(&mut self.new_draft);
             (self.composer, self.attachments) = (draft.text, draft.files);
         }

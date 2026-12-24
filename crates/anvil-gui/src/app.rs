@@ -24,6 +24,7 @@ mod remote;
 mod talk;
 mod thinking;
 mod tuning;
+mod voice;
 mod web;
 mod workspace;
 
@@ -152,6 +153,8 @@ pub struct Prefs {
     pub remote: remote::Preferences,
     /// On battery, models think as little as they allow.
     pub save_battery: bool,
+    /// Which answers are read aloud by themselves.
+    aloud: voice::Aloud,
 }
 
 fn remember_by_default() -> bool {
@@ -191,6 +194,7 @@ impl Default for Prefs {
             documents: Vec::new(),
             remote: Default::default(),
             save_battery: true,
+            aloud: Default::default(),
         }
     }
 }
@@ -346,6 +350,8 @@ pub struct App {
     power: Power,
     /// Phones using Anvil here.
     remote: remote::Remote,
+    /// Listening to you, and reading answers aloud.
+    voice: voice::Voice,
 }
 
 impl App {
@@ -505,6 +511,7 @@ impl App {
             server_memory,
             power: Power::watch(ctx),
             remote: remote::Remote::new(),
+            voice: voice::Voice::new(kept_models::models_root(options.demo)),
         };
         if let Some(library) = app.documents.as_ref().filter(|_| !options.demo) {
             library.set_folders(&app.prefs.documents);
@@ -764,6 +771,10 @@ impl App {
     /// Starts a turn from the composer's text. `leave`: without the edits you
     /// haven't saved; else it asks about those first.
     fn send(&mut self, ctx: &egui::Context, leave: bool) {
+        // You're still talking: your last words belong to it.
+        if self.voice.hold() {
+            return;
+        }
         let text = self.composer.trim().to_string();
         if text.is_empty() {
             return;
@@ -815,6 +826,7 @@ impl App {
         let mut turn = Turn {
             files: self.attachments.clone(),
             by_hand: by_hand.unwrap_or_default(),
+            heard: self.voice.conversing(),
             ..Turn::default()
         };
         let started = if self.demo {
@@ -838,6 +850,7 @@ impl App {
                     task.thread.items.push(Item::Note(note));
                 }
                 task.append_turn(self.current_task(), turn);
+                self.voice.sent(self.prefs.aloud, task.thread.items.len());
                 if let Some(index) = self.current {
                     self.tasks[index] = task;
                 } else {
@@ -846,6 +859,8 @@ impl App {
                 }
                 self.panel_over = false;
                 self.clear_draft();
+                // A new chat is the one you're in already.
+                self.shown = self.current;
             }
             Err(error) => self.error = Some(format!("{error:#}")),
         }
@@ -870,6 +885,7 @@ impl App {
             return;
         };
         self.prefs.mode = mode;
+        self.voice.stop_listening();
         let draft = std::mem::replace(&mut self.composer, asked);
         let files = files.unwrap_or_default();
         let attached = std::mem::replace(&mut self.attachments, files);
@@ -959,6 +975,7 @@ impl App {
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let documents = self.documents.clone().filter(|_| !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
+        let heard = turn.heard;
         let run = move |events, cancel: CancellationToken| async move {
             let config = host.config();
             let failed = |error: SetupError| AgentError::Model(error.to_string());
@@ -1040,6 +1057,7 @@ impl App {
                 earlier: &context,
                 attached: &attached.text,
                 project: &source,
+                heard,
             };
             let talks = prefs.developer
                 && match prefs.mode {
@@ -1080,7 +1098,8 @@ impl App {
                 .with_running(servers)
                 .with_memory(memory)
                 .with_documents(documents)
-                .as_assistant(!prefs.developer);
+                .as_assistant(!prefs.developer)
+                .heard(heard);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
             }
@@ -1307,7 +1326,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.plugins.modal_open() {
+        if self.plugins.modal_open() || self.voice.asking() {
             return;
         }
         let (palette, new_task, panel, file, save, send, escape) = ctx.input_mut(|input| {
@@ -1358,6 +1377,8 @@ impl App {
                 self.settings_open = false;
             } else if self.plugins.open {
                 self.plugins.open = false;
+            } else if self.voice.stop() {
+                // It doesn't listen or read any more.
             } else if !self.leaves_field(ctx) {
                 self.run(Command::Stop, ctx);
             }
@@ -1486,6 +1507,13 @@ impl eframe::App for App {
         self.poll();
         self.sync_remote(ctx);
         self.serve_remote(ctx);
+        // So does a conversation. In a window you see, that's done again
+        // once it knows which chat you're in.
+        if self.voice.conversing() {
+            self.sync_drafts(ctx);
+            self.poll_voice(ctx);
+            self.go_on(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -1494,6 +1522,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
         }
         self.sync_drafts(&ctx);
+        self.poll_voice(&ctx);
         self.go_on(&ctx);
         self.closing(&ctx);
         let soon = |task: &Task| task.stopping() || task.review.unsettled();
@@ -1517,6 +1546,7 @@ impl eframe::App for App {
         self.model_setup_dialog(&ctx);
         self.github_dialog(&ctx);
         self.pairing_dialog(&ctx);
+        self.speech_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -1545,10 +1575,24 @@ impl eframe::App for App {
         for task in &mut self.tasks {
             task.stop();
         }
-        // The tool servers that kept running: a moment to stop by themselves.
+        // It doesn't listen or speak any more, whatever takes its time below.
         if let Some(runtime) = &self.runtime {
-            let wait = std::time::Duration::from_secs(3);
-            let _ = runtime.block_on(tokio::time::timeout(wait, self.servers.shut_down()));
+            self.voice.quit(runtime);
+        }
+        // The tool servers that kept running: a moment to stop by themselves.
+        // Meanwhile the model's prompt is kept for next time, before `Models`
+        // stops it.
+        if let Some(runtime) = &self.runtime {
+            let limit = |secs| std::time::Duration::from_secs(secs);
+            let stopping = tokio::time::timeout(limit(3), self.servers.shut_down());
+            let keeping = async {
+                if let Some(models) = &self.models {
+                    let _ = tokio::time::timeout(limit(8), models.keep_prompt()).await;
+                }
+            };
+            runtime.block_on(async {
+                let _ = tokio::join!(stopping, keeping);
+            });
         }
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(std::time::Duration::from_secs(2));

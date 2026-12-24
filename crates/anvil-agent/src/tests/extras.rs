@@ -907,6 +907,20 @@ async fn remembering(
 }
 
 #[tokio::test]
+async fn the_assistant_knows_you_hear_its_answer() {
+    for heard in [true, false] {
+        let project = tempfile::tempdir().unwrap();
+        let (script, requests) = script(vec![says("Around noon.")]);
+        let agent = Agent::new(script, toolbox(project.path()), settings())
+            .as_assistant(true)
+            .heard(heard);
+        let run = listen(agent, "What time is it in Delft?", requests, yes()).await;
+        let asked = run.told(0);
+        assert_eq!(asked.contains("hears your answer"), heard, "{asked}");
+    }
+}
+
+#[tokio::test]
 async fn the_assistant_answers_in_words_and_has_none_of_the_projects_tools() {
     let run = assist(None, yes(), vec![says("Around noon, I'd guess.")]).await;
     assert_eq!(

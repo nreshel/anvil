@@ -25,6 +25,7 @@ mod theme;
 mod thread;
 mod tree;
 mod view;
+mod voice;
 mod widgets;
 
 use std::path::PathBuf;

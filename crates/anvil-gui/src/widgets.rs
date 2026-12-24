@@ -47,6 +47,10 @@ pub enum Icon {
     Box,
     Globe,
     Gauge,
+    Microphone,
+    Speaker,
+    /// Sound: a conversation.
+    Waves,
 }
 
 /// Draws `icon` inside `rect` (a square), in `color`.
@@ -256,6 +260,36 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&arc((0.5, 0.58), 0.4, 150.0, 390.0));
             line(&[(0.5, 0.6), (0.69, 0.39)]);
             dot((0.5, 0.6), 0.07);
+        }
+        Icon::Microphone => {
+            let body = Rect::from_min_max(at((0.36, 0.08)), at((0.64, 0.58)));
+            painter.rect_stroke(body, size * 0.14, stroke, egui::StrokeKind::Middle);
+            line(&arc((0.5, 0.45), 0.3, 0.0, 180.0));
+            line(&[(0.5, 0.75), (0.5, 0.92)]);
+            line(&[(0.34, 0.92), (0.66, 0.92)]);
+        }
+        Icon::Speaker => {
+            closed(&[
+                (0.1, 0.38),
+                (0.26, 0.38),
+                (0.48, 0.18),
+                (0.48, 0.82),
+                (0.26, 0.62),
+                (0.1, 0.62),
+            ]);
+            line(&arc((0.5, 0.5), 0.17, -45.0, 45.0));
+            line(&arc((0.5, 0.5), 0.36, -45.0, 45.0));
+        }
+        Icon::Waves => {
+            for (x, half) in [
+                (0.1, 0.1),
+                (0.3, 0.28),
+                (0.5, 0.42),
+                (0.7, 0.22),
+                (0.9, 0.1),
+            ] {
+                line(&[(x, 0.5 - half), (x, 0.5 + half)]);
+            }
         }
         // A parcel: the copy your sandboxed chat works in.
         Icon::Box => {

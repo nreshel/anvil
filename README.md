@@ -318,6 +318,16 @@ the task's own words point to follow in a short "For this task" part. llama-serv
 shared start cached from one task to the next, so only what follows it is read again, and it
 starts with `--cache-reuse 256` to reuse matching pieces after the first difference too.
 
+That cache outlives the model being closed. When Anvil closes a llama-server model (to open
+the other one, on Close model, or with the window), it first has llama-server write what it has
+read to `~/.anvil/prompt-cache/`, and gives it back after the next load. There's one file per
+profile, up to a few GB for a long chat with a large model, and none with less than 10 GB of
+disk free. A file is only used with the same model file, settings and llama.cpp, and goes away
+after 30 days unused. It holds the words of the last chat or task, so deleting a chat deletes
+these files too. It isn't kept for a profile with a draft part (`mtp_tokens`), with `parallel`
+above 1, or, in most versions of llama.cpp, for a model that sees pictures.
+`[server] keep_prompt = false` turns it off.
+
 A failed check doesn't go back to the model as raw output. Anvil picks out the problems
 itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, `go vet`
 and Go's compiler, ruff, and the `file:line:col: error:` form of most compilers) and sends a short numbered list, each with
@@ -624,6 +634,41 @@ own default. A level you choose counts for the whole task, also where the profil
 `plan_reasoning_effort` or `fix_reasoning_effort`. Thinking counts as part of a reply, so a
 higher level than the profile's raises `reply_max_tokens` for that task: two, four or eight
 times, as far as the model's context allows.
+
+### Voice
+
+Click the microphone by your message and talk: your words appear in the box, after what's
+already there. Click it again when you're done, or just send. Your last words go with it. It
+switches off by itself after 10 seconds of silence, and typing ends it too.
+
+- **All of it stays on this computer.** Your words are written down by a small model,
+  Qwen3-ASR 0.6B, in Anvil's own llama.cpp. Anvil asks to download it the first time you talk
+  (0.9 GB). It takes about 2 GB of memory while you talk, and lets go of most of that after
+  five minutes without a word.
+- On a Mac with Apple silicon it runs on the GPU. Elsewhere it runs on the processor, so the
+  graphics card's memory stays free for your model. If the processor is too slow to keep up,
+  words appear a phrase at a time.
+- **The answer to a message you spoke is read aloud** as it's written, without its code, with
+  the voices that come with Windows or macOS. The speaker under an answer reads any answer.
+  **Settings → Voice** makes it always or never, and deletes the model.
+- Esc stops listening and reading.
+
+**To talk hands-free**, click the orange button with the sound waves, which is there while the
+box is empty. Anvil sends what you said when you stop talking, reads the answer aloud, and
+listens again. A line above the box says whose turn it is.
+
+- It waits a second and a half after a sentence, and longer after one that sounds unfinished.
+- It knows you're listening, so it answers in a few spoken sentences. Ask for more if you
+  want more.
+- **Interrupt** (or Enter) cuts an answer short, so you can talk. It doesn't listen while it
+  speaks: from loudspeakers, it would hear itself.
+- When it needs a click, to run a command for example, it says so. A yes takes your hand, not
+  your voice.
+- It ends with **End** or Esc, when you say "goodbye" or "stop" and nothing else, when you
+  type, or after 30 seconds without a word.
+
+The first time, macOS asks whether Anvil may use the microphone. On Windows it's allowed
+unless you switched it off under **Settings → Privacy & security → Microphone**.
 
 ### Web search
 
