@@ -1366,20 +1366,31 @@ fn a_setting_you_choose_is_estimated_and_saved_with_its_limits() {
     let estimate = scan.estimate(&candidate, chosen);
     assert!(estimate.fits);
     assert_eq!(estimate.place, Place::Gpu);
-    assert!(estimate.gpu > model.bytes, "{estimate:?}");
+    if UNIFIED {
+        // It's all one memory, so nothing is counted as the card's.
+        assert_eq!(estimate.gpu, 0);
+        assert!(estimate.ram > model.bytes, "{estimate:?}");
+    } else {
+        assert!(estimate.gpu > model.bytes, "{estimate:?}");
+    }
     // The model learned 32K at most, so that's the longest offered.
     assert_eq!(scan.contexts(&candidate), [32768, 16384, 8192, 4096]);
     assert!(scan.can_batch());
     assert!(!scan.can_keep_apart(&candidate));
 
-    // A longer cache than the card holds spills into RAM and goes slower.
+    // A longer cache than the card holds spills into RAM and goes slower. With
+    // one memory there's no card to spill from.
     let mut big = fixture(root);
     big.vram = 5 * GIB;
     let tight = big.estimate(&candidate, chosen);
-    assert!(
-        tight.place != Place::Gpu && tight.speed < estimate.speed,
-        "{tight:?}"
-    );
+    if UNIFIED {
+        assert_eq!((tight.place, tight.ram), (Place::Gpu, estimate.ram));
+    } else {
+        assert!(
+            tight.place != Place::Gpu && tight.speed < estimate.speed,
+            "{tight:?}"
+        );
+    }
     let smaller = Setting {
         kv: Kv::Q4,
         ..chosen
