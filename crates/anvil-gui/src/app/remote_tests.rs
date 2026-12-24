@@ -264,9 +264,10 @@ fn settings_pair_a_phone_with_a_qr_code() {
     frames(&mut harness, 3);
     assert!(harness.query_by_label("Show QR code…").is_none());
     let switch = egui::accesskit::Role::Switch;
-    harness
-        .get_by_role_and_label(switch, "Use Anvil from your phone")
-        .click();
+    let name = "Use Anvil from your phone";
+    harness.get_by_role_and_label(switch, name).scroll_to_me();
+    frames(&mut harness, 3);
+    harness.get_by_role_and_label(switch, name).click();
     frames(&mut harness, 3);
     assert!(
         harness.state().remote.server().is_some(),

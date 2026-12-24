@@ -673,6 +673,8 @@ fn a_plugins_tool_asks_until_you_say_always() {
     assert_eq!(restored.plugins.tools.len(), 1);
     h.state_mut().settings_open = true;
     frames(&mut h, 3);
+    h.get_by_label("Ask about this tool again").scroll_to_me();
+    frames(&mut h, 3);
     h.get_by_label("Ask about this tool again").click();
     frames(&mut h, 3);
     assert!(h.state().prefs.plugins.tools.is_empty());

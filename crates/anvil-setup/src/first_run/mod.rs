@@ -19,6 +19,8 @@ mod news;
 #[cfg(feature = "desktop")]
 mod probe;
 mod rank;
+#[cfg(feature = "desktop")]
+mod speech;
 mod speeds;
 #[cfg(test)]
 #[cfg(feature = "desktop")]
@@ -44,6 +46,8 @@ pub use news::Update;
 pub use probe::{ModelFailed, Verified, configure, download};
 pub use rank::{Kv, Outlook, Place, Setting};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
+pub use speech::{Listener, Speech};
 pub use speeds::{FEWEST_TOKENS, record_speed};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

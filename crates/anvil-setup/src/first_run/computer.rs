@@ -21,6 +21,21 @@ pub fn free_disk(path: &Path) -> Result<u64> {
         .context("Couldn't measure free space on the model drive")
 }
 
+/// Which of `runtimes.json`'s builds of llama.cpp runs here.
+pub(super) fn platform(gpu: bool) -> Result<String> {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => anyhow::bail!("Unsupported processor: {other}"),
+    };
+    Ok(match std::env::consts::OS {
+        "macos" if arch == "arm64" => "macos-arm64-metal".into(),
+        "macos" => "macos-x64-cpu".into(),
+        "windows" => format!("win-{arch}-{}", if gpu { "vulkan" } else { "cpu" }),
+        other => anyhow::bail!("Model setup is available on Windows and macOS ({other})"),
+    })
+}
+
 /// A graphics card, and its memory in bytes.
 #[derive(Debug, PartialEq)]
 pub(super) struct Graphics {
@@ -128,20 +143,7 @@ impl Assessment {
         let gpu = graphics();
         let ours: Runtimes = serde_json::from_str(include_str!("runtimes.json"))?;
         let list = list::current(&root, online, &ours.architectures)?;
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            other => anyhow::bail!("Unsupported processor: {other}"),
-        };
-        let platform = match std::env::consts::OS {
-            "macos" if arch == "arm64" => "macos-arm64-metal".into(),
-            "macos" => "macos-x64-cpu".into(),
-            "windows" => format!(
-                "win-{arch}-{}",
-                if gpu.is_some() { "vulkan" } else { "cpu" }
-            ),
-            other => anyhow::bail!("Model setup is available on Windows and macOS ({other})"),
-        };
+        let platform = platform(gpu.is_some())?;
 
         let mut local = on_disk(&root, config);
         for model in &mut local {

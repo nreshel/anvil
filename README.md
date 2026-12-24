@@ -606,6 +606,27 @@ own default. A level you choose counts for the whole task, also where the profil
 higher level than the profile's raises `reply_max_tokens` for that task: two, four or eight
 times, as far as the model's context allows.
 
+### Voice
+
+Click the microphone by your message and talk: your words appear in the box, after what's
+already there. Click it again when you're done, or just send. Your last words go with it. It
+switches off by itself after 10 seconds of silence, and typing ends it too.
+
+- **All of it stays on this computer.** Your words are written down by a small model,
+  Qwen3-ASR 0.6B, in Anvil's own llama.cpp. Anvil asks to download it the first time you talk
+  (0.9 GB). It takes about 2 GB of memory while you talk, and lets go of most of that after
+  five minutes without a word.
+- On a Mac with Apple silicon it runs on the GPU. Elsewhere it runs on the processor, so the
+  graphics card's memory stays free for your model. If the processor is too slow to keep up,
+  words appear a phrase at a time.
+- **The answer to a message you spoke is read aloud** as it's written, without its code, with
+  the voices that come with Windows or macOS. The speaker under an answer reads any answer.
+  **Settings → Voice** makes it always or never, and deletes the model.
+- Esc stops listening and reading.
+
+The first time, macOS asks whether Anvil may use the microphone. On Windows it's allowed
+unless you switched it off under **Settings → Privacy & security → Microphone**.
+
 ### Web search
 
 Click the globe, or use `anvil run --web`. The model then decides itself when to search and

@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 /// A program without a console window of its own.
-fn quiet(path: &Path) -> Program {
+pub(super) fn quiet(path: &Path) -> Program {
     let mut cmd = Program::new(path);
     cmd.stdin(Stdio::null());
     #[cfg(windows)]
@@ -75,7 +75,7 @@ async fn valid(path: &Path, asset: &Asset, cancel: &CancellationToken) -> Result
     .await?
 }
 
-async fn fetch(
+pub(super) async fn fetch(
     dir: &Path,
     asset: &Asset,
     cancel: &CancellationToken,
@@ -271,6 +271,43 @@ pub(super) fn build_in(text: &str) -> Option<u32> {
     number[..digits.unwrap_or(number.len())].parse().ok()
 }
 
+/// Anvil's own llama.cpp, downloaded if it isn't here yet.
+pub(super) async fn anvils_own(
+    root: &Path,
+    runtime: &Asset,
+    cancel: &CancellationToken,
+    status: &impl Fn(String),
+) -> Result<Runtime> {
+    if let Some(binary) = binary(root, runtime) {
+        return check(binary).await;
+    }
+    let archive = fetch(root, runtime, cancel, status).await?;
+    let staging = tempfile::tempdir_in(root)?;
+    let out = Command::from(utility("tar")?)
+        .kill_on_drop(true)
+        .arg("-xf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(staging.path())
+        .output()
+        .await?;
+    ensure!(
+        out.status.success(),
+        "Runtime extraction failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Checked before it moves into place, and before the far larger model.
+    let found = exe(staging.path()).context("Runtime archive is missing llama-server")?;
+    let checked = check(found)
+        .await
+        .context("The downloaded llama.cpp doesn't run on this computer")?;
+    fs::rename(staging.path(), runtime_dir(root, runtime))?;
+    Ok(Runtime {
+        path: binary(root, runtime).context("Runtime installation incomplete")?,
+        ..checked
+    })
+}
+
 pub(super) async fn prepare(
     scan: &Assessment,
     candidate: &Candidate,
@@ -290,34 +327,8 @@ pub(super) async fn prepare(
             "The installed llama.cpp doesn't have the options Anvil uses. Turn off “Use \
              installed llama.cpp” to use Anvil's own copy",
         )?
-    } else if let Some(binary) = binary(&scan.root, runtime) {
-        check(binary).await?
     } else {
-        let archive = fetch(&scan.root, runtime, cancel, status).await?;
-        let staging = tempfile::tempdir_in(&scan.root)?;
-        let out = Command::from(utility("tar")?)
-            .kill_on_drop(true)
-            .arg("-xf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(staging.path())
-            .output()
-            .await?;
-        ensure!(
-            out.status.success(),
-            "Runtime extraction failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        // Checked before it moves into place, and before the far larger model.
-        let found = exe(staging.path()).context("Runtime archive is missing llama-server")?;
-        let checked = check(found)
-            .await
-            .context("The downloaded llama.cpp doesn't run on this computer")?;
-        fs::rename(staging.path(), runtime_dir(&scan.root, runtime))?;
-        Runtime {
-            path: binary(&scan.root, runtime).context("Runtime installation incomplete")?,
-            ..checked
-        }
+        anvils_own(&scan.root, runtime, cancel, status).await?
     };
     let local = match candidate {
         Candidate::Existing(m) => m.clone(),
