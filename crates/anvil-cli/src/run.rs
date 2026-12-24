@@ -263,6 +263,8 @@ pub async fn run(config: &Config, profile: Option<&str>, args: RunArgs) -> Resul
                 pick,
                 read_only: planned.approval == Approval::ReadOnly,
                 close: args.close_models,
+                // A task on the command line is words only.
+                images: false,
             };
             let host = Host::new(config.clone());
             open_model(config, &host, &request, &cancel, &mut printer).await?

@@ -183,6 +183,8 @@ pub(super) struct Prepared {
     pub(super) model: Local,
     /// The file that guesses ahead for the model, if it's one of its own.
     pub(super) mtp_file: Option<PathBuf>,
+    /// The file that lets it see pictures, if it can and that's here.
+    pub(super) mmproj_file: Option<PathBuf>,
 }
 
 /// The options that keep a server's memory in check, of those it has.
@@ -343,9 +345,22 @@ pub(super) async fn prepare(
         },
         None => None,
     };
+    let mmproj_file = match scan.mmproj_to_get(candidate) {
+        Some(asset) => match fetch(&scan.root.join("models"), asset, cancel, status).await {
+            Ok(path) => Some(path),
+            Err(error) if cancel.is_cancelled() => return Err(error),
+            // The model reads text without it.
+            Err(error) => {
+                status(format!("Going on without {}: {error:#}", asset.name));
+                None
+            }
+        },
+        None => None,
+    };
     Ok(Prepared {
         runtime: bin,
         model: local,
         mtp_file,
+        mmproj_file,
     })
 }

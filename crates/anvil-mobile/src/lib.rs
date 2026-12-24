@@ -23,8 +23,8 @@ use anvil_agent::{
 };
 use anvil_engine::{Cache, LocalEngine, Settings};
 use anvil_llm::{
-    Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, Message, Sampling,
-    Strategy, StreamEvent,
+    Backend, CancellationToken, ChatRequest, ChatResponse, FinishReason, Message, Picture,
+    Sampling, Strategy, StreamEvent,
 };
 use anvil_setup::first_run::{self, Assessment, Candidate, Kv};
 use anvil_tools::{MemoryCall, PluginCall, ToolCall, Toolbox, WebCall};
@@ -150,6 +150,10 @@ pub struct Recommendation {
     /// It failed `Model::check` here for this purpose, with this app's
     /// llama.cpp. Don't choose it by yourself: it can still be tried.
     pub failed: bool,
+    /// It can see photos with this file beside it: download it with the
+    /// model, and pass its path to `Model::load_seeing`. None: it reads text.
+    #[uniffi(default = None)]
+    pub projector: Option<Projector>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -157,6 +161,15 @@ pub struct Recommendations {
     /// The day the list was made, as 2026-12-10.
     pub list_date: String,
     pub models: Vec<Recommendation>,
+}
+
+/// The file that lets a model see, where it is or will be once downloaded.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Projector {
+    pub path: String,
+    /// What to download. None: nothing now, because it's here or there's no
+    /// room for it.
+    pub file: Option<ModelFile>,
 }
 
 /// How to run a model: from `Recommendation::settings`.
@@ -262,6 +275,19 @@ fn describe(
         judges: rating.map(|rating| rating.judges).unwrap_or_default(),
         problem: scan.problem(candidate).map(str::to_owned),
         failed: scan.failed(candidate, purpose),
+        projector: candidate.mmproj_file().map(|file| {
+            let path = folder.join(&file.name).to_string_lossy().into_owned();
+            Projector {
+                file: (scan.mmproj_to_get(candidate).is_some() && file.remaining(&folder) > 0)
+                    .then(|| ModelFile {
+                        name: file.name.clone(),
+                        url: file.url().to_owned(),
+                        bytes: file.bytes(),
+                        sha256: file.sha256().to_owned(),
+                    }),
+                path,
+            }
+        }),
     };
     match candidate {
         Candidate::Existing(model) => {
@@ -335,6 +361,8 @@ pub struct ModelDetails {
     pub thinking: Vec<String>,
     /// The level it uses when none is chosen, if known.
     pub thinking_default: Option<String>,
+    /// It can see photos: it was loaded with its projector.
+    pub sees: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -348,6 +376,23 @@ pub enum Role {
 pub struct ChatMessage {
     pub role: Role,
     pub text: String,
+    /// Photos with it, as JPEG or PNG files, for a model that sees
+    /// (`ModelDetails::sees`). A conversation with photos is answered without
+    /// memory and plugins, which read words only.
+    #[uniffi(default = [])]
+    pub pictures: Vec<Vec<u8>>,
+}
+
+impl From<ChatMessage> for Message {
+    fn from(message: ChatMessage) -> Self {
+        let pictures = message.pictures.into_iter().map(Picture::new).collect();
+        match message.role {
+            Role::System => Message::system(message.text),
+            Role::User => Message::user(message.text),
+            Role::Assistant => Message::assistant(message.text),
+        }
+        .with_pictures(pictures)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, uniffi::Record)]
@@ -624,6 +669,18 @@ impl Model {
     /// the GPU. Takes a few seconds.
     #[uniffi::constructor]
     pub fn load(path: String, settings: LoadSettings) -> Result<Arc<Self>, MobileError> {
+        Self::load_seeing(path, settings, None)
+    }
+
+    /// As `load`, with the file that lets it see photos (`Projector::path`).
+    /// That's read with the first photo, so a chat in words doesn't take its
+    /// memory.
+    #[uniffi::constructor]
+    pub fn load_seeing(
+        path: String,
+        settings: LoadSettings,
+        projector: Option<String>,
+    ) -> Result<Arc<Self>, MobileError> {
         let settings = Settings {
             ctx: settings.context,
             cache: match settings.cache_bits {
@@ -634,6 +691,7 @@ impl Model {
             // The simulator's Metal lacks what llama.cpp's GPU code needs.
             gpu_layers: cfg!(target_env = "sim").then_some(0),
             threads: Some(threads()),
+            projector: projector.map(PathBuf::from),
             ..Settings::default()
         };
         let path = PathBuf::from(path);
@@ -656,6 +714,7 @@ impl Model {
             bytes: info.bytes,
             thinking: thinking.levels,
             thinking_default: thinking.default,
+            sees: info.sees,
         }
     }
 
@@ -681,7 +740,10 @@ impl Model {
             .memory
             .clone()
             .or_else(|| plugins.map(|on| on.folder.clone()));
-        if let Some(folder) = home {
+        let pictured = conversation
+            .iter()
+            .any(|message| !message.pictures.is_empty());
+        if let Some(folder) = home.filter(|_| !pictured) {
             let folder = PathBuf::from(folder);
             let answered = runtime()?.block_on(assist(
                 engine,
@@ -694,14 +756,7 @@ impl Model {
             ))?;
             return Ok(self.finished(answered));
         }
-        let mut messages: Vec<Message> = conversation
-            .into_iter()
-            .map(|message| match message.role {
-                Role::System => Message::system(message.text),
-                Role::User => Message::user(message.text),
-                Role::Assistant => Message::assistant(message.text),
-            })
-            .collect();
+        let mut messages: Vec<Message> = conversation.into_iter().map(Message::from).collect();
         if let Some(last) = messages
             .last_mut()
             .filter(|_| !options.attachments.is_empty())
@@ -938,6 +993,7 @@ async fn assist<B: Backend + Sync>(
         Some(ChatMessage {
             role: Role::User,
             text,
+            ..
         }) => text,
         _ => {
             return Err(MobileError::Failed(
@@ -1749,6 +1805,7 @@ mod tests {
         let question = ChatMessage {
             role: Role::User,
             text: "What is the capital of France?".into(),
+            pictures: Vec::new(),
         };
         let options = ReplyOptions {
             max_tokens: Some(32),
@@ -1776,6 +1833,7 @@ mod tests {
         let question = ChatMessage {
             role: Role::User,
             text: "Count to a hundred.".into(),
+            pictures: Vec::new(),
         };
         let reply = model
             .reply(
@@ -1807,6 +1865,7 @@ mod tests {
         let question = ChatMessage {
             role: Role::User,
             text: "Write a long story about a lighthouse keeper and a storm.".into(),
+            pictures: Vec::new(),
         };
         let options = ReplyOptions {
             max_tokens: Some(64),
@@ -1855,6 +1914,7 @@ mod tests {
         let message = |role, text: &str| ChatMessage {
             role,
             text: text.into(),
+            pictures: Vec::new(),
         };
         let conversation = vec![
             message(Role::System, "Answer in one short sentence."),
@@ -1944,6 +2004,7 @@ mod tests {
         let conversation = vec![ChatMessage {
             role: Role::User,
             text: "I don't eat meat.".into(),
+            pictures: Vec::new(),
         }];
         let options = ReplyOptions {
             memory: Some(folder.to_string_lossy().into()),
@@ -2344,6 +2405,7 @@ mod tests {
         let conversation = vec![ChatMessage {
             role: Role::User,
             text: "/quiz colors".into(),
+            pictures: Vec::new(),
         }];
         let answered = runtime().unwrap().block_on(assist(
             &model,
@@ -2390,7 +2452,11 @@ mod tests {
 
     #[test]
     fn the_assistant_reads_the_newest_of_a_long_conversation() {
-        let message = |role, text: String| ChatMessage { role, text };
+        let message = |role, text: String| ChatMessage {
+            role,
+            text,
+            pictures: Vec::new(),
+        };
         let mut conversation = vec![message(Role::System, "Be brief.".into())];
         for i in 0..20 {
             conversation.push(message(
@@ -2440,6 +2506,7 @@ mod tests {
         let question = ChatMessage {
             role: Role::User,
             text: "What is 2+2?".into(),
+            pictures: Vec::new(),
         };
         let options = ReplyOptions {
             max_tokens: Some(48),
@@ -2497,6 +2564,7 @@ mod tests {
             text: "Check every whole number from 2 to 400, one by one, and tell me how \
                    many of them are prime."
                 .into(),
+            pictures: Vec::new(),
         };
         let options = ReplyOptions {
             max_tokens: Some(2048),
@@ -2521,5 +2589,53 @@ mod tests {
             "{reply:?}"
         );
         assert!(!reply.text.trim().is_empty(), "{reply:?}");
+    }
+
+    /// A photo, with memory on: the model that sees answers about it. With
+    /// ANVIL_SEEING_MODEL and ANVIL_SEEING_PROJECTOR (SmolVLM 256M and its
+    /// mmproj) and ANVIL_SEEING_PHOTO, a picture of something red.
+    #[test]
+    #[ignore = "needs ANVIL_SEEING_MODEL, ANVIL_SEEING_PROJECTOR and ANVIL_SEEING_PHOTO"]
+    fn a_photo_is_seen_even_with_memory_on() {
+        let (Ok(path), Ok(projector), Ok(photo)) = (
+            std::env::var("ANVIL_SEEING_MODEL"),
+            std::env::var("ANVIL_SEEING_PROJECTOR"),
+            std::env::var("ANVIL_SEEING_PHOTO"),
+        ) else {
+            return;
+        };
+        let settings = LoadSettings {
+            context: 4096,
+            cache_bits: 8,
+        };
+        let blind = Model::load(path.clone(), settings).unwrap();
+        assert!(!blind.details().sees);
+        drop(blind);
+        let model = Model::load_seeing(path, settings, Some(projector)).unwrap();
+        assert!(model.details().sees);
+        let folder = tempfile::tempdir().unwrap();
+        let question = ChatMessage {
+            role: Role::User,
+            text: "What colour is this picture? Answer with one word.".into(),
+            pictures: vec![std::fs::read(photo).unwrap()],
+        };
+        let options = ReplyOptions {
+            max_tokens: Some(32),
+            temperature: Some(0.0),
+            memory: Some(folder.path().to_string_lossy().into_owned()),
+            ..ReplyOptions::default()
+        };
+        let heard = Arc::new(Heard::default());
+        let reply = model
+            .reply(
+                vec![question],
+                options,
+                Box::new(Arc::clone(&heard)),
+                Stop::new(),
+            )
+            .unwrap();
+        assert!(reply.text.to_lowercase().contains("red"), "{reply:?}");
+        // Memory wasn't asked about: a photo goes straight to the model.
+        assert!(heard.1.lock().unwrap().is_empty());
     }
 }

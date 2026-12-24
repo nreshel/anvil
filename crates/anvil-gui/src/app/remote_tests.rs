@@ -69,7 +69,7 @@ async fn phone(link: String) -> Result<Seen, RemoteError> {
     }
     let listed = client.chats().await?.len();
     // A phone the window never paired.
-    let mut stranger = client.computer().clone();
+    let mut stranger = client.computer();
     stranger.key = "not-a-key".into();
     let stranger = Client::new(stranger)?.chats().await.unwrap_err();
     Ok(Seen {

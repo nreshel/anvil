@@ -33,7 +33,7 @@ use anvil_config::{Config, ConfigError, Profile, RouteConfig};
 use anvil_llm::CancellationToken;
 use anvil_sandbox::SandboxError;
 use anvil_setup::first_run::Purpose;
-use anvil_setup::route::{Pick, Request as ModelRequest, prepare};
+use anvil_setup::route::{Pick, Request as ModelRequest, prepare, sees};
 use anvil_setup::{Build, SetupError, agent_settings, client_for, tool_settings};
 use anvil_tools::Toolbox;
 use anyhow::{Context as _, Result, bail};
@@ -938,6 +938,7 @@ impl App {
                         pick,
                         read_only: prefs.mode.reads_only(),
                         close: false,
+                        images: !attached.images.is_empty(),
                     };
                     let ready = prepare(&host, config, &roles, &request, &events, &cancel)
                         .await
@@ -953,6 +954,14 @@ impl App {
                 .profile(name.as_deref())
                 .or_else(|_| config.profile(None))
                 .map_err(|error| AgentError::Model(error.to_string()))?;
+            // Its server would answer with an error that says less.
+            if !attached.images.is_empty() && sees(config, name) == Some(false) {
+                return Err(AgentError::Model(format!(
+                    "{name} can't see pictures. Set up a model that can (Settings → Models → \
+                     Set up a model…: those that can say “Sees pictures”), or send this without \
+                     the picture."
+                )));
+            }
             let mut settings =
                 task_settings(config, profile, &prefs, with.is_some()).map_err(failed)?;
             let known = offers.of(name);
@@ -1104,9 +1113,28 @@ impl App {
         }
     }
 
+    /// Shows the chat at `index`, in its project. False if its project
+    /// couldn't be opened.
+    pub(super) fn select_chat(&mut self, index: usize) -> bool {
+        if self.current == Some(index) {
+            return true;
+        }
+        let project = self.tasks[index].project.clone();
+        if self.prefs.project.as_ref() != Some(&project) {
+            self.open_project(project.clone());
+            if self.prefs.project.as_ref() != Some(&project) {
+                return false;
+            }
+        }
+        self.clear_notes();
+        self.current = Some(index);
+        self.panel_over = false;
+        true
+    }
+
     /// Applies the current chat's changes, yours included. Unsaved edits
     /// would stay out, so it asks about those first.
-    fn apply(&mut self) {
+    pub(super) fn apply(&mut self) {
         let Some(index) = self.current else {
             return;
         };
@@ -1194,7 +1222,7 @@ impl App {
     }
 
     /// Acts on the current task's changes.
-    fn review(&mut self, request: Request) {
+    pub(super) fn review(&mut self, request: Request) {
         let (handle, servers) = (self.handle.clone(), self.servers.clone());
         let Some(task) = self.current_task() else {
             return;
