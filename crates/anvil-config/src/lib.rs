@@ -247,6 +247,10 @@ pub struct Profile {
     pub mtp_tokens: Option<u32>,
     /// The file that guesses, for a model that doesn't have it built in.
     pub mtp_file: Option<PathBuf>,
+    /// The file that lets the model see pictures (its projector, `--mmproj`).
+    /// Left out: it reads text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mmproj_file: Option<PathBuf>,
     // Sampling.
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
@@ -694,6 +698,7 @@ impl Config {
                         ("ubatch_size", p.ubatch_size.is_some()),
                         ("mtp_tokens", p.mtp_tokens.is_some()),
                         ("mtp_file", p.mtp_file.is_some()),
+                        ("mmproj_file", p.mmproj_file.is_some()),
                     ];
                     for (key, is_set) in llama_only {
                         if is_set {

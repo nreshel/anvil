@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace};
@@ -453,13 +454,25 @@ impl Serialize for WireMessages<'_> {
         let mut seq = serializer.serialize_seq(Some(self.messages.len()))?;
         let mut attach = !self.images.is_empty();
         for message in self.messages {
-            if attach && message.role == crate::Role::User {
-                attach = false;
+            let first = attach && message.role == crate::Role::User;
+            if first || !message.pictures.is_empty() {
+                attach &= !first;
                 let mut parts = vec![json!({"type": "text", "text": message.content})];
-                for url in self.images {
+                let urls = message.pictures.iter().filter_map(|picture| {
+                    let mime = picture.mime()?;
+                    Some(format!(
+                        "data:{mime};base64,{}",
+                        BASE64_STANDARD.encode(picture.bytes())
+                    ))
+                });
+                let urls: Vec<_> = urls.collect();
+                let urls = if first { self.images } else { &[][..] }
+                    .iter()
+                    .chain(&urls);
+                for url in urls {
                     parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
                 }
-                seq.serialize_element(&json!({"role": "user", "content": parts}))?;
+                seq.serialize_element(&json!({"role": message.role, "content": parts}))?;
             } else {
                 seq.serialize_element(message)?;
             }
@@ -1221,4 +1234,37 @@ fn images_travel_with_the_initial_user_prompt_only() {
     assert_eq!(wire[1]["content"][0]["text"], "question");
     assert_eq!(wire[1]["content"][1]["image_url"]["url"], images[0]);
     assert_eq!(wire[2]["content"], "result");
+}
+
+#[test]
+fn a_message_s_own_pictures_travel_with_it() {
+    let png = crate::Picture::new(&b"\x89PNG\r\n\x1a\n"[..]);
+    let unknown = crate::Picture::new(&b"not a picture"[..]);
+    let messages = [
+        Message::user("look").with_pictures(vec![png.clone(), unknown]),
+        Message::assistant("a cat"),
+        Message::user("and this?").with_pictures(vec![png]),
+    ];
+    let attached = ["data:image/jpeg;base64,AAAA".to_string()];
+    let wire = serde_json::to_value(WireMessages {
+        messages: &messages,
+        images: &attached,
+    })
+    .unwrap();
+    let first = &wire[0]["content"];
+    assert_eq!(first[0]["text"], "look");
+    // What the client was given first, then the message's own; one that
+    // isn't a picture stays behind.
+    assert_eq!(first[1]["image_url"]["url"], attached[0]);
+    assert_eq!(
+        first[2]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+    assert!(first.get(3).is_none());
+    assert_eq!(wire[1]["content"], "a cat");
+    assert_eq!(wire[2]["role"], "user");
+    assert_eq!(
+        wire[2]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
 }

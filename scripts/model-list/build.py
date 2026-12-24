@@ -527,7 +527,7 @@ def sets_of(tree, kind_of):
     sets = {}
     for item in tree:
         found = kind_of(item["path"])
-        if not found or not digest_of(item) or is_mtp(item["path"]):
+        if not found or not digest_of(item) or is_mtp(item["path"]) or is_mmproj(item["path"]):
             continue
         quant, part, parts = found
         whole = re.sub(r"-\d{5}-of-\d{5}", "", item["path"])
@@ -546,6 +546,27 @@ def part_of(item):
 
 def is_mtp(path):
     return path.rsplit("/", 1)[-1].lower().startswith("mtp-")
+
+
+def is_mmproj(path):
+    return path.rsplit("/", 1)[-1].lower().startswith("mmproj")
+
+
+def mmproj_file_of(tree):
+    """The file that turns a picture into what the model reads (its projector,
+    mmproj). With it, a model that was trained on pictures can see them."""
+    found = [item for item in tree if is_mmproj(item["path"]) and item["path"].endswith(".gguf") and digest_of(item)]
+
+    def precision(item):
+        name = item["path"].rsplit("/", 1)[-1].upper()
+        # 16 bits as publishers recommend; 32 is twice the size for nothing.
+        for rank, tag in enumerate(["F16", "BF16", "Q8_0"]):
+            if re.search(rf"(^|[-_.]){tag}([-_.]|$)", name):
+                return rank
+        return 4 if "F32" in name else 3
+
+    found.sort(key=lambda item: ("/" in item["path"], precision(item), item["size"]))
+    return part_of(found[0]) if found else None
 
 
 def mtp_file_of(tree):
@@ -851,6 +872,8 @@ def describe(model, repo, scores, runnable):
     described |= {"files": files, "more_files": more_files_of(tree, parameters, files)}
     if not shape.get("mtp") and (mtp := mtp_file_of(tree)):
         described["mtp_file"] = mtp
+    if mmproj := mmproj_file_of(tree):
+        described["mmproj_file"] = mmproj
     return described, None
 
 
@@ -975,7 +998,11 @@ def main():
     versions = sum(len(model["files"]) + len(model["more_files"]) for model in models)
     experts = sum(bool(model.get("expert_share")) for model in models)
     ahead = sum(bool(model.get("mtp") or model.get("mtp_file")) for model in models)
-    print(f"{len(models)} models in {versions} versions written to {out}: {experts} mixtures of experts, {ahead} with MTP")
+    seeing = sum(bool(model.get("mmproj_file")) for model in models)
+    print(
+        f"{len(models)} models in {versions} versions written to {out}: {experts} mixtures of experts, "
+        f"{ahead} with MTP, {seeing} that see pictures"
+    )
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ mod tls;
 pub use client::Client;
 pub use pairing::{Computer, Link, PORT};
 #[cfg(feature = "server")]
-pub use server::{Call, Desk, Phone, Reply, Server};
+pub use server::{Call, Desk, Phone, Reply, Server, local_name};
 pub use tls::fingerprint;
 
 /// What went wrong, in words to show.

@@ -302,6 +302,10 @@ pub fn server_command(
         add("--spec-draft-n-max", Some(tokens.to_string()));
         add("--model-draft", file.map(|file| file.display().to_string()));
     }
+    // Deleted since, the model still reads text.
+    if let Some(file) = profile.mmproj_file.as_ref().filter(|file| file.is_file()) {
+        add("--mmproj", Some(file.display().to_string()));
+    }
     // The fast cores only, where llama.cpp would use the slow ones too.
     let cores = crate::cores::performance_cores();
     if let Some(threads) = crate::cores::threads_argument(&server.extra_args, cores) {
@@ -386,6 +390,22 @@ cache_type_k = "q8_0"
         // Settings the profile leaves out aren't passed at all.
         assert!(!line.contains("--n-gpu-layers"), "{line}");
         assert!(line.ends_with("--metrics --no-webui"), "{line}");
+    }
+
+    #[test]
+    fn a_model_sees_pictures_with_its_projector_while_the_file_is_there() {
+        let mut config = Config::from_toml(CONFIG, std::path::Path::new(".")).unwrap();
+        let line = |config: &Config| {
+            let (name, profile) = config.profile(None).unwrap();
+            server_command(config, name, profile).unwrap().1.join(" ")
+        };
+        assert!(!line(&config).contains("--mmproj"));
+        let file = tempfile::NamedTempFile::new().unwrap();
+        config.profiles.get_mut("small").unwrap().mmproj_file = Some(file.path().into());
+        assert!(line(&config).contains(&format!("--mmproj {}", file.path().display())));
+        // Deleted since: the model reads text without it.
+        drop(file);
+        assert!(!line(&config).contains("--mmproj"));
     }
 
     #[test]

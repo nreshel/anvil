@@ -81,6 +81,10 @@ on either device. The phone reaches the computer on the same network, or anywher
 [Tailscale](https://tailscale.com). The connection is HTTPS. Each phone checks the computer's
 certificate (its fingerprint was in the QR code) and has a key of its own, which
 **Forget** takes back. Anvil answers phones only while it's open. Hidden in the Dock is fine.
+When the computer's address changes, the phone still finds it on the same network: Anvil
+answers for a name of its own there (`anvil-<8 letters of its certificate>.local`, over mDNS),
+and tells the phone its addresses each time they talk. A chat's changes can be reviewed on the
+phone too, and applied or discarded; the window then shows that chat.
 
 ## Set up a model
 
@@ -482,8 +486,11 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   closing the window ask about unsaved edits first, and Anvil is told which files you
   edited since its last turn.
 - **Attachments:** use **Attach** in Files, the plus button, or drag files into Anvil. Text
-  and code attachments share a 24 KB limit. PNG, JPEG and WebP images need a vision
-  model. The combined upload limit is 16 MiB per message.
+  and code attachments share a 24 KB limit. The combined upload limit is 16 MiB per message.
+- **Pictures:** PNG, JPEG and WebP images need a model that sees. Setup's list marks those
+  (*Sees pictures*) and downloads the file that lets them see (their projector, `mmproj`)
+  with them; llama-server gets it as `--mmproj`. A task with pictures goes to whichever of
+  your two models sees them. A model you set up before this needs setting up again to see.
 - **Terminal** opens a local shell and lets you add its visible output to a draft.
   **Agent commands** shows commands run through the configured agent shell.
 - **Setup** lists what Anvil reads in the project, opens it in the same editor, and adds

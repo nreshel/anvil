@@ -107,6 +107,7 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 if-addrs = "0.14"
+mdns-sd = "0.23"
 qrcode = { version = "0.14", default-features = false }
 flate2 = "1.1"
 # Parses source code into syntax trees, fast and even with errors in the code: the

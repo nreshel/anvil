@@ -168,6 +168,8 @@ final class ChatSession {
         var text: String
         /// Yours: the files you attached to it.
         var files: [Attached] = []
+        /// Yours: the photos with it, as `Photos` keeps them.
+        var photos: [String] = []
         var thinking = ""
         /// What it did on the way: searched the web, read a file, changed one.
         var cards: [Step] = []
@@ -189,7 +191,7 @@ final class ChatSession {
         }
 
         private enum Keys: String, CodingKey {
-            case id, role, text, files, thinking, steps, cards, note, outcome, changes, reviewed, project
+            case id, role, text, files, photos, thinking, steps, cards, note, outcome, changes, reviewed, project
         }
 
         init(from decoder: Decoder) throws {
@@ -198,6 +200,7 @@ final class ChatSession {
             role = try values.decode(String.self, forKey: .role) == "user" ? .user : .assistant
             text = try values.decode(String.self, forKey: .text)
             files = try values.decodeIfPresent([Attached].self, forKey: .files) ?? []
+            photos = try values.decodeIfPresent([String].self, forKey: .photos) ?? []
             thinking = try values.decodeIfPresent(String.self, forKey: .thinking) ?? ""
             let said = try values.decodeIfPresent([String].self, forKey: .steps) ?? []
             cards = try values.decodeIfPresent([Step].self, forKey: .cards) ?? said.map(Step.init(said:))
@@ -214,6 +217,9 @@ final class ChatSession {
             try values.encode(role == .user ? "user" : "assistant", forKey: .role)
             try values.encode(text, forKey: .text)
             try values.encode(files, forKey: .files)
+            if !photos.isEmpty {
+                try values.encode(photos, forKey: .photos)
+            }
             try values.encode(thinking, forKey: .thinking)
             try values.encode(cards, forKey: .cards)
             try values.encodeIfPresent(note, forKey: .note)
@@ -556,7 +562,8 @@ final class ChatSession {
             return nil
         }
         lines.removeSubrange(index...)
-        save()
+        // Its photos go back to the box with it.
+        save(keeping: line.photos)
         return line
     }
 
@@ -565,25 +572,40 @@ final class ChatSession {
         guard !replying, let index = lines.lastIndex(where: { $0.role == .user }) else {
             return
         }
-        let (text, files) = (lines[index].text, lines[index].files)
+        let (text, files, photos) = (lines[index].text, lines[index].files, lines[index].photos)
         lines.removeSubrange(index...)
-        send(text, files: files)
+        send(text, files: files, photos: photos)
     }
 
-    func send(_ text: String, files: [Attached] = []) {
+    /// The loaded model can see photos, in Chat. Ask and Agent work from
+    /// words.
+    var sees: Bool {
+        details?.sees == true && (!developer || mode == .chat)
+    }
+
+    func send(_ text: String, files: [Attached] = [], photos: [String] = []) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let model, !replying, !text.isEmpty else {
+        guard let model, !replying, !text.isEmpty || !photos.isEmpty else {
             return
         }
         var mine = Line(role: .user, text: text)
         mine.files = files
+        mine.photos = photos
         lines.append(mine)
         if title == nil {
-            title = Self.title(of: text)
+            title = text.isEmpty ? "Photo" : Self.title(of: text)
         }
         let earlier = lines.dropLast().map { ChatMessage(role: $0.role, text: $0.text) }
+        // A model that doesn't see gets the words: it may be one you switched
+        // to after the photos.
+        let sees = sees
         let conversation = [ChatMessage(role: .system, text: instructions)]
-            + lines.map { ChatMessage(role: $0.role, text: $0.text) }
+            + lines.map { line in
+                ChatMessage(
+                    role: line.role, text: line.text,
+                    pictures: sees ? line.photos.compactMap(Photos.data) : []
+                )
+            }
         var answer = Line(role: .assistant, text: "")
         // Ask and Agent work in the open project: Scratch if there's none.
         if mode != .chat, project == nil, let scratch = try? Project.scratch() {
@@ -846,10 +868,12 @@ final class ChatSession {
         }
     }
 
-    /// Keeps the chat on screen, unless it's empty.
-    func save() {
+    /// Keeps the chat on screen, unless it's empty. Photos it no longer has
+    /// are deleted, but for `photos`.
+    func save(keeping photos: [String] = []) {
+        SavedChat.forgetPhotos(of: chatID, keeping: lines.flatMap(\.photos) + photos)
         guard !lines.isEmpty else {
-            SavedChat.delete(chatID)
+            SavedChat.delete(chatID, keeping: photos)
             return
         }
         SavedChat(id: chatID, title: title ?? "Chat", updated: Date(), lines: lines).save()
@@ -896,8 +920,19 @@ struct SavedChat: Codable, Identifiable {
         (try? Data(contentsOf: file(id))).flatMap { try? JSONDecoder().decode(SavedChat.self, from: $0) }
     }
 
-    static func delete(_ id: UUID) {
+    static func delete(_ id: UUID, keeping photos: [String] = []) {
+        forgetPhotos(of: id, keeping: photos)
         try? FileManager.default.removeItem(at: file(id))
+    }
+
+    /// The photos of the chat as it was kept, but for `photos`: after you
+    /// deleted it, or took it back to before them.
+    static func forgetPhotos(of id: UUID, keeping photos: [String]) {
+        guard let kept = load(id) else {
+            return
+        }
+        let still = Set(photos)
+        Photos.forget(kept.lines.flatMap(\.photos).filter { !still.contains($0) })
     }
 
     /// The chat as Markdown, to share.
@@ -908,6 +943,9 @@ struct SavedChat: Codable, Identifiable {
             text += "\n**\(who):**"
             if !line.files.isEmpty {
                 text += " (attached: \(line.files.map(\.name).joined(separator: ", ")))"
+            }
+            if !line.photos.isEmpty {
+                text += line.photos.count == 1 ? " (a photo)" : " (\(line.photos.count) photos)"
             }
             text += "\n\n\(line.text)\n"
         }

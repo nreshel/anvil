@@ -111,6 +111,7 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
         ubatch_size: None,
         mtp_tokens: None,
         mtp_file: None,
+        mmproj_file: None,
         temperature: None,
         top_p: None,
         reasoning_effort: None,
@@ -159,6 +160,10 @@ pub(super) fn profile(model: &Local, trial: Trial, purpose: Purpose, ram_needed:
     profile.min_free_ram_gb = Some((ram_needed as f64 / GIB as f64 * 10.0).ceil() / 10.0);
     profile
 }
+
+/// What a model's projector takes beside its file: room for llama.cpp's
+/// buffer that turns a picture into tokens.
+const SEEING: u64 = GIB / 4;
 
 /// Multi-token prediction: a few small layers guess the next tokens, and the
 /// model checks them all at once. The answers stay the same.
@@ -501,7 +506,12 @@ pub async fn configure(
         () = cancel.cancelled() => anyhow::bail!("Setup cancelled"),
     };
     let ahead = Ahead::of(&prepared);
-    let install::Prepared { runtime, model, .. } = prepared;
+    let install::Prepared {
+        runtime,
+        model,
+        mmproj_file,
+        ..
+    } = prepared;
     // A download can take an hour: measure again before loading.
     let now = measured_again(scan).await?;
     if let Some(problem) = now.problem(&Candidate::Existing(model.clone())) {
@@ -509,19 +519,33 @@ pub async fn configure(
     }
     let mut failure = String::new();
     let mut answers_wrong = false;
-    for trial in trials(&now, &model, purpose, ahead.as_ref()) {
+    // The file that lets it see pictures. If the model doesn't load with it,
+    // the same way is tried again without: it still reads text.
+    let mut sight = mmproj_file;
+    let mut sight_lost = false;
+    let trials = trials(&now, &model, purpose, ahead.as_ref());
+    let mut next = 0;
+    while let Some(&trial) = trials.get(next) {
+        next += 1;
         if answers_wrong && matches!(trial, Trial::Automatic(_)) {
             continue;
         }
-        let ram = match trial {
-            Trial::CpuOnly { .. } => ram_without_gpu(&now, &model),
-            Trial::Yours => now.least_ram(&Candidate::Existing(model.clone())),
-            Trial::Automatic(setting) => {
-                now.ram_for(model.bytes, model.about.shape.as_ref(), setting)
-            }
-        };
+        let seeing = sight.as_ref().map_or(0, |file| {
+            fs::metadata(file).map_or(0, |file| file.len()) + SEEING
+        });
+        let ram = seeing
+            + match trial {
+                Trial::CpuOnly { .. } => ram_without_gpu(&now, &model),
+                Trial::Yours => now.least_ram(&Candidate::Existing(model.clone())),
+                Trial::Automatic(setting) => {
+                    now.ram_for(model.bytes, model.about.shape.as_ref(), setting)
+                }
+            };
         // Anvil checks this before every later load, as setup just did.
-        let profile = profile(&model, trial, purpose, ram + now.reserve());
+        let mut profile = profile(&model, trial, purpose, ram + now.reserve());
+        if sight.is_some() || sight_lost {
+            profile.mmproj_file.clone_from(&sight);
+        }
         let ctx = profile.ctx_size.unwrap_or_default();
         // Your own settings may already have it, and then it isn't compared.
         let ahead = ahead
@@ -598,8 +622,13 @@ pub async fn configure(
                     .time_to_first_token
                     .map(|t| format!(" · first token in {} ms", t.as_millis()))
                     .unwrap_or_default();
+                let sees = if sight.is_some() {
+                    " · sees pictures"
+                } else {
+                    ""
+                };
                 let summary = format!(
-                    "{} passed the {} check · {ctx} token context{speed}{latency}",
+                    "{} passed the {} check · {ctx} token context{speed}{latency}{sees}",
                     model.name,
                     purpose.title().to_lowercase()
                 );
@@ -610,6 +639,14 @@ pub async fn configure(
                 });
             }
             Err(error) if error.is::<SlowLoad>() => return Err(error),
+            Err(error) if sight.is_some() => {
+                status(format!(
+                    "{} doesn't load with its picture file ({error:#}). Trying it without.",
+                    model.name
+                ));
+                (sight, sight_lost) = (None, true);
+                next -= 1;
+            }
             Err(error) => {
                 // Your own settings may have been the reason.
                 answers_wrong = trial != Trial::Yours && error.is::<WrongAnswers>();

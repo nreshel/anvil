@@ -34,8 +34,13 @@ What the app does, as Anvil does on a computer:
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.
-- **Files**: the paperclip attaches text files, code and PDFs (their text). Photos need a model
-  that sees, which the phone doesn't run yet.
+- **Files**: the paperclip attaches text files, code and PDFs (their text).
+- **Photos**: with a model that sees photos (the list says *sees photos*, such as Qwen3.5 and
+  gemma 3), + offers **Photo library** and **Take a photo**, in Chat. The model reads them on
+  the phone, as it does your words. Its projector, the file that lets it see, downloads with it,
+  and **Add photos** gets it for a model downloaded before. It loads with your first photo, so
+  chats in words don't use its memory. Photos are kept smaller (1024 pixels at most) beside
+  your chats, and go when the chat does.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
@@ -66,8 +71,11 @@ What the app does, as Anvil does on a computer:
   with the Camera app opens Anvil too (`anvil://pair`). Then the computer's models and projects
   are a tap away: the chats run there, in its sandbox, with its commands, checks and plugins.
   They're in its window too. Its approvals come to the phone (Run, Always, Deny) and you can
-  answer them on either device. The changes are reviewed on the computer. It works on the same
-  network, or over Tailscale. The pairing key stays in the keychain.
+  answer them on either device. *Review* by a chat's changes shows each file's diff, to
+  **Apply** to the project or **Discard**; undoing a part is done on the computer. It works on
+  the same network, or over Tailscale. When the computer's address changes, the app finds it
+  by its name on the local network, and when the phone changes network it connects again at
+  once. The pairing key stays in the keychain.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The
@@ -132,5 +140,5 @@ that touches the app or the crates it uses.
   which iOS doesn't allow: remote mode is for those. Nor the desktop's Auto model (an everyday
   and a coding model, one per task): a phone holds one model at a time.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
-- Reviewing remote mode's changes on the phone: they're listed, and kept or undone on the
-  computer.
+- Undoing part of remote mode's changes on the phone: they're applied or discarded whole
+  here, and taken apart on the computer.

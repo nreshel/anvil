@@ -10,6 +10,7 @@ pub mod openai;
 pub mod sse;
 pub mod structured;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -33,15 +34,60 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Pictures that come with it, for a model that sees. The wire has them
+    /// as parts of the content (`openai::WireMessages`).
+    #[serde(skip)]
+    pub pictures: Vec<Picture>,
+}
+
+/// A picture, as its file is: JPEG, PNG or WebP. Cheap to clone.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Picture(Arc<[u8]>);
+
+impl Picture {
+    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self(bytes.into())
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Its kind, from its first bytes. None: not one of those.
+    pub fn mime(&self) -> Option<&'static str> {
+        let bytes = self.bytes();
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some("image/png")
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            Some("image/jpeg")
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            Some("image/webp")
+        } else {
+            None
+        }
+    }
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({} bytes)", self.0.len())
+    }
 }
 
 impl Message {
+    /// The same message, with these pictures.
+    pub fn with_pictures(mut self, pictures: Vec<Picture>) -> Self {
+        self.pictures = pictures;
+        self
+    }
+
     /// `impl Into<String>` accepts both `&str` and `String`, so callers can write
     /// `Message::user("hi")` without `.to_string()`.
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: Role::System,
             content: content.into(),
+            pictures: Vec::new(),
         }
     }
 
@@ -49,6 +95,7 @@ impl Message {
         Self {
             role: Role::User,
             content: content.into(),
+            pictures: Vec::new(),
         }
     }
 
@@ -56,6 +103,7 @@ impl Message {
         Self {
             role: Role::Assistant,
             content: content.into(),
+            pictures: Vec::new(),
         }
     }
 }

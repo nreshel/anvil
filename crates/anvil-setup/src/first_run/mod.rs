@@ -129,6 +129,8 @@ pub struct Download {
     files: Vec<Asset>,
     /// A small extra file that makes its replies faster, if it has one.
     mtp: Option<Asset>,
+    /// The file that lets it see pictures, if it can.
+    mmproj: Option<Asset>,
     shape: gguf::Shape,
     chat: Rating,
     coding: Rating,
@@ -143,6 +145,7 @@ impl Download {
             page: model.page.clone(),
             files: files.parts.clone(),
             mtp: model.mtp.clone(),
+            mmproj: model.mmproj.clone(),
             shape: model.shape,
             chat: model.chat.clone(),
             coding: model.coding.clone(),
@@ -189,6 +192,7 @@ pub struct Local {
     settings: Option<Box<Profile>>,
     /// What the list has for it, as in `Download`.
     mtp: Option<Asset>,
+    mmproj: Option<Asset>,
     about: gguf::About,
 }
 
@@ -226,6 +230,7 @@ impl Local {
             bytes,
             settings: None,
             mtp: None,
+            mmproj: None,
         })
     }
 }
@@ -271,6 +276,17 @@ impl Candidate {
             Self::Download(m) => m.mtp.as_ref(),
         }
         .filter(|_| !self.shape().is_some_and(|shape| shape.mtp))
+    }
+    /// The file that lets it see pictures, if it can.
+    pub fn mmproj_file(&self) -> Option<&Asset> {
+        match self {
+            Self::Existing(m) => m.mmproj.as_ref(),
+            Self::Download(m) => m.mmproj.as_ref(),
+        }
+    }
+    /// True if it can see pictures, with the file the list has for it.
+    pub fn sees(&self) -> bool {
+        self.mmproj_file().is_some()
     }
     /// True if it can guess several tokens ahead (multi-token prediction).
     pub fn mtp(&self) -> bool {
@@ -516,7 +532,19 @@ impl Assessment {
             })
     }
     pub fn download_bytes(&self, c: &Candidate) -> u64 {
-        self.needed_bytes(c) + self.mtp_bytes(c)
+        self.needed_bytes(c) + self.mtp_bytes(c) + self.mmproj_bytes(c)
+    }
+    /// The file that lets it see pictures, unless the disk has no room for that
+    /// too: the model reads text without it.
+    pub fn mmproj_to_get<'a>(&self, c: &'a Candidate) -> Option<&'a Asset> {
+        let file = c.mmproj_file()?;
+        let bytes = file.remaining(&self.root.join("models"));
+        (self.disk >= self.needed_bytes(c) + bytes + GIB).then_some(file)
+    }
+    /// How much of a download that file is.
+    pub fn mmproj_bytes(&self, c: &Candidate) -> u64 {
+        self.mmproj_to_get(c)
+            .map_or(0, |file| file.remaining(&self.root.join("models")))
     }
     /// The file that makes it faster, unless the disk has no room for that too:
     /// the model runs without it. A phone's app doesn't use it.
