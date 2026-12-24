@@ -1541,6 +1541,7 @@ fn lookup_settings(sampling: Sampling, context: u32) -> anvil_agent::Settings {
         approval: Approval::ReadOnly,
         allowed_commands: Vec::new(),
         verify_command: None,
+        verify_automatic: false,
         strategy: Strategy::Schema,
         sampling,
         router: Router::default(),

@@ -172,7 +172,7 @@ Next:
 
 | Feature | Why | Size |
 | --- | --- | --- |
-| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. This is a faster and more precise signal than rerunning the build. | M |
+| **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. **Started**: without a verify command of yours, a sandboxed task checks each edit with the project's own quick check (`cargo check` sharing the project's build, `go vet`, `ruff` for errors only), and the problems go back to the model. Left: a language server kept running, for TypeScript and type-checked Python, whose checkers need the project's installed packages. | M |
 | **Tab completion in the editor** (fill-in-the-middle) with a small coder model, loaded beside the main one when memory allows | It's the coding feature people use most. The router and the tuner already handle two models. | M |
 | **Project rules file** read into every task in a project | **Done**: the project's `AGENTS.md` (or `AGENTS.override.md`) is read into every task. | S |
 | **Git end to end**: a branch per task, a written commit message, and a PR through `gh` | The sandbox already uses git, so this is mostly glue. | S |
@@ -203,6 +203,7 @@ model's projector file).
    tuning visible and keep a hot phone or a laptop on battery responsive.
 5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
    model for your computer is out".
-6. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
+6. **Developer mode quality**: a language server's diagnostics after edits (a quick check
+   already runs) and keeping the project's prompt cached.
 7. **Voice**, then **your documents**.
 8. Android on the same mobile library; organization and learning on top of the mobile apps.
