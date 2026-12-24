@@ -23,6 +23,12 @@ pub struct About {
     pub model: Option<String>,
     /// Its projects, the latest first.
     pub projects: Vec<Project>,
+    /// Where it can be reached now: its addresses on your networks, and a
+    /// name it answers to on the local network whatever its address
+    /// (`server::local_name`). The phone keeps them for when an address
+    /// changes. Empty from an older Anvil.
+    #[serde(default)]
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,10 +166,38 @@ pub struct ChatView {
     /// How many turns there are in all.
     pub total: usize,
     pub waiting: Option<Waiting>,
-    /// Files it changed, to review on the computer.
+    /// Files it changed, to review ([`Changes`]).
     pub changed: Vec<String>,
+    /// Its changes were applied or discarded: nothing is left to review.
+    #[serde(default)]
+    pub settled: bool,
     /// Changes when anything in the chat does: the phone waits for a new one.
     pub revision: u64,
+}
+
+/// What a chat changed in its sandbox, to review before it reaches the
+/// project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    pub files: Vec<FileDiff>,
+    /// Whether Apply and Discard can be done now: not while it runs, nor once
+    /// it was settled.
+    pub can_settle: bool,
+}
+
+/// One changed file: as it was, and as the chat left it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDiff {
+    /// From the project's top folder.
+    pub path: String,
+    /// "added", "modified" or "deleted".
+    pub kind: String,
+    /// Empty for an added file.
+    pub before: String,
+    /// Empty for a deleted file.
+    pub after: String,
+    /// Not text, or too large to send: only its name.
+    pub left_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
