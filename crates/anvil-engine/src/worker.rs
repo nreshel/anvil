@@ -17,6 +17,9 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
+use llama_cpp_2::mtmd::{
+    MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputChunks, MtmdInputText, mtmd_default_marker,
+};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
@@ -79,6 +82,28 @@ fn context_params(settings: &Settings) -> LlamaContextParams {
     params
 }
 
+/// The projector that lets the model see, loaded.
+fn sight(model: &LlamaModel, settings: &Settings) -> Result<MtmdContext, LlmError> {
+    let path = settings.projector.as_ref().ok_or_else(|| {
+        LlmError::Server("this model can't see pictures: it has no projector here".into())
+    })?;
+    let params = MtmdContextParams {
+        use_gpu: settings.gpu_layers != Some(0),
+        print_timings: false,
+        n_threads: settings
+            .threads
+            .and_then(|threads| i32::try_from(threads).ok())
+            .unwrap_or(MtmdContextParams::default().n_threads),
+        ..MtmdContextParams::default()
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match MtmdContext::init_from_file(&path.to_string_lossy(), model, &params) {
+        Ok(sight) if sight.support_vision() => Ok(sight),
+        Ok(_) => Err(failed(&name, "it isn't for pictures")),
+        Err(error) => Err(failed(&format!("{name} didn't load"), error)),
+    }
+}
+
 /// The thread's whole life: the context, then requests until the engine is
 /// dropped. `ready` gets the context's size, or why there is none.
 pub(crate) fn run(
@@ -107,10 +132,12 @@ pub(crate) fn run(
     let _ = ready.send(Ok(ctx.n_ctx()));
     let mut turn = Turn {
         model,
+        settings,
         template: &template,
         jinja: &jinja,
         cached: Vec::new(),
         answer_now,
+        sight: None,
     };
     while let Ok(job) = inbox.recv() {
         answer_now.reset();
@@ -150,13 +177,38 @@ fn failed(what: &str, error: impl std::fmt::Display) -> LlmError {
 /// What carries over from one request to the next.
 struct Turn<'a> {
     model: &'a LlamaModel,
+    settings: &'a Settings,
     /// llama.cpp's own, for a template MiniJinja can't run.
     template: &'a LlamaChatTemplate,
     jinja: &'a Template,
-    /// The tokens in the model's memory, from the start.
+    /// The tokens in the model's memory, from the start. A picture is a run
+    /// of `seen` tokens, one for each place it takes.
     cached: Vec<LlamaToken>,
     /// Set by a button while it thinks.
     answer_now: &'a AnswerNow,
+    /// The projector, once a picture came.
+    sight: Option<MtmdContext>,
+}
+
+/// A picture in the prompt: the places it takes there, and what llama.cpp
+/// reads for it (the picture, and any tokens its model puts around one).
+struct Seen {
+    start: usize,
+    end: usize,
+    chunks: MtmdInputChunks,
+    /// Cells of the model's memory it takes: more than its places in a model
+    /// that numbers a picture's tokens by row and column (M-RoPE).
+    cells: usize,
+}
+
+/// What stands for a picture in `Turn::cached`: never a real token, and the
+/// same for the same picture, so a conversation about it isn't read again.
+fn seen(picture: &anvil_llm::Picture) -> LlamaToken {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    picture.hash(&mut hasher);
+    let low = i32::try_from(hasher.finish() & 0x3fff_ffff).unwrap_or_default();
+    LlamaToken(-1 - low)
 }
 
 /// The reply as it's written.
@@ -194,7 +246,7 @@ impl Turn<'_> {
     fn answer(&mut self, ctx: &mut LlamaContext<'_>, job: &Job) -> Result<ChatResponse, LlmError> {
         let started = Instant::now();
         let request = &job.request;
-        let (messages, schema) = prepare(request)?;
+        let (messages, schema, pictures) = prepare(request)?;
         let effort = request.sampling.reasoning_effort.as_deref();
         let mut prompt = match self.jinja.render(&messages, effort) {
             Some(prompt) => prompt,
@@ -208,18 +260,30 @@ impl Turn<'_> {
             prompt.push_str(think::CLOSE);
         }
         let vocab = self.model.vocab();
-        let tokens = vocab.tokenize(prompt.as_bytes(), true, true);
+        let (tokens, seen) = self.tokens(&prompt, &pictures)?;
+        // What pictures take in the model's memory beyond their places.
+        let extra: usize = seen
+            .iter()
+            .map(|seen| seen.cells.saturating_sub(seen.end - seen.start))
+            .sum();
         let room = ctx.n_ctx() as usize;
-        if tokens.is_empty() || tokens.len() >= room {
+        if tokens.is_empty() || tokens.len() + extra >= room {
             return Err(LlmError::Server(format!(
                 "the conversation is {} tokens, and the model was set up for {room}",
-                tokens.len()
+                tokens.len() + extra
             )));
         }
 
         // What the model still remembers from the last request needn't be read
-        // again. At least the last token is, for what comes after it.
+        // again. At least the last token is, for what comes after it, and a
+        // picture is read whole or not at all.
         let mut kept = common_prefix(&self.cached, &tokens).min(tokens.len() - 1);
+        if let Some(cut) = seen
+            .iter()
+            .find(|seen| seen.start < kept && kept < seen.end)
+        {
+            kept = cut.start;
+        }
         let removed = u32::try_from(kept)
             .ok()
             .and_then(|from| ctx.clear_kv_cache_seq(Some(0), Some(from), None).ok());
@@ -232,29 +296,45 @@ impl Turn<'_> {
 
         let size = (ctx.n_batch() as usize).max(1);
         let mut batch = LlamaBatch::new(size, 1);
-        for (number, chunk) in tokens[kept..].chunks(size).enumerate() {
-            if job.cancel.is_cancelled() {
-                return Ok(stopped(
-                    FinishReason::Cancelled,
-                    Reply::default(),
-                    tokens.len(),
-                    kept,
-                    0,
-                    None,
-                    started,
+        let mut at = kept;
+        let mut read = true;
+        for picture in seen.iter().filter(|seen| seen.start >= kept) {
+            read = read && self.read(ctx, &mut batch, &tokens, at..picture.start, job)?;
+            if !read {
+                break;
+            }
+            at = picture.start;
+            let sight = self
+                .sight
+                .as_mut()
+                .ok_or_else(|| failed("a picture", "no projector"))?;
+            let after = picture
+                .chunks
+                .eval_chunks(sight, ctx, position_of(at)?, 0, position_of(size)?, false)
+                .map_err(|error| failed("looking at a picture failed", error))?;
+            if usize::try_from(after).ok() != Some(picture.end) {
+                return Err(failed(
+                    "looking at a picture",
+                    format!(
+                        "it took {after} places, not {}",
+                        picture.end - picture.start
+                    ),
                 ));
             }
-            batch.clear();
-            for (index, token) in chunk.iter().enumerate() {
-                let position = kept + number * size + index;
-                let last = position == tokens.len() - 1;
-                batch
-                    .add(*token, position_of(position)?, &[0], last)
-                    .map_err(|error| failed("the prompt doesn't fit a batch", error))?;
-            }
-            ctx.decode(&mut batch)
-                .map_err(|error| failed("reading the prompt failed", error))?;
-            self.cached.extend_from_slice(chunk);
+            self.cached
+                .extend_from_slice(&tokens[picture.start..picture.end]);
+            at = picture.end;
+        }
+        if !read || !self.read(ctx, &mut batch, &tokens, at..tokens.len(), job)? {
+            return Ok(stopped(
+                FinishReason::Cancelled,
+                Reply::default(),
+                tokens.len(),
+                kept,
+                0,
+                None,
+                started,
+            ));
         }
 
         let grammar = match &schema {
@@ -271,7 +351,7 @@ impl Turn<'_> {
         // and never answer. After this many tokens of thinking, or when you
         // ask, the thinking is ended for them, as llama-server does: what
         // they thought stays, and the rest of the room is for the answer.
-        let left = room - tokens.len();
+        let left = room - tokens.len() - extra;
         let budget = request
             .max_tokens
             .map_or(left / 2, |most| thinking_budget(most) as usize)
@@ -287,7 +367,7 @@ impl Turn<'_> {
             if job.cancel.is_cancelled() {
                 break FinishReason::Cancelled;
             }
-            if written >= most || position >= room {
+            if written >= most || position + extra >= room {
                 break FinishReason::Length;
             }
             let token = sampler.sample(ctx, batch.n_tokens() - 1);
@@ -316,7 +396,8 @@ impl Turn<'_> {
                     self.answer_now.reset();
                     let rest = String::from_utf8_lossy(&std::mem::take(&mut pending)).into_owned();
                     reply.take(splitter.push(&rest), job);
-                    position = self.end_thinking(ctx, &mut batch, &mut sampler, position, room)?;
+                    position =
+                        self.end_thinking(ctx, &mut batch, &mut sampler, position, room - extra)?;
                     reply.take(
                         splitter.push(&format!("{ENOUGH_THINKING}{}", think::CLOSE)),
                         job,
@@ -344,6 +425,94 @@ impl Turn<'_> {
 }
 
 impl Turn<'_> {
+    /// The prompt's tokens, with a run of `seen` tokens for each picture, and
+    /// what llama.cpp reads for those. The chat template left a marker where
+    /// each picture goes.
+    fn tokens(
+        &mut self,
+        prompt: &str,
+        pictures: &[&anvil_llm::Picture],
+    ) -> Result<(Vec<LlamaToken>, Vec<Seen>), LlmError> {
+        let vocab = self.model.vocab();
+        if pictures.is_empty() {
+            return Ok((vocab.tokenize(prompt.as_bytes(), true, true), Vec::new()));
+        }
+        if self.sight.is_none() {
+            self.sight = Some(sight(self.model, self.settings)?);
+        }
+        let sight = self
+            .sight
+            .as_ref()
+            .ok_or_else(|| failed("a picture", "no projector"))?;
+        let marker = mtmd_default_marker();
+        let texts: Vec<&str> = prompt.split(marker).collect();
+        if texts.len() != pictures.len() + 1 {
+            return Err(failed("the chat template", "it lost a picture"));
+        }
+        // The last token's logits are where the reply starts: it must be text.
+        if texts.last().is_some_and(|text| text.is_empty()) {
+            return Err(failed("the chat template", "it ends with a picture"));
+        }
+        // As llama.cpp does: the text between pictures one piece at a time.
+        let mut tokens = vocab.tokenize(texts[0].as_bytes(), true, true);
+        let mut seen = Vec::new();
+        for (picture, text) in pictures.iter().zip(&texts[1..]) {
+            let bitmap = MtmdBitmap::from_buffer(sight, picture.bytes(), false)
+                .map_err(|error| failed("a picture can't be read", error))?;
+            let only = MtmdInputText {
+                text: marker.to_owned(),
+                add_special: false,
+                parse_special: true,
+            };
+            let chunks = sight
+                .tokenize(only, &[&bitmap])
+                .map_err(|error| failed("a picture can't be read", error))?;
+            let places = usize::try_from(chunks.total_positions())
+                .map_err(|error| failed("a picture", error))?;
+            let start = tokens.len();
+            tokens.extend(std::iter::repeat_n(self::seen(picture), places));
+            seen.push(Seen {
+                start,
+                end: tokens.len(),
+                cells: chunks.total_tokens(),
+                chunks,
+            });
+            tokens.extend(vocab.tokenize(text.as_bytes(), false, true));
+        }
+        Ok((tokens, seen))
+    }
+
+    /// Reads `tokens[range]` into the model's memory, a batch at a time. The
+    /// last token of all gets its logits. False if it was stopped first.
+    fn read(
+        &mut self,
+        ctx: &mut LlamaContext<'_>,
+        batch: &mut LlamaBatch,
+        tokens: &[LlamaToken],
+        range: std::ops::Range<usize>,
+        job: &Job,
+    ) -> Result<bool, LlmError> {
+        let size = (ctx.n_batch() as usize).max(1);
+        let from = range.start;
+        for (number, chunk) in tokens[range].chunks(size).enumerate() {
+            if job.cancel.is_cancelled() {
+                return Ok(false);
+            }
+            batch.clear();
+            for (index, token) in chunk.iter().enumerate() {
+                let position = from + number * size + index;
+                let last = position == tokens.len() - 1;
+                batch
+                    .add(*token, position_of(position)?, &[0], last)
+                    .map_err(|error| failed("the prompt doesn't fit a batch", error))?;
+            }
+            ctx.decode(batch)
+                .map_err(|error| failed("reading the prompt failed", error))?;
+            self.cached.extend_from_slice(chunk);
+        }
+        Ok(!job.cancel.is_cancelled())
+    }
+
     /// Writes the end of the thinking for the model, as if it had: the
     /// next token it picks is the first of its answer. Returns the position
     /// after it.
@@ -407,9 +576,18 @@ fn stopped(
     }
 }
 
-/// The conversation as the chat template takes it, and the schema the reply
-/// must fit, if any.
-fn prepare(request: &ChatRequest) -> Result<(Vec<Said>, Option<serde_json::Value>), LlmError> {
+type Prepared<'a> = (
+    Vec<Said>,
+    Option<serde_json::Value>,
+    Vec<&'a anvil_llm::Picture>,
+);
+
+/// The conversation as the chat template takes it, the schema the reply must
+/// fit, if any, and the pictures in it, in order. A message's pictures come
+/// before its words, each as llama.cpp's marker.
+fn prepare(request: &ChatRequest) -> Result<Prepared<'_>, LlmError> {
+    let marker = mtmd_default_marker();
+    let mut pictures = Vec::new();
     let mut messages: Vec<Said> = request
         .messages
         .iter()
@@ -419,7 +597,13 @@ fn prepare(request: &ChatRequest) -> Result<(Vec<Said>, Option<serde_json::Value
                 Role::User => "user",
                 Role::Assistant => "assistant",
             };
-            (role, message.content.clone())
+            // Typed by hand, it would take a picture's place.
+            let mut content = message.content.replace(marker, "");
+            if !message.pictures.is_empty() {
+                pictures.extend(&message.pictures);
+                content = format!("{}\n{content}", marker.repeat(message.pictures.len()));
+            }
+            (role, content)
         })
         .collect();
     let schema = match &request.output {
@@ -442,7 +626,7 @@ fn prepare(request: &ChatRequest) -> Result<(Vec<Said>, Option<serde_json::Value
             Some(tools::schema(specs))
         }
     };
-    Ok((messages, schema))
+    Ok((messages, schema, pictures))
 }
 
 fn sampler(
@@ -569,7 +753,7 @@ mod tests {
             output: Output::ToolCall(vec![tool]),
             ..Default::default()
         };
-        let (messages, schema) = prepare(&request).unwrap();
+        let (messages, schema, _) = prepare(&request).unwrap();
         assert_eq!(messages.len(), 2);
         assert!(messages[0].1.starts_with("Be brief.") && messages[0].1.contains("- read:"));
         assert_eq!(schema.unwrap()["properties"]["name"]["const"], "read");
@@ -579,5 +763,29 @@ mod tests {
             ..Default::default()
         };
         assert!(prepare(&request).is_err());
+    }
+
+    #[test]
+    fn a_message_s_pictures_go_before_its_words_as_markers() {
+        let one = anvil_llm::Picture::new(&b"one"[..]);
+        let two = anvil_llm::Picture::new(&b"two"[..]);
+        let marker = mtmd_default_marker();
+        let request = ChatRequest {
+            messages: vec![
+                Message::user(format!("Look {marker}"))
+                    .with_pictures(vec![one.clone(), two.clone()]),
+                Message::assistant("Two cats."),
+            ],
+            ..Default::default()
+        };
+        let (messages, _, pictures) = prepare(&request).unwrap();
+        // A marker typed by hand isn't one.
+        assert_eq!(messages[0].1, format!("{marker}{marker}\nLook "));
+        assert_eq!(messages[1].1, "Two cats.");
+        assert_eq!(pictures, [&one, &two]);
+        // The same picture stands for itself, and never for a word.
+        assert_eq!(seen(&one), seen(&one.clone()));
+        assert_ne!(seen(&one), seen(&two));
+        assert!(seen(&one).0 < 0);
     }
 }
