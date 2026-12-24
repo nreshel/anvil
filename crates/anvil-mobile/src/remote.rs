@@ -85,6 +85,19 @@ pub struct RemoteAbout {
     /// The model it uses, if it has one: a name, or "Auto".
     pub model: Option<String>,
     pub projects: Vec<RemoteProject>,
+    /// It takes photos and files. False: its Anvil is too old, and `send`
+    /// refuses them.
+    pub attachments: bool,
+    /// Its model can't see pictures, so it refuses photos.
+    pub blind: bool,
+}
+
+/// A photo or a file to send, whole: PNG, JPEG, WebP or UTF-8 text. The
+/// computer keeps it where it chooses; `name` is what it's called there.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RemoteAttachment {
+    pub name: String,
+    pub data: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -133,6 +146,8 @@ fn mode(name: &str) -> wire::Mode {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct RemoteTurn {
     pub you: String,
+    /// The names of the files that went with it.
+    pub attached: Vec<String>,
     pub text: String,
     pub thinking: String,
     pub steps: Vec<Card>,
@@ -219,9 +234,17 @@ pub struct RemoteKept {
 }
 
 fn turn(turn: wire::Turn) -> RemoteTurn {
+    // The computer's thread says what you attached in a note each: here
+    // they're with your message.
+    let attached = &turn.attached;
+    let shown = |step: &wire::Step| {
+        let name = step.verb.strip_prefix("Attached ");
+        step.tool != "note" || !name.is_some_and(|name| attached.iter().any(|a| a == name))
+    };
     let steps = turn
         .steps
         .into_iter()
+        .filter(shown)
         .map(|step| Card {
             tool: step.tool,
             verb: step.verb,
@@ -238,6 +261,7 @@ fn turn(turn: wire::Turn) -> RemoteTurn {
         .collect();
     RemoteTurn {
         you: turn.you,
+        attached: turn.attached,
         text: turn.text,
         thinking: turn.thinking,
         steps,
@@ -318,6 +342,8 @@ impl Remote {
                     path: project.path,
                 })
                 .collect(),
+            attachments: about.attachments,
+            blind: about.blind,
         })
     }
 
@@ -337,19 +363,27 @@ impl Remote {
 
     /// Sends a message: the next turn of `chat`, or a new chat in `project`
     /// (a path from `about`). `mode`: "chat", "ask", "agent" or "auto".
-    /// Gives the chat's id.
+    /// `attachments` go with it, 16 MiB at most. Gives the chat's id.
     pub fn send(
         &self,
         chat: Option<u64>,
         text: String,
         mode_name: String,
         project: Option<String>,
+        attachments: Vec<RemoteAttachment>,
     ) -> Result<u64, MobileError> {
         let message = wire::Message {
             chat,
             text,
             mode: mode(&mode_name),
             project,
+            attachments: attachments
+                .into_iter()
+                .map(|file| wire::Attachment {
+                    name: file.name,
+                    data: file.data,
+                })
+                .collect(),
         };
         let sent = runtime()?
             .block_on(self.client.send(&message))
@@ -466,6 +500,44 @@ mod tests {
     }
 
     #[test]
+    fn what_you_attached_is_with_your_message() {
+        let note = |text: &str| wire::Step {
+            tool: "note".into(),
+            verb: text.into(),
+            rest: String::new(),
+            meta: String::new(),
+            detail: String::new(),
+            state: wire::StepState::Done,
+        };
+        let sent = wire::Turn {
+            you: "What do these say?".into(),
+            attached: vec!["notes.txt".into()],
+            text: String::new(),
+            thinking: String::new(),
+            steps: vec![
+                note("Sent from your phone"),
+                note("Attached notes.txt"),
+                note("Attached importance to it"),
+            ],
+            outcome: None,
+            note: None,
+        };
+        let said = |turn: wire::Turn| {
+            let steps = super::turn(turn).steps.into_iter();
+            steps.map(|step| step.verb).collect::<Vec<_>>()
+        };
+        assert_eq!(super::turn(sent.clone()).attached, ["notes.txt"]);
+        let left = ["Sent from your phone", "Attached importance to it"];
+        assert_eq!(said(sent.clone()), left);
+        // An older computer says it only in the note, so that stays.
+        let old = wire::Turn {
+            attached: Vec::new(),
+            ..sent
+        };
+        assert_eq!(said(old).len(), 3);
+    }
+
+    #[test]
     fn a_computer_that_isnt_there_says_so() {
         let computer = RemoteComputer {
             name: "Nowhere".into(),
@@ -477,6 +549,16 @@ mod tests {
         let remote = Remote::new(computer.clone()).unwrap();
         assert_eq!(remote.computer(), computer);
         let error = remote.chats().unwrap_err().to_string();
+        assert!(error.contains("Nowhere"), "{error}");
+        // Too much isn't even tried.
+        let file = |bytes: usize| RemoteAttachment {
+            name: "a.txt".into(),
+            data: vec![b'x'; bytes],
+        };
+        let send = |files| remote.send(None, "Hi".into(), "chat".into(), None, files);
+        let error = send(vec![file(17 << 20)]).unwrap_err().to_string();
+        assert!(error.contains("16 MiB"), "{error}");
+        let error = send(vec![file(1)]).unwrap_err().to_string();
         assert!(error.contains("Nowhere"), "{error}");
     }
 }

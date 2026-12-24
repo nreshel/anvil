@@ -90,11 +90,13 @@ final class AnvilTests: XCTestCase {
     func testTheComputersTurnsReadAsThisPhonesThread() {
         let step = Card(tool: "run_command", verb: "Ran", rest: "`cargo test`", meta: "", detail: "ok", state: .done)
         let turns = [
-            RemoteTurn(you: "Fix it", text: "Fixed.", thinking: "", steps: [step], outcome: "done", note: "Done."),
-            RemoteTurn(you: "And test it", text: "", thinking: "Let me", steps: [], outcome: nil, note: nil),
+            RemoteTurn(you: "Fix it", attached: ["a.txt"], text: "Fixed.", thinking: "", steps: [step], outcome: "done", note: "Done."),
+            RemoteTurn(you: "And test it", attached: [], text: "", thinking: "Let me", steps: [], outcome: nil, note: nil),
         ]
         let lines = ComputerSession.lines(turns, chat: 7)
         XCTAssertEqual(lines.map(\.role), [.user, .assistant, .user, .assistant])
+        XCTAssertEqual(lines[0].files.map(\.name), ["a.txt"])
+        XCTAssertEqual(lines[2].files, [])
         XCTAssertEqual(lines[1].cards.first?.verb, "Ran")
         XCTAssertEqual(lines[1].outcome, "done")
         XCTAssertNotNil(lines[1].project, "work ends with a line across")
@@ -102,6 +104,52 @@ final class AnvilTests: XCTestCase {
         // The same ids each time: the thread doesn't jump as news comes.
         XCTAssertEqual(lines.map(\.id), ComputerSession.lines(turns, chat: 7).map(\.id))
         XCTAssertEqual(Set(lines.map(\.id)).count, 4)
+    }
+
+    @MainActor
+    func testPhotosAndFilesGoToTheComputer() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8), format: format).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let photo = try XCTUnwrap(Photos.keep(image))
+        let files = [
+            ChatSession.Attached(name: "notes.txt", text: "3 pm"),
+            ChatSession.Attached(name: "Report.PDF", text: "Its text"),
+        ]
+        let sent = try XCTUnwrap(ComputerSession.attachments(photos: [photo], files: files))
+        // A PDF goes as its text, and says so.
+        XCTAssertEqual(sent.map(\.name), ["Photo.jpg", "notes.txt", "Report.PDF.txt"])
+        XCTAssertEqual(Array(sent[0].data.prefix(3)), [0xFF, 0xD8, 0xFF])
+        XCTAssertEqual(sent[1].data, Data("3 pm".utf8))
+        // A photo that's gone isn't left out without a word.
+        Photos.forget([photo])
+        XCTAssertNil(ComputerSession.attachments(photos: [photo], files: []))
+
+        XCTAssertEqual(ComputerSession.asked("Hi", files: files, photos: 1), "Hi")
+        XCTAssertEqual(ComputerSession.asked("", files: [], photos: 0), "")
+        XCTAssertEqual(ComputerSession.asked("", files: [], photos: 1), "What's in this photo?")
+        XCTAssertFalse(ComputerSession.asked("", files: files, photos: 0).isEmpty)
+    }
+
+    func testTheComputerSaysWhatItTakes() {
+        func about(attachments: Bool, blind: Bool) -> RemoteAbout {
+            RemoteAbout(
+                computer: "Mac", version: "0.1.0", developer: false, model: nil, projects: [],
+                attachments: attachments, blind: blind
+            )
+        }
+        let old = about(attachments: false, blind: false)
+        XCTAssertEqual(Untaken(old, photo: true), .old)
+        XCTAssertEqual(Untaken(old, photo: false), .old)
+        let blind = about(attachments: true, blind: true)
+        XCTAssertEqual(Untaken(blind, photo: true), .blind)
+        XCTAssertNil(Untaken(blind, photo: false))
+        XCTAssertNil(Untaken(about(attachments: true, blind: false), photo: true))
+        // Not heard from yet: sending says.
+        XCTAssertNil(Untaken(nil, photo: true))
     }
 
     func testMarkdownIsReadInBlocks() {

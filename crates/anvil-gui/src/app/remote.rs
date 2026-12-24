@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use anvil_agent::{Outcome, Wants};
 use anvil_remote::protocol as wire;
-use anvil_remote::{Call, Desk, Phone, Server};
+use anvil_remote::{Call, Desk, Phone, Received, Server};
+use anvil_setup::route::{Pick, sees};
 use eframe::egui::{
     self, Align, Color32, ColorImage, Frame, Label, Layout, RichText, TextureHandle,
     TextureOptions, Ui, vec2,
@@ -18,10 +19,11 @@ use serde::{Deserialize, Serialize};
 
 use super::dialogs::{modal, setting};
 use super::{App, Mode, folder_name};
+use crate::attachments::Attachments;
 use crate::task::{Task, Turn};
 use crate::thread::{About, CardState, Item, Status};
 use crate::view::headline;
-use crate::{theme, widgets};
+use crate::{models, theme, widgets};
 
 /// How long a QR code is good for: the server's own limit, less a moment.
 const QR_LIFE: Duration = Duration::from_secs(9 * 60);
@@ -85,6 +87,11 @@ impl Remote {
     #[cfg(test)]
     pub fn server(&self) -> Option<&Server> {
         self.server.as_ref()
+    }
+
+    /// The photos and files phones sent, a folder for each chat.
+    pub fn received(&self) -> Received {
+        Received::new(self.dir.join("received"))
     }
 
     /// A chat changed: phones waiting for news get it.
@@ -236,8 +243,10 @@ pub(super) fn turns(task: &Task) -> (Vec<wire::Turn>, Option<wire::Waiting>) {
     let last = task.thread.items.len().saturating_sub(1);
     for (index, item) in task.thread.items.iter().enumerate() {
         if let Item::User(text) = item {
+            let sent = task.turns.iter().find(|turn| turn.index == index);
             turns.push(wire::Turn {
                 you: text.clone(),
+                attached: sent.into_iter().flat_map(Turn::attached).collect(),
                 text: String::new(),
                 thinking: String::new(),
                 steps: Vec::new(),
@@ -249,6 +258,7 @@ pub(super) fn turns(task: &Task) -> (Vec<wire::Turn>, Option<wire::Waiting>) {
         if turns.is_empty() {
             turns.push(wire::Turn {
                 you: String::new(),
+                attached: Vec::new(),
                 text: String::new(),
                 thinking: String::new(),
                 steps: Vec::new(),
@@ -562,6 +572,8 @@ impl App {
             },
             // The server adds where it can be reached.
             hosts: Vec::new(),
+            attachments: true,
+            blind: self.blind(Mode::Chat).is_some() && self.blind(Mode::Agent).is_some(),
         }
     }
 
@@ -761,11 +773,67 @@ impl App {
         }
     }
 
-    /// A phone's message: a new chat, or the next turn of one. It runs as
-    /// one typed here would.
+    /// The model a message in `mode` would go to, if it can't see pictures.
+    /// None if one that can would get it (`anvil_setup::route::prepare`
+    /// chooses so), or if Anvil can't tell.
+    fn blind(&self, mode: Mode) -> Option<String> {
+        let (config, _) = self.config.as_ref()?;
+        let cant = |name: &str| sees(config, name) == Some(false);
+        let chosen = models::pick(config, self.prefs.profile.as_deref());
+        let (first, other) = match (chosen, self.roles()) {
+            (Pick::Profile(name), _) => return cant(&name).then_some(name),
+            (_, None) => {
+                let name = config.profile.clone();
+                return cant(&name).then_some(name);
+            }
+            (_, Some(roles)) if mode == Mode::Chat || !self.prefs.developer => {
+                (roles.everyday, roles.coding)
+            }
+            (_, Some(roles)) => (roles.coding, roles.everyday),
+        };
+        (cant(&first) && sees(config, &other) != Some(true)).then_some(first)
+    }
+
+    /// A phone's message: a new chat, or the next turn of one. What comes
+    /// with it is kept in a folder of the chat's, and then it's a message
+    /// with files like any other.
     fn remote_send(
         &mut self,
         message: wire::Message,
+        ctx: &egui::Context,
+    ) -> Result<wire::Sent, String> {
+        if message.attachments.is_empty() {
+            return self.remote_start(&message, Vec::new(), None, ctx);
+        }
+        let received = self.remote.received();
+        let chat = message.chat.and_then(|id| self.chat_for_phone(id));
+        let folder = chat.and_then(|index| self.tasks[index].received.as_deref());
+        let (folder, files) = received
+            .keep(folder, &message.attachments)
+            .map_err(|error| format!("The computer couldn't keep what you sent: {error}"))?;
+        let started = self.remote_start(&message, files.clone(), Some(folder), ctx);
+        if started.is_err() {
+            received.take_back(&files);
+        }
+        started
+    }
+
+    /// The demo's chats aren't kept when it closes: nor is what a phone sent
+    /// to them.
+    pub(super) fn forget_demo_files(&self) {
+        let folders = self.tasks.iter().filter_map(|task| task.received.as_ref());
+        for folder in folders.filter(|_| self.demo) {
+            self.remote.received().forget(folder);
+        }
+    }
+
+    /// Starts a phone's message with `files`, as one typed here would. What
+    /// a phone sent to the chat is in `received`.
+    fn remote_start(
+        &mut self,
+        message: &wire::Message,
+        files: Vec<PathBuf>,
+        received: Option<String>,
         ctx: &egui::Context,
     ) -> Result<wire::Sent, String> {
         let text = message.text.trim().to_string();
@@ -800,7 +868,20 @@ impl App {
             Some(index) => self.tasks[index].project.clone(),
             None => self.remote_project(message.project.as_deref())?,
         };
+        let mode = wire_mode(message.mode);
+        if !files.is_empty() {
+            let attached = Attachments::read(&files).map_err(|error| format!("{error:#}"))?;
+            if !attached.images.is_empty()
+                && let Some(model) = self.blind(mode)
+            {
+                return Err(format!(
+                    "{model} on the computer can't see pictures. Choose a model there that can \
+                     (Settings → Models says “Sees pictures”), or send this without the picture."
+                ));
+            }
+        }
         let mut turn = Turn {
+            files,
             by_hand: prior
                 .map(|index| self.tasks[index].by_hand.clone())
                 .unwrap_or_default(),
@@ -811,13 +892,14 @@ impl App {
             task.demo = true;
             task
         } else {
-            let mode = wire_mode(message.mode);
             self.start_agent(&text, project, ctx, &mut turn, prior, mode)
                 .map_err(|error| format!("{error:#}"))?
         };
         task.thread
             .items
             .push(Item::Note("Sent from your phone".into()));
+        task.thread.items.extend(turn.attached_notes());
+        task.received = received;
         let previous = prior.and_then(|index| self.tasks.get_mut(index));
         task.append_turn(previous, turn);
         let id = task.id;
@@ -848,6 +930,8 @@ impl App {
                 _ => wire::Mode::Chat,
             };
             let task = &mut self.tasks[index];
+            // What you attached goes again too.
+            let files = task.turns.last().map(|turn| turn.files.clone());
             let asked = task.thread.items.iter().rev().find_map(|item| match item {
                 Item::User(text) => Some(text.clone()),
                 _ => None,
@@ -861,8 +945,9 @@ impl App {
                     text: asked,
                     mode,
                     project: None,
+                    attachments: Vec::new(),
                 };
-                self.remote_send(again, ctx)?;
+                self.remote_start(&again, files.unwrap_or_default(), None, ctx)?;
             }
             return Ok(());
         }

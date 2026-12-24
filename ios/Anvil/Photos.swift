@@ -152,6 +152,40 @@ struct PhotoThumb: View {
     }
 }
 
+/// The photos and files in the message box, each with a button that takes it
+/// out.
+struct AttachedRow: View {
+    @Binding var photos: [String]
+    @Binding var files: [ChatSession.Attached]
+
+    var body: some View {
+        if !photos.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(photos, id: \.self) { photo in
+                        PhotoThumb(name: photo, side: 56) {
+                            photos.removeAll { $0 == photo }
+                            Photos.forget([photo])
+                        }
+                    }
+                }
+                // Room for the remove buttons, which stick out.
+                .padding(.top, 6)
+                .padding(.trailing, 6)
+            }
+        }
+        if !files.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(files, id: \.self) { file in
+                        FileChip(name: file.name) { files.removeAll { $0 == file } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The camera, to take a photo to send. `taken` hears the photo, or nil if
 /// you cancelled: either way, it's done.
 struct Camera: UIViewControllerRepresentable {

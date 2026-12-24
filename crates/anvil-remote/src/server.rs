@@ -28,12 +28,15 @@ use crate::protocol::{
     About, Answer, Changes, ChatSummary, ChatView, Choices, Message, PairRequest, Paired, Refusal,
     Sent,
 };
-use crate::{RemoteError, tailnet, tls};
+use crate::{RemoteError, attachments, tailnet, tls};
 
 /// A pairing code is good for this long.
 const CODE_LIFE: Duration = Duration::from_secs(10 * 60);
 /// The most a phone may send at once.
 const LARGEST_BODY: usize = 1 << 20;
+/// And with a message, which may bring photos and files: a third longer than
+/// they are, as base64.
+const LARGEST_MESSAGE: usize = LARGEST_BODY + attachments::MOST_BYTES / 3 * 4;
 /// How long the computer holds a request for a chat's news.
 const LONG_POLL: Duration = Duration::from_secs(25);
 /// How long the desktop app may take to answer one call.
@@ -480,7 +483,14 @@ fn refuse(status: StatusCode, error: impl Into<String>) -> Answered {
 }
 
 async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T, Answered> {
-    maybe_body(request)
+    body_within(request, LARGEST_BODY).await
+}
+
+async fn body_within<T: DeserializeOwned>(
+    request: Request<Incoming>,
+    most: usize,
+) -> Result<T, Answered> {
+    maybe_body(request, most)
         .await?
         .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "Not understood: it's empty."))
 }
@@ -488,8 +498,9 @@ async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T, Answ
 /// What the request carries; None if that's nothing.
 async fn maybe_body<T: DeserializeOwned>(
     request: Request<Incoming>,
+    most: usize,
 ) -> Result<Option<T>, Answered> {
-    let bytes = Limited::new(request.into_body(), LARGEST_BODY)
+    let bytes = Limited::new(request.into_body(), most)
         .collect()
         .await
         .map_err(|_| refuse(StatusCode::PAYLOAD_TOO_LARGE, "That's too much at once."))?
@@ -552,7 +563,9 @@ async fn route(shared: &Shared, request: Request<Incoming>) -> Result<Answered, 
         }
         (Method::GET, ["v1", "chats"]) => ok(&ask(shared, Call::Chats).await?),
         (Method::POST, ["v1", "chats"]) => {
-            let message: Message = body(request).await?;
+            let message: Message = body_within(request, LARGEST_MESSAGE).await?;
+            attachments::check(&message.attachments)
+                .map_err(|error| refuse(StatusCode::PAYLOAD_TOO_LARGE, error))?;
             let sent = ask(shared, |reply| Call::Send(message, reply)).await?;
             ok(&sent.map_err(refused)?)
         }
@@ -590,7 +603,7 @@ async fn route(shared: &Shared, request: Request<Incoming>) -> Result<Answered, 
         }
         (Method::POST, ["v1", "chats", id, "apply"]) => {
             let chat = chat(id)?;
-            let choices: Option<Choices> = maybe_body(request).await?;
+            let choices: Option<Choices> = maybe_body(request, LARGEST_BODY).await?;
             ask(shared, |reply| Call::Apply {
                 chat,
                 choices,

@@ -65,6 +65,9 @@ impl App {
             return;
         };
         let mut text = format!("\"{}\" and everything in it will be gone.", task.title);
+        if task.received.is_some() {
+            text.push_str(" So will the photos and files your phone sent to it.");
+        }
         if task.sandbox.is_some() && !task.settled {
             text.push_str(
                 " The changes in its sandbox that you haven't applied are thrown away too.",
@@ -87,6 +90,9 @@ impl App {
         }
         self.stash_draft();
         let task = self.tasks.remove(index);
+        if let Some(folder) = &task.received {
+            self.remote.received().forget(folder);
+        }
         if let Some(models) = &self.models {
             models.forget_prompts();
         }
