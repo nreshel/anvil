@@ -72,7 +72,9 @@ final class Library {
         if let last = LastModel.saved {
             let path = models.appendingPathComponent(last.file).path
             if FileManager.default.fileExists(atPath: path) {
-                await load(path: path, settings: last.settings, named: last.name)
+                let projector = last.projector.map { models.appendingPathComponent($0).path }
+                    .flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+                await load(path: path, settings: last.settings, named: last.name, projector: projector)
             } else {
                 LastModel.forget()
             }
@@ -142,12 +144,12 @@ final class Library {
         }
         error = nil
         // At once, so the button turns into progress.
-        for file in model.files {
+        for file in model.downloads {
             inFlight[file.name] = 0
         }
         let models = models
         Task {
-            for file in model.files where inFlight[file.name] != nil {
+            for file in model.downloads where inFlight[file.name] != nil {
                 let path = models.appendingPathComponent(file.name).path
                 let whole = await Task.detached(priority: .userInitiated) {
                     fileIsWhole(path: path, file: file)
@@ -166,15 +168,15 @@ final class Library {
 
     /// Bytes downloaded so far, while any of its files are on their way.
     func progress(_ model: Recommendation) -> UInt64? {
-        guard model.files.contains(where: { inFlight[$0.name] != nil }) else {
+        guard model.downloads.contains(where: { inFlight[$0.name] != nil }) else {
             return nil
         }
         // The others are here.
-        return model.files.reduce(0) { $0 + (inFlight[$1.name] ?? $1.bytes) }
+        return model.downloads.reduce(0) { $0 + (inFlight[$1.name] ?? $1.bytes) }
     }
 
     func cancelDownload(_ model: Recommendation) {
-        let names = Set(model.files.map(\.name))
+        let names = Set(model.downloads.map(\.name))
         for name in names {
             inFlight[name] = nil
         }
@@ -200,7 +202,8 @@ final class Library {
             if (failure as? URLError)?.code != .cancelled {
                 self.error = message(failure)
             }
-            // The rest of that model is no use without it.
+            // The rest of that model is no use without it. It reads text
+            // without its projector.
             if let model = recommendations.first(where: { $0.files.contains { $0.name == name } }) {
                 cancelDownload(model)
             }
@@ -212,14 +215,18 @@ final class Library {
     /// passed here before. One that fails isn't used, and the next one that
     /// suits this device is named.
     func load(_ model: Recommendation, checking: Bool = false) async {
-        await load(path: model.path, settings: model.settings, named: model.name, checking: checking ? model : nil)
+        await load(
+            path: model.path, settings: model.settings, named: model.name, projector: model.seeing,
+            checking: checking ? model : nil
+        )
     }
 
     /// Loads the model at `path`. Once it runs it's the one to open next time;
     /// while it loads it isn't, so a model that can't load doesn't stop Anvil
     /// opening. With `model`, it's checked first.
     private func load(
-        path: String, settings: LoadSettings, named name: String, checking model: Recommendation? = nil
+        path: String, settings: LoadSettings, named name: String, projector: String? = nil,
+        checking model: Recommendation? = nil
     ) async {
         chat.unload()
         loading = name
@@ -233,7 +240,7 @@ final class Library {
         LastModel.forget()
         do {
             let loaded = try await Task.detached(priority: .userInitiated) {
-                try Model.load(path: path, settings: settings)
+                try Model.loadSeeing(path: path, settings: settings, projector: projector)
             }.value
             if let model, !passed(model) {
                 checking = model.name
@@ -259,7 +266,10 @@ final class Library {
                 }
             }
             chat.use(loaded, named: name)
-            LastModel(file: Self.file(of: path, in: models), name: name, settings: settings).save()
+            LastModel(
+                file: Self.file(of: path, in: models), name: name, settings: settings,
+                projector: projector.map { Self.file(of: $0, in: models) }
+            ).save()
         } catch {
             self.error = message(error)
         }
@@ -323,6 +333,11 @@ final class Library {
             try? FileManager.default.removeItem(at: models.appendingPathComponent(name))
             try? FileManager.default.removeItem(at: models.appendingPathComponent(name + ".checking"))
         }
+        // Its projector, unless another version of it that's here uses it.
+        if let projector = model.projector?.path,
+           !recommendations.contains(where: { $0.path != model.path && $0.onDevice && $0.projector?.path == projector }) {
+            try? FileManager.default.removeItem(atPath: projector)
+        }
         await retune()
     }
 
@@ -383,14 +398,17 @@ struct LastModel: Codable, Equatable {
     let name: String
     let context: UInt32
     let cacheBits: UInt8
+    /// The file that lets it see photos, in the models folder, if it had it.
+    var projector: String?
 
     private static let key = "last model"
 
-    init(file: String, name: String, settings: LoadSettings) {
+    init(file: String, name: String, settings: LoadSettings, projector: String? = nil) {
         self.file = file
         self.name = name
         context = settings.context
         cacheBits = settings.cacheBits
+        self.projector = projector
     }
 
     var settings: LoadSettings { LoadSettings(context: context, cacheBits: cacheBits) }
@@ -426,4 +444,16 @@ func message(_ error: Error) -> String {
         return message
     }
     return error.localizedDescription
+}
+
+extension Recommendation {
+    /// Its files to download, with the one that lets it see.
+    var downloads: [ModelFile] {
+        files + (projector?.file.map { [$0] } ?? [])
+    }
+
+    /// The path of the file that lets it see, if that's here.
+    var seeing: String? {
+        projector.map(\.path).flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+    }
 }

@@ -159,7 +159,6 @@ Next:
 
 | Feature | Why | Size |
 | --- | --- | --- |
-| **Vision** (images in chat) | The list now drops VL models. Add the projector file (`mmproj`) as an `extra` like `mtp_file`, and let photos, screenshots and PDFs be asked about. | M |
 | **Your documents** | Index a folder (notes, PDFs, mail exports) with a small embedding model and SQLite, and answer from it with sources. This is the most-asked-for feature in local assistants. | L |
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
@@ -189,6 +188,6 @@ Next:
 1. Tuning panel + threads + model manager + live meter (small things that make the new tuning visible).
 2. Diagnostics after edits + project rules file + prompt caching (developer mode quality).
 3. Real-iPhone measurements.
-4. Vision + your documents.
+4. Your documents (pictures in chat are in, on both apps).
 5. Android on the same mobile library.
 6. Voice, organization and learning on top of the mobile apps.

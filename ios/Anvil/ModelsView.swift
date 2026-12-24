@@ -190,13 +190,16 @@ struct ModelRow: View {
         if let publisher = model.publisher {
             parts.append("by \(publisher)")
         }
+        if model.projector != nil {
+            parts.append("sees photos")
+        }
         return parts.joined(separator: " · ")
     }
 
     @ViewBuilder
     private var actions: some View {
         if let done = library.progress(model) {
-            let total = model.files.reduce(0) { $0 + $1.bytes }
+            let total = model.downloads.reduce(0) { $0 + $1.bytes }
             HStack(spacing: 12) {
                 if done >= total {
                     // Its checksum, before it can be used.
@@ -235,6 +238,12 @@ struct ModelRow: View {
                 Button("Use") { Task { await library.load(model, checking: true) } }
                     .buttonStyle(PrimaryButton())
                     .disabled(model.problem != nil || library.loading != nil)
+                // Downloaded before Anvil knew it could see.
+                if let file = model.projector?.file {
+                    Button("Add photos · \(file.bytes.bytes)") { library.download(model) }
+                        .buttonStyle(SecondaryButton())
+                        .disabled(library.loading != nil)
+                }
                 Spacer()
                 Button("Delete", role: .destructive) { Task { await library.delete(model) } }
                     .buttonStyle(.plain)

@@ -293,9 +293,17 @@ fn checked(entry: Entry) -> Option<Model> {
     // Without it the model still runs. The name keeps it out of your models.
     let mtp = entry.mtp_file.and_then(asset);
     let mtp = mtp.filter(|file| is_mtp(&file.name) && file.bytes <= LARGEST_MTP);
-    // Without it the model reads only text.
+    // Without it the model reads only text. Every publisher calls it
+    // "mmproj-F16.gguf" or the like: here it gets its model's name too, so
+    // two models' don't overwrite each other in the models folder.
     let mmproj = entry.mmproj_file.and_then(asset);
-    let mmproj = mmproj.filter(|file| is_mmproj(&file.name) && file.bytes <= LARGEST_MMPROJ);
+    let mmproj = mmproj
+        .filter(|file| is_mmproj(&file.name) && file.bytes <= LARGEST_MMPROJ)
+        .map(|mut file| {
+            let rest = file.name["mmproj".len()..].trim_start_matches(['-', '_', '.']);
+            file.name = format!("mmproj-{repo}-{rest}");
+            file
+        });
     let files: Vec<_> = entry
         .files
         .into_iter()
@@ -468,6 +476,8 @@ mod tests {
         entry["mmproj_file"] = part("mmproj-F16.gguf", 900_000_000);
         let file = one(&entry).mmproj.unwrap();
         assert!(file.url.ends_with("/mmproj-F16.gguf"));
+        // Its own name in the models folder: every model's is "mmproj-F16".
+        assert_eq!(file.name, "mmproj-Qwen3.5-9B-GGUF-F16.gguf");
         assert_eq!(file.bytes, 900_000_000);
         // A bad one costs only itself: the model still reads text.
         for (path, bytes) in [

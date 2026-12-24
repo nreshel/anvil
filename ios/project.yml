@@ -37,8 +37,8 @@ targets:
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
         # Remote mode: scanning your computer's pairing QR code, and reaching
-        # it on your network.
-        NSCameraUsageDescription: Anvil scans the QR code your computer shows, to pair with it.
+        # it on your network. The camera also takes photos to ask about.
+        NSCameraUsageDescription: Anvil scans the QR code your computer shows, to pair with it, and takes photos you ask the model about.
         NSLocalNetworkUsageDescription: Anvil reaches Anvil on your computer, on your network, to use its models and projects.
         # anvil://pair links: the Camera app opens Anvil with a pairing QR code.
         CFBundleURLTypes:

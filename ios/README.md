@@ -34,8 +34,13 @@ What the app does, as Anvil does on a computer:
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.
-- **Files**: the paperclip attaches text files, code and PDFs (their text). Photos need a model
-  that sees, which the phone doesn't run yet.
+- **Files**: the paperclip attaches text files, code and PDFs (their text).
+- **Photos**: with a model that sees photos (the list says *sees photos*, such as Qwen3.5 and
+  gemma 3), + offers **Photo library** and **Take a photo**, in Chat. The model reads them on
+  the phone, as it does your words. Its projector, the file that lets it see, downloads with it,
+  and **Add photos** gets it for a model downloaded before. It loads with your first photo, so
+  chats in words don't use its memory. Photos are kept smaller (1024 pixels at most) beside
+  your chats, and go when the chat does.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
