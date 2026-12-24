@@ -69,19 +69,24 @@ fn quick_check_with(
     None
 }
 
+/// True if the program a command starts (its first word) is on the PATH, or
+/// is given with its folder.
+pub(crate) fn program_found(command: &str) -> bool {
+    command
+        .split_whitespace()
+        .next()
+        .is_some_and(|program| program.contains(['/', '\\']) || on_path(program))
+}
+
 /// True if `program` is on the PATH.
 fn on_path(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
-    let names: Vec<String> = if cfg!(windows) {
-        ["exe", "cmd", "bat"]
-            .iter()
-            .map(|ext| format!("{program}.{ext}"))
-            .collect()
-    } else {
-        vec![program.to_string()]
-    };
+    let mut names = vec![program.to_string()];
+    if cfg!(windows) {
+        names.extend(["exe", "cmd", "bat"].map(|ext| format!("{program}.{ext}")));
+    }
     std::env::split_paths(&path).any(|dir| names.iter().any(|name| dir.join(name).is_file()))
 }
 
@@ -92,6 +97,14 @@ mod tests {
 
     fn found(root: &Path, installed: &[&str]) -> Option<QuickCheck> {
         quick_check_with(root, root, &|program| installed.contains(&program))
+    }
+
+    #[test]
+    fn a_missing_program_is_told_from_a_failing_one() {
+        // cargo is there wherever these tests run.
+        assert!(program_found("cargo check --quiet"));
+        assert!(!program_found("anvil-no-such-program-8b1e --quiet"));
+        assert!(!program_found(""));
     }
 
     #[test]

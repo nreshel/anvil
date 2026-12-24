@@ -1234,6 +1234,12 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                 Some("its program isn't installed here".to_string())
             }
             Ok(output) if output.exit_code.is_none() => Some(output.summary.clone()),
+            // cmd /C exits 1 for a program it can't find, like any failure.
+            Ok(output)
+                if output.exit_code != Some(0) && !crate::quick_check::program_found(command) =>
+            {
+                Some("its program isn't installed here".to_string())
+            }
             Ok(_) => None,
         };
         if let Some(why) = unusable {
