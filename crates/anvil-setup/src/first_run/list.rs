@@ -24,6 +24,8 @@ const PUBLISHERS: [&str; 3] = ["unsloth", "ggml-org", "bartowski"];
 const LARGEST_LIST: u64 = 2 << 20;
 const LARGEST_MODEL: u64 = 150 * GIB;
 const LARGEST_MTP: u64 = 8 * GIB;
+/// The largest projectors, for models of hundreds of billions, are about 2 GiB.
+const LARGEST_MMPROJ: u64 = 4 * GIB;
 /// Smaller models can't do what Anvil asks: a 270 or 350 million parameter
 /// one doesn't say the sky is blue, nor call a tool. The job leaves them
 /// out as well; this is for lists from before it did.
@@ -55,6 +57,8 @@ pub(super) struct Model {
     pub files: Vec<Files>,
     /// A small file beside it that guesses the next few tokens, if it has one.
     pub mtp: Option<Asset>,
+    /// The file that lets it see pictures (its projector), if it can.
+    pub mmproj: Option<Asset>,
 }
 
 #[derive(Clone)]
@@ -103,6 +107,8 @@ struct Entry {
     more_files: Vec<EntryFiles>,
     #[serde(default)]
     mtp_file: Option<EntryPart>,
+    #[serde(default)]
+    mmproj_file: Option<EntryPart>,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +222,7 @@ impl List {
             return;
         };
         local.mtp.clone_from(&model.mtp);
+        local.mmproj.clone_from(&model.mmproj);
         if let Some(shape) = &mut local.about.shape {
             shape.table_share = model.shape.table_share;
             shape.expert_share = model.shape.expert_share;
@@ -286,6 +293,17 @@ fn checked(entry: Entry) -> Option<Model> {
     // Without it the model still runs. The name keeps it out of your models.
     let mtp = entry.mtp_file.and_then(asset);
     let mtp = mtp.filter(|file| is_mtp(&file.name) && file.bytes <= LARGEST_MTP);
+    // Without it the model reads only text. Every publisher calls it
+    // "mmproj-F16.gguf" or the like: here it gets its model's name too, so
+    // two models' don't overwrite each other in the models folder.
+    let mmproj = entry.mmproj_file.and_then(asset);
+    let mmproj = mmproj
+        .filter(|file| is_mmproj(&file.name) && file.bytes <= LARGEST_MMPROJ)
+        .map(|mut file| {
+            let rest = file.name["mmproj".len()..].trim_start_matches(['-', '_', '.']);
+            file.name = format!("mmproj-{repo}-{rest}");
+            file
+        });
     let files: Vec<_> = entry
         .files
         .into_iter()
@@ -309,7 +327,13 @@ fn checked(entry: Entry) -> Option<Model> {
         coding: entry.coding,
         files,
         mtp,
+        mmproj,
     })
+}
+
+/// True for the name of a file that lets a model see pictures.
+pub(super) fn is_mmproj(name: &str) -> bool {
+    name.to_lowercase().starts_with("mmproj")
 }
 
 /// True for the name of a file that only guesses ahead for another one.
@@ -440,6 +464,32 @@ mod tests {
         for path in ["mtp-../evil.gguf", "mtp-evil.exe", "another-model.gguf"] {
             entry["mtp_file"] = part(path);
             assert!(one(&entry).mtp.is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_model_that_sees_comes_with_its_projector() {
+        let part = |path: &str, bytes: u64| json!({"path": path, "bytes": bytes, "sha256": "d".repeat(64)});
+        let mut entry = entry();
+        let one = |entry: &Value| list(json!([entry])).unwrap().models.remove(0);
+        assert!(one(&entry).mmproj.is_none());
+        entry["mmproj_file"] = part("mmproj-F16.gguf", 900_000_000);
+        let file = one(&entry).mmproj.unwrap();
+        assert!(file.url.ends_with("/mmproj-F16.gguf"));
+        // Its own name in the models folder: every model's is "mmproj-F16".
+        assert_eq!(file.name, "mmproj-Qwen3.5-9B-GGUF-F16.gguf");
+        assert_eq!(file.bytes, 900_000_000);
+        // A bad one costs only itself: the model still reads text.
+        for (path, bytes) in [
+            ("mmproj-../evil.gguf", 1),
+            ("mmproj-F16.exe", 1),
+            ("Qwen3.5-9B-Q4_K_M.gguf", 1),
+            ("mmproj-F32.gguf", 5 * GIB),
+        ] {
+            entry["mmproj_file"] = part(path, bytes);
+            let model = one(&entry);
+            assert!(model.mmproj.is_none(), "{path}");
+            assert!(!model.files.is_empty());
         }
     }
 

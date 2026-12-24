@@ -1,6 +1,7 @@
 //! The phone's side: pairs with a computer, then asks it things.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -8,7 +9,8 @@ use serde::de::DeserializeOwned;
 
 use crate::pairing::{Computer, Link};
 use crate::protocol::{
-    About, Answer, ChatSummary, ChatView, Message, PairRequest, Paired, Refusal, Sent, VERSION,
+    About, Answer, Changes, ChatSummary, ChatView, Message, PairRequest, Paired, Refusal, Sent,
+    VERSION,
 };
 use crate::{RemoteError, tls};
 
@@ -18,9 +20,13 @@ const CONNECT: Duration = Duration::from_secs(4);
 /// How long the computer keeps a request for a chat's news open.
 const LONG_POLL: Duration = Duration::from_secs(40);
 const REQUEST: Duration = Duration::from_secs(20);
+/// The most addresses kept for a computer: each one that doesn't answer
+/// costs `CONNECT`.
+const MOST_HOSTS: usize = 8;
 
 pub struct Client {
-    computer: Computer,
+    /// Its addresses grow as it tells of new ones (`about`).
+    computer: Mutex<Computer>,
     http: reqwest::Client,
     /// The address that answered last: tried first.
     good: AtomicUsize,
@@ -42,20 +48,55 @@ impl Client {
     pub fn new(computer: Computer) -> Result<Self, RemoteError> {
         Ok(Self {
             http: http(&computer.fingerprint)?,
-            computer,
+            computer: Mutex::new(computer),
             good: AtomicUsize::new(0),
         })
     }
 
-    pub fn computer(&self) -> &Computer {
-        &self.computer
+    /// The computer as it's known now: keep it, with the addresses it
+    /// learned, the one that answered last first.
+    pub fn computer(&self) -> Computer {
+        let mut computer = self.locked().clone();
+        let good = self.good.load(Ordering::Relaxed);
+        if good < computer.hosts.len() {
+            computer.hosts[..=good].rotate_right(1);
+        }
+        computer
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Computer> {
+        self.computer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds addresses the computer can be reached at, after those it has:
+    /// what it said itself (`about`), or what the phone found on the
+    /// network. The certificate is still checked at each one.
+    pub fn learn(&self, hosts: &[String]) {
+        let mut computer = self.locked();
+        for host in hosts {
+            let host = host.trim();
+            if host.is_empty() || computer.hosts.iter().any(|known| known == host) {
+                continue;
+            }
+            if computer.hosts.len() >= MOST_HOSTS {
+                // Make room, but keep the one that answers.
+                let good = self.good.load(Ordering::Relaxed);
+                let last = computer.hosts.len() - 1;
+                let drop = if good == last { last - 1 } else { last };
+                computer.hosts.remove(drop);
+                if good > drop {
+                    self.good.store(good - 1, Ordering::Relaxed);
+                }
+            }
+            computer.hosts.push(host.to_string());
+        }
     }
 
     /// Pairs with the computer whose QR code says `link`: `phone` is what it
     /// will call this phone.
     pub async fn pair(link: &str, phone: &str) -> Result<Computer, RemoteError> {
         let link = Link::parse(link)?;
-        let mut computer = Computer {
+        let computer = Computer {
             name: link.computer.clone(),
             hosts: link.hosts.clone(),
             port: link.port,
@@ -70,11 +111,9 @@ impl Client {
         let paired: Paired = client
             .call(reqwest::Method::POST, "/v1/pair", Some(&request), REQUEST)
             .await?;
+        let mut computer = client.computer();
         computer.key = paired.key;
         computer.name = paired.computer;
-        // Where it answered first next time.
-        let good = client.good.load(Ordering::Relaxed);
-        computer.hosts.swap(0, good);
         Ok(computer)
     }
 
@@ -83,9 +122,10 @@ impl Client {
         if about.protocol != VERSION {
             return Err(RemoteError::Refused(format!(
                 "{} has another version of Anvil: update both to the newest.",
-                self.computer.name
+                self.locked().name
             )));
         }
+        self.learn(&about.hosts);
         Ok(about)
     }
 
@@ -132,6 +172,29 @@ impl Client {
         Ok(())
     }
 
+    /// What the chat changed, to review.
+    pub async fn changes(&self, chat: u64) -> Result<Changes, RemoteError> {
+        self.get(&format!("/v1/chats/{chat}/changes")).await
+    }
+
+    /// Applies the chat's changes to its project, as Apply in the window.
+    pub async fn apply(&self, chat: u64) -> Result<(), RemoteError> {
+        let path = format!("/v1/chats/{chat}/apply");
+        let _: serde_json::Value = self
+            .call::<(), _>(reqwest::Method::POST, &path, None, REQUEST)
+            .await?;
+        Ok(())
+    }
+
+    /// Throws the chat's changes away.
+    pub async fn discard(&self, chat: u64) -> Result<(), RemoteError> {
+        let path = format!("/v1/chats/{chat}/discard");
+        let _: serde_json::Value = self
+            .call::<(), _>(reqwest::Method::POST, &path, None, REQUEST)
+            .await?;
+        Ok(())
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, RemoteError> {
         self.call::<(), _>(reqwest::Method::GET, path, None, REQUEST)
             .await
@@ -145,7 +208,8 @@ impl Client {
         body: Option<&B>,
         timeout: Duration,
     ) -> Result<T, RemoteError> {
-        let hosts = &self.computer.hosts;
+        let computer = self.locked().clone();
+        let hosts = &computer.hosts;
         let first = self
             .good
             .load(Ordering::Relaxed)
@@ -159,14 +223,14 @@ impl Client {
             } else {
                 host.clone()
             };
-            let url = format!("https://{host}:{}{path}", self.computer.port);
+            let url = format!("https://{host}:{}{path}", computer.port);
             let mut request = self
                 .http
                 .request(method.clone(), url)
                 .timeout(timeout)
                 .header("X-Anvil-Remote", VERSION.to_string());
-            if !self.computer.key.is_empty() {
-                request = request.bearer_auth(&self.computer.key);
+            if !computer.key.is_empty() {
+                request = request.bearer_auth(&computer.key);
             }
             if let Some(body) = body {
                 request = request.json(body);
@@ -195,14 +259,14 @@ impl Client {
                 .map(|refusal| refusal.error)
                 .unwrap_or(text);
             return Err(match status.as_u16() {
-                401 => RemoteError::NotPaired(self.computer.name.clone()),
+                401 => RemoteError::NotPaired(computer.name.clone()),
                 _ => RemoteError::Refused(said),
             });
         }
         Err(if pinned_wrong {
-            RemoteError::NotThatComputer(self.computer.name.clone())
+            RemoteError::NotThatComputer(computer.name.clone())
         } else {
-            RemoteError::Unreachable(self.computer.name.clone())
+            RemoteError::Unreachable(computer.name.clone())
         })
     }
 }

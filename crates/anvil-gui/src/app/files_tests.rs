@@ -563,3 +563,80 @@ fn the_files_tab_fits_every_width() {
         picture(&mut h, &format!("files-width-{width}"));
     }
 }
+
+/// What a phone saw of a chat's changes, and how applying went.
+struct Reviewed {
+    changes: anvil_remote::protocol::Changes,
+    applied: Result<(), anvil_remote::RemoteError>,
+}
+
+async fn phone_reviews(link: String) -> Result<Reviewed, anvil_remote::RemoteError> {
+    let computer = anvil_remote::Client::pair(&link, "Test iPhone").await?;
+    let client = anvil_remote::Client::new(computer)?;
+    let chat = client.chats().await?[0].id;
+    let changes = client.changes(chat).await?;
+    // The window may still be reading the sandbox when it opens.
+    let mut applied = client.apply(chat).await;
+    for _ in 0..50 {
+        match &applied {
+            Err(error) if error.to_string().contains("try again") => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                applied = client.apply(chat).await;
+            }
+            _ => break,
+        }
+    }
+    Ok(Reviewed { changes, applied })
+}
+
+#[test]
+fn a_phone_reviews_a_chats_changes_and_applies_them_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let (project, _sandbox) = with_sandbox(folder.path());
+    let phones = tempfile::tempdir().unwrap();
+    let mut h = real(project.path());
+    {
+        let app = h.state_mut();
+        app.remote.dir = phones.path().to_path_buf();
+        app.remote.computer = "Test Mac".into();
+        app.prefs.remote.on = true;
+        app.prefs.remote.port = 0;
+        app.prefs.developer = true;
+        // The window shows no chat: applying from the phone opens it.
+        app.current = None;
+    }
+    frames(&mut h, 2);
+    let server = h.state().remote.server().expect("it listens");
+    let mut link = server.pairing().unwrap();
+    link.hosts = vec!["127.0.0.1".into()];
+    let link = link.to_url();
+    let (done, result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _ = done.send(runtime.block_on(phone_reviews(link)));
+    });
+    let start = std::time::Instant::now();
+    let seen = loop {
+        if let Ok(seen) = result.try_recv() {
+            break seen.unwrap();
+        }
+        assert!(start.elapsed().as_secs() < 60, "the phone never finished");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.step();
+    };
+
+    assert!(seen.changes.can_settle);
+    let file = &seen.changes.files[0];
+    assert_eq!(
+        (file.path.as_str(), file.kind.as_str()),
+        ("src/lib.rs", "modified")
+    );
+    assert!(file.before.starts_with("//! Text spans."));
+    assert!(file.after.starts_with("//! Spans of text."));
+    seen.applied.unwrap();
+    wait_for(&mut h, "apply", |h| h.state().tasks[0].applied);
+    assert_eq!(h.state().current, Some(0));
+    let applied = read(project.path(), "src/lib.rs");
+    assert!(applied.starts_with("//! Spans of text."));
+    assert!(applied.contains("start: 1, end"));
+}

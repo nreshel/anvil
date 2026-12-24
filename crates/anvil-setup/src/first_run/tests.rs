@@ -29,6 +29,7 @@ fn listed(name: &str, points: f64, shape: gguf::Shape, files: &[(&str, f64)]) ->
         coding: rating,
         files: files.collect(),
         mtp: None,
+        mmproj: None,
     }
 }
 
@@ -888,6 +889,35 @@ fn a_file_that_guesses_ahead_is_downloaded_too_if_the_disk_has_room() {
 }
 
 #[test]
+fn a_model_that_sees_brings_its_projector_if_the_disk_has_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scan = fixture(dir.path());
+    let mut model = local(dir.path(), "model", 1.0);
+    let plain = Candidate::Existing(model.clone());
+    assert!(!plain.sees());
+    let runtime = scan.download_bytes(&plain);
+    model.mmproj = Some(Asset {
+        name: "mmproj-F16.gguf".into(),
+        bytes: GIB / 2,
+        sha256: "0".repeat(64),
+        url: "https://example.invalid/mmproj-F16.gguf".into(),
+    });
+    let candidate = Candidate::Existing(model);
+    assert!(candidate.sees());
+    assert_eq!(scan.mmproj_bytes(&candidate), GIB / 2);
+    assert_eq!(scan.download_bytes(&candidate), runtime + GIB / 2);
+    // A phone's app reads pictures too.
+    scan.phone = true;
+    assert!(scan.mmproj_to_get(&candidate).is_some());
+    scan.phone = false;
+    // It isn't the model's size, and never keeps it from running.
+    assert_eq!(candidate.bytes(), GIB);
+    scan.disk = runtime + GIB;
+    assert_eq!(scan.mmproj_bytes(&candidate), 0);
+    assert_eq!(scan.problem(&candidate), None);
+}
+
+#[test]
 fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -900,6 +930,7 @@ fn guessing_ahead_is_tried_where_it_can_work_and_kept_if_its_faster() {
             runtime: server(Path::new("llama-server")),
             model,
             mtp_file: file.cloned(),
+            mmproj_file: None,
         };
         prepared.runtime.mtp = runtime;
         prepared

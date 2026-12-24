@@ -5,6 +5,9 @@
 //!
 //! ANVIL_THINKING_MODEL, a model that thinks with `enable_thinking` in its
 //! template (Qwen3 0.6B), also tests switching that off.
+//!
+//! ANVIL_SEEING_MODEL and ANVIL_SEEING_PROJECTOR, a model that sees and its
+//! projector (SmolVLM 256M Instruct and its mmproj), test pictures.
 
 // The helpers outside #[test] functions panic too: that's a failed test here.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -15,8 +18,8 @@ use std::path::PathBuf;
 
 use anvil_engine::{Cache, LocalEngine, Settings};
 use anvil_llm::{
-    Backend, CancellationToken, ChatRequest, FinishReason, Message, Output, Sampling, StreamEvent,
-    ToolSpec,
+    Backend, CancellationToken, ChatRequest, FinishReason, Message, Output, Picture, Sampling,
+    StreamEvent, ToolSpec,
 };
 use serde_json::json;
 
@@ -346,4 +349,144 @@ async fn answer_now_ends_the_thinking_where_it_is() {
         !next.reasoning.contains(anvil_llm::ENOUGH_THINKING.trim()),
         "{next:?}"
     );
+}
+
+/// A picture of one colour, as a PNG file.
+fn plain_picture(rgb: [u8; 3]) -> Picture {
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc32(&out[start..]).to_be_bytes());
+    }
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    fn adler32(bytes: &[u8]) -> u32 {
+        let (mut a, mut b) = (1u32, 0u32);
+        for &byte in bytes {
+            a = (a + u32::from(byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        (b << 16) | a
+    }
+    let side = 64u32;
+    // Each row: no filter, then its pixels.
+    let row: Vec<u8> = std::iter::once(0)
+        .chain(rgb.repeat(side as usize))
+        .collect();
+    let raw = row.repeat(side as usize);
+    // Stored, not compressed: zlib's header, one block, its checksum.
+    let mut zlib = vec![0x78, 0x01, 1];
+    let length = raw.len() as u16;
+    zlib.extend(length.to_le_bytes());
+    zlib.extend((!length).to_le_bytes());
+    zlib.extend(&raw);
+    zlib.extend(adler32(&raw).to_be_bytes());
+    let mut header = Vec::new();
+    header.extend(side.to_be_bytes());
+    header.extend(side.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &header);
+    chunk(&mut png, b"IDAT", &zlib);
+    chunk(&mut png, b"IEND", &[]);
+    Picture::new(png)
+}
+
+fn seeing_engine(projector: bool) -> Option<LocalEngine> {
+    let model = std::env::var_os("ANVIL_SEEING_MODEL")?;
+    let settings = Settings {
+        ctx: 4096,
+        batch: 512,
+        projector: projector
+            .then(|| std::env::var_os("ANVIL_SEEING_PROJECTOR").map(PathBuf::from))
+            .flatten(),
+        ..Settings::default()
+    };
+    Some(LocalEngine::load(&PathBuf::from(model), &settings).expect("the model loads"))
+}
+
+#[tokio::test]
+#[ignore = "needs ANVIL_SEEING_MODEL and ANVIL_SEEING_PROJECTOR"]
+async fn it_sees_a_picture_and_the_next_one_in_the_same_conversation() {
+    let engine = seeing_engine(true).expect("set ANVIL_SEEING_MODEL");
+    assert!(engine.info().sees);
+    let question = "What colour is this picture? Answer with one word.";
+    let mut messages =
+        vec![Message::user(question).with_pictures(vec![plain_picture([220, 20, 20])])];
+    let cancel = CancellationToken::new();
+    let first = engine
+        .chat(
+            &request(messages.clone(), Output::Text),
+            &cancel,
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    println!("{:?} {:?}", first.content, first.stats);
+    assert!(
+        first.content.to_lowercase().contains("red"),
+        "{}",
+        first.content
+    );
+    messages.push(Message::assistant(first.content.clone()));
+    messages.push(Message::user(question).with_pictures(vec![plain_picture([20, 40, 220])]));
+    let second = engine
+        .chat(&request(messages, Output::Text), &cancel, &mut |_| {})
+        .await
+        .unwrap();
+    println!("{:?} {:?}", second.content, second.stats);
+    assert!(
+        second.content.to_lowercase().contains("blue"),
+        "{}",
+        second.content
+    );
+    // The first picture, and the words around it, were in its memory already.
+    let prompt = second.stats.prompt_tokens.unwrap();
+    let cached = second.stats.cached_tokens.unwrap();
+    assert!(
+        cached > first.stats.prompt_tokens.unwrap() / 2,
+        "{cached} of {prompt}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs ANVIL_SEEING_MODEL"]
+async fn without_its_projector_it_says_it_cant_see() {
+    let engine = seeing_engine(false).expect("set ANVIL_SEEING_MODEL");
+    assert!(!engine.info().sees);
+    let messages = vec![Message::user("What is this?").with_pictures(vec![plain_picture([0; 3])])];
+    let error = engine
+        .chat(
+            &request(messages, Output::Text),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("can't see pictures"), "{error}");
+    // It still reads text.
+    let words = vec![Message::user("Say hello.")];
+    let reply = engine
+        .chat(
+            &request(words, Output::Text),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await
+        .unwrap();
+    assert!(!reply.content.trim().is_empty());
 }

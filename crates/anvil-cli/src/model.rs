@@ -50,6 +50,7 @@ pub async fn run(config: &Config, args: ModelArgs) -> Result<()> {
                 pick: Pick::Profile(profile),
                 read_only: false,
                 close: close_models,
+                images: false,
             };
             let loaded = open_model(config, &host, &request, &cancel, &mut printer).await?;
             if loaded.is_none() {

@@ -159,7 +159,6 @@ Next:
 
 | Feature | Why | Size |
 | --- | --- | --- |
-| **Vision** (images in chat) | The list now drops VL models. Add the projector file (`mmproj`) as an `extra` like `mtp_file`, and let photos, screenshots and PDFs be asked about. | M |
 | **Your documents** | Index a folder (notes, PDFs, mail exports) with a small embedding model and SQLite, and answer from it with sources. This is the most-asked-for feature in local assistants. | L |
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
@@ -187,21 +186,23 @@ Next:
 ## Suggested order
 
 Revised 2026-12-24. Done since the first order: the live meter, the model manager's list and
-delete, Measure on the iPhone, plugin servers that stay running, and the project rules file
-(`AGENTS.md`, read into every task).
+delete, Measure on the iPhone, plugin servers that stay running, the project rules file
+(`AGENTS.md`, read into every task), and pictures in chat on both apps (vision, with each
+model's projector file).
 
 1. **Finish the real-iPhone measurements**: run Measure on 6, 8 and 12 GB phones, fold the
    shared results into the phone defaults, and ship llama.cpp's Metal shaders built (`.metallib`)
    so the first launch doesn't wait.
 2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
    workspace, and only on one branch or by hand.
-3. **Vision** (in progress): photos in chat on both apps, with the projector file.
-4. **Remote mode's rough edges**: reconnect after the phone sleeps or changes network, find
-   the computer on the network, and review its changes on the phone.
-5. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
+3. **Remote mode's rough edges** (started): the phone connects again when it changes network,
+   finds the computer by its mDNS name when its address changes, and reviews, applies or
+   discards a chat's changes. Still to do: undo a part from the phone, and Tailscale's own
+   names (MagicDNS) for when the phone isn't on the same network.
+4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
    tuning visible and keep a hot phone or a laptop on battery responsive.
-6. **The rest of the model manager** (done, to be tried on a computer): "update" when the
+5. **The rest of the model manager** (done, to be tried on a computer): "update" when the
    list has a newer file, and "a better model for your computer is out".
-7. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
-8. **Voice**, then **your documents**.
-9. Android on the same mobile library; organization and learning on top of the mobile apps.
+6. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
+7. **Voice**, then **your documents**.
+8. Android on the same mobile library; organization and learning on top of the mobile apps.

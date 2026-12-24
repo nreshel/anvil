@@ -137,6 +137,13 @@ fn kinds(candidate: &Candidate) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// What it says of a model that can see pictures.
+const SEES: (&str, &str) = (
+    "Sees pictures",
+    "It can read the pictures you attach, such as photos and screenshots. Setup downloads the \
+     small file that lets it see (its projector) with it.",
+);
+
 /// What `apps` use together.
 fn total<'a>(apps: impl IntoIterator<Item = &'a OpenApp>) -> u64 {
     apps.into_iter().map(|app| app.bytes).sum()
@@ -648,8 +655,16 @@ impl Setup {
                         Candidate::Download(model) => {
                             format!("  ·  {}  ·  {} license", model.quant, model.license)
                         }
-                        Candidate::Existing(_) if scan.mtp_bytes(candidate) > 0 => {
-                            "  ·  MTP file".into()
+                        Candidate::Existing(_)
+                            if scan.mtp_bytes(candidate) + scan.mmproj_bytes(candidate) > 0 =>
+                        {
+                            let files = [
+                                (scan.mtp_bytes(candidate) > 0).then_some("MTP file"),
+                                (scan.mmproj_bytes(candidate) > 0)
+                                    .then_some("file to see pictures"),
+                            ];
+                            let files: Vec<_> = files.into_iter().flatten().collect();
+                            format!("  ·  {}", files.join(" and "))
                         }
                         Candidate::Existing(_) => String::new(),
                     };
@@ -880,6 +895,9 @@ impl Setup {
             ui.weak(format!("{rank}{}", outlook(scan, candidate, self.purpose)));
             if let Some((kinds, explained)) = kinds(candidate) {
                 ui.weak(kinds).on_hover_text(explained);
+            }
+            if candidate.sees() {
+                ui.weak(SEES.0).on_hover_text(SEES.1);
             }
             if scan.failed(candidate, self.purpose) {
                 ui.label("It failed its check here. Testing it again may go the same way.");

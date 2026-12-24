@@ -311,6 +311,10 @@ class Files(unittest.TestCase):
         file("MTP/mtp-a-F16.gguf", 0.8),
         file("MTP/mtp-a-Q8_0.gguf", 0.4),
         file("MTP/README.md", 0),
+        file("mmproj-F32.gguf", 1.6),
+        file("mmproj-BF16.gguf", 0.8),
+        file("mmproj-F16.gguf", 0.8),
+        file("mmproj-Q8_0.gguf", 0.5),
     ]
 
     def test_every_version_counts_unless_a_better_one_is_as_small(self):
@@ -325,6 +329,17 @@ class Files(unittest.TestCase):
         # The publisher's own choice.
         self.assertEqual(build.mtp_file_of([*self.TREE, file("mtp-a.gguf", 0.4)])["path"], "mtp-a.gguf")
         self.assertIsNone(build.mtp_file_of(self.TREE[:3]))
+
+    def test_the_file_that_lets_it_see_is_found(self):
+        # 16 bits, as publishers recommend. Not a version of the model itself.
+        self.assertEqual(build.mmproj_file_of(self.TREE)["path"], "mmproj-F16.gguf")
+        without = [item for item in self.TREE if item["path"] != "mmproj-F16.gguf"]
+        self.assertEqual(build.mmproj_file_of(without)["path"], "mmproj-BF16.gguf")
+        only = [file("mmproj-F32.gguf", 1.6), file("mmproj-model-Q8_0.gguf", 0.5)]
+        self.assertEqual(build.mmproj_file_of(only)["path"], "mmproj-model-Q8_0.gguf")
+        self.assertIsNone(build.mmproj_file_of(self.TREE[:3]))
+        found = build.files_of([*self.TREE, file("mmproj-model-Q4_K_M.gguf", 0.3)], 9e9)
+        self.assertNotIn("mmproj", str(found))
 
 
 class Choices(unittest.TestCase):

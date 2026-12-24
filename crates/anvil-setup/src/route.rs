@@ -20,7 +20,7 @@
 use std::time::{Duration, Instant};
 
 use anvil_agent::{AgentEvent, Events, ModelNews, Sorted, TaskKind};
-use anvil_config::{Config, RouteConfig};
+use anvil_config::{BackendKind, Config, RouteConfig};
 use anvil_llm::CancellationToken;
 use tokio::sync::oneshot;
 
@@ -50,6 +50,8 @@ pub struct Request<'a> {
     pub read_only: bool,
     /// Close other models without asking.
     pub close: bool,
+    /// It comes with pictures: a model that sees them is chosen if there is one.
+    pub images: bool,
 }
 
 /// Why a task has no model to run on.
@@ -98,6 +100,21 @@ pub async fn prepare(
         Pick::Coding => (roles.coding.clone(), "you chose coding".to_string()),
         Pick::Profile(name) => (name.clone(), "you chose it".to_string()),
     };
+    // Pictures go to the model that sees them, unless you chose one yourself.
+    if request.images
+        && !matches!(request.pick, Pick::Profile(_))
+        && sees(config, &profile) == Some(false)
+    {
+        let other = if profile == roles.coding {
+            &roles.everyday
+        } else {
+            &roles.coding
+        };
+        if sees(config, other) == Some(true) {
+            why = format!("{profile} can't see pictures");
+            profile.clone_from(other);
+        }
+    }
     // Checked before anything is closed for it. What's open is there.
     if !is_open(&open, &profile)
         && let Some(what) = machine.missing(&profile).await
@@ -159,6 +176,27 @@ pub async fn prepare(
         }
         Err(error) => Err(error),
     }
+}
+
+/// Whether the model of a profile can see pictures. True with its projector
+/// file; false when Anvil starts it without one; None when Anvil can't tell,
+/// such as when Ollama or a server of your own runs it.
+pub fn sees(config: &Config, profile: &str) -> Option<bool> {
+    let profile = config.profiles.get(profile)?;
+    if profile
+        .mmproj_file
+        .as_ref()
+        .is_some_and(|file| file.is_file())
+    {
+        return Some(true);
+    }
+    let yours = config
+        .server
+        .extra_args
+        .split_whitespace()
+        .any(|arg| arg.starts_with("--mmproj") || arg.starts_with("-mm"));
+    let ours = profile.backend == BackendKind::LlamaServer && profile.model_path.is_some();
+    (ours && !yours).then_some(false)
 }
 
 fn is_open(open: &[OpenModel], name: &str) -> bool {
@@ -477,6 +515,8 @@ mod tests {
         /// Your answer when asked to close a model. None: you don't answer.
         answer: Option<bool>,
         cancel_after: Option<Duration>,
+        /// The task comes with pictures, and this model sees them.
+        images: Option<Option<&'static str>>,
     }
 
     /// Runs `prepare` with this repository's own anvil.toml. Returns its result, what
@@ -485,8 +525,13 @@ mod tests {
         machine: &Fake,
         ask: Ask,
     ) -> (Result<Option<String>, String>, Vec<String>, Vec<String>) {
-        let config =
+        let mut config =
             Config::from_toml(include_str!("../../../anvil.toml"), Path::new(".")).unwrap();
+        // Kept until the end.
+        let projector = tempfile::NamedTempFile::new().unwrap();
+        if let Some(Some(seeing)) = ask.images {
+            config.profiles.get_mut(seeing).unwrap().mmproj_file = Some(projector.path().into());
+        }
         let roles = RouteConfig {
             everyday: EVERYDAY.into(),
             coding: CODING.into(),
@@ -496,6 +541,7 @@ mod tests {
             pick: ask.pick,
             read_only: ask.read_only,
             close: ask.close,
+            images: ask.images.is_some(),
         };
         let cancel = CancellationToken::new();
         let (events, mut incoming) = mpsc::unbounded_channel();
@@ -533,6 +579,43 @@ mod tests {
 
     // `start_paused`: tokio's clock jumps ahead whenever everything waits, so a
     // 29-second load takes no time at all.
+
+    #[tokio::test(start_paused = true)]
+    async fn pictures_go_to_the_model_that_sees_them_unless_you_chose_one() {
+        let ask = |pick: Pick, seeing| Ask {
+            pick,
+            images: Some(seeing),
+            ..Ask::default()
+        };
+        // The everyday model is open, and only the coding one sees.
+        let machine = Fake::new(&[EVERYDAY, CODING]);
+        let (result, _, said) = prepare_on(&machine, ask(Pick::Everyday, Some(CODING))).await;
+        assert_eq!(result, Ok(Some(CODING.into())));
+        assert_eq!(said[0], "Model: qwen4 (gpt-oss-20b can't see pictures)");
+        // You chose it.
+        let chosen = Pick::Profile(EVERYDAY.into());
+        let (result, _, _) = prepare_on(&machine, ask(chosen, Some(CODING))).await;
+        assert_eq!(result, Ok(Some(EVERYDAY.into())));
+        // Neither sees: the one it would be.
+        let (result, _, _) = prepare_on(&machine, ask(Pick::Everyday, None)).await;
+        assert_eq!(result, Ok(Some(EVERYDAY.into())));
+    }
+
+    #[test]
+    fn a_model_anvil_starts_sees_with_its_projector() {
+        let mut config =
+            Config::from_toml(include_str!("../../../anvil.toml"), Path::new(".")).unwrap();
+        assert_eq!(sees(&config, EVERYDAY), Some(false));
+        // Ollama runs it: Anvil can't tell.
+        assert_eq!(sees(&config, CODING), None);
+        let projector = tempfile::NamedTempFile::new().unwrap();
+        config.profiles.get_mut(EVERYDAY).unwrap().mmproj_file = Some(projector.path().into());
+        assert_eq!(sees(&config, EVERYDAY), Some(true));
+        drop(projector);
+        assert_eq!(sees(&config, EVERYDAY), Some(false));
+        config.server.extra_args.push_str(" --mmproj-auto");
+        assert_eq!(sees(&config, EVERYDAY), None);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_coding_task_switches_after_asking() {
