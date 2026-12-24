@@ -87,6 +87,9 @@ impl App {
         }
         self.stash_draft();
         let task = self.tasks.remove(index);
+        if let Some(models) = &self.models {
+            models.forget_prompts();
+        }
         // Later chats move up one.
         let moved = |at: Option<usize>| match at {
             Some(at) if at == index => None,

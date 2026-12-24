@@ -318,6 +318,16 @@ the task's own words point to follow in a short "For this task" part. llama-serv
 shared start cached from one task to the next, so only what follows it is read again, and it
 starts with `--cache-reuse 256` to reuse matching pieces after the first difference too.
 
+That cache outlives the model being closed. When Anvil closes a llama-server model (to open
+the other one, on Close model, or with the window), it first has llama-server write what it has
+read to `~/.anvil/prompt-cache/`, and gives it back after the next load. There's one file per
+profile, up to a few GB for a long chat with a large model, and none with less than 10 GB of
+disk free. A file is only used with the same model file, settings and llama.cpp, and goes away
+after 30 days unused. It holds the words of the last chat or task, so deleting a chat deletes
+these files too. It isn't kept for a profile with a draft part (`mtp_tokens`), with `parallel`
+above 1, or, in most versions of llama.cpp, for a model that sees pictures.
+`[server] keep_prompt = false` turns it off.
+
 A failed check doesn't go back to the model as raw output. Anvil picks out the problems
 itself (rustc and `cargo test`, pytest and Python tracebacks, TypeScript's `tsc`, `go vet`
 and Go's compiler, ruff, and the `file:line:col: error:` form of most compilers) and sends a short numbered list, each with

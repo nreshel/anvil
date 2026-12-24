@@ -15,6 +15,8 @@ pub mod models;
 #[cfg(feature = "desktop")]
 pub mod power;
 #[cfg(feature = "desktop")]
+mod prompt_cache;
+#[cfg(feature = "desktop")]
 pub mod route;
 #[cfg(feature = "desktop")]
 mod settings;
