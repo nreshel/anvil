@@ -71,10 +71,11 @@ What the app does, as Anvil does on a computer:
   with the Camera app opens Anvil too (`anvil://pair`). Then the computer's models and projects
   are a tap away: the chats run there, in its sandbox, with its commands, checks and plugins.
   They're in its window too. Its approvals come to the phone (Run, Always, Deny) and you can
-  answer them on either device. *Review* by a chat's changes shows each file's diff, to
-  **Apply** to the project or **Discard**; undoing a part is done on the computer. It works on
+  answer them on either device. *Review* by a chat's changes shows each file's diff:
+  **Reject** the parts or files you don't want, then **Apply** the rest to the project, or
+  **Discard** everything (a computer with an older Anvil applies all or nothing). It works on
   the same network, or over Tailscale. When the computer's address changes, the app finds it
-  by its name on the local network, and when the phone changes network it connects again at
+  by its name on the local network or on Tailscale (MagicDNS), and when the phone changes network it connects again at
   once. The pairing key stays in the keychain.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
@@ -140,5 +141,3 @@ that touches the app or the crates it uses.
   which iOS doesn't allow: remote mode is for those. Nor the desktop's Auto model (an everyday
   and a coding model, one per task): a phone holds one model at a time.
 - Android: `anvil-mobile` builds a library a Kotlin app can load, but there's no app yet.
-- Undoing part of remote mode's changes on the phone: they're applied or discarded whole
-  here, and taken apart on the computer.

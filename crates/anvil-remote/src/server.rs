@@ -25,9 +25,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::pairing::Link;
 use crate::protocol::{
-    About, Answer, Changes, ChatSummary, ChatView, Message, PairRequest, Paired, Refusal, Sent,
+    About, Answer, Changes, ChatSummary, ChatView, Choices, Message, PairRequest, Paired, Refusal,
+    Sent,
 };
-use crate::{RemoteError, tls};
+use crate::{RemoteError, tailnet, tls};
 
 /// A pairing code is good for this long.
 const CODE_LIFE: Duration = Duration::from_secs(10 * 60);
@@ -68,9 +69,12 @@ pub enum Call {
         chat: u64,
         reply: Reply<Result<Changes, String>>,
     },
-    /// Apply the chat's changes to its project, as the window's Apply does.
+    /// Apply the chat's changes to its project, as the window's Apply does:
+    /// the parts the phone kept, or, if it doesn't say, those the window
+    /// does. The reply may be sent from another thread, once it's done.
     Apply {
         chat: u64,
+        choices: Option<Choices>,
         reply: Reply<Result<(), String>>,
     },
     /// Throw the chat's changes away. The phone asked you already.
@@ -120,6 +124,8 @@ struct Shared {
     /// Wakes the desktop app to answer.
     wake: Box<dyn Fn() + Send + Sync>,
     changed: Arc<Notify>,
+    /// Its name on Tailscale, once Tailscale said (`follow_tailnet`).
+    tailnet: Mutex<Option<String>>,
 }
 
 /// Anvil, listening for your phones. It stops when dropped.
@@ -152,13 +158,42 @@ pub fn local_name(fingerprint: &str) -> String {
     format!("anvil-{short}.local")
 }
 
-/// Where a phone can reach this computer: its addresses, then its name on
-/// the local network, for when those change.
-fn hosts(fingerprint: &str) -> Vec<String> {
+/// Where a phone can reach this computer: its addresses, then its names on
+/// Tailscale and on the local network, for when those change.
+fn hosts(shared: &Shared) -> Vec<String> {
     let mut hosts = addresses();
     hosts.truncate(6);
-    hosts.push(local_name(fingerprint));
+    hosts.extend(lock(&shared.tailnet).clone());
+    hosts.push(local_name(&shared.fingerprint));
     hosts
+}
+
+/// How often to look whether Tailscale is there, and what it calls this
+/// computer.
+const TAILNET_EVERY: Duration = Duration::from_secs(60);
+
+/// Keeps `Shared::tailnet` right: Tailscale may start after Anvil, stop, or
+/// give the computer another name.
+async fn follow_tailnet(shared: Arc<Shared>, stop: CancellationToken) {
+    loop {
+        let ip = addresses()
+            .iter()
+            .filter_map(|address| address.parse().ok())
+            .find(|ip| tailnet::is_tailnet(*ip));
+        match ip {
+            None => *lock(&shared.tailnet) = None,
+            Some(ip) => {
+                // No answer this time: the name it had is likely still good.
+                if let Some(name) = tailnet::name(ip, tailnet::RESOLVER).await {
+                    *lock(&shared.tailnet) = Some(name);
+                }
+            }
+        }
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(TAILNET_EVERY) => {}
+        }
+    }
 }
 
 /// Answers for `local_name` on the local network, with the addresses this
@@ -230,6 +265,7 @@ impl Server {
             desk: to_desk,
             wake: Box::new(wake),
             changed: Arc::clone(&changed),
+            tailnet: Mutex::new(None),
         });
         let stop = CancellationToken::new();
         let listener = {
@@ -242,6 +278,7 @@ impl Server {
             Arc::clone(&shared),
             stop.clone(),
         ));
+        runtime.spawn(follow_tailnet(Arc::clone(&shared), stop.clone()));
         let announcer = announce(computer, port, &shared.fingerprint);
         Ok((
             Self {
@@ -276,7 +313,7 @@ impl Server {
                 "This computer isn't on a network: connect it to Wi-Fi or Tailscale.".into(),
             ));
         }
-        let hosts = hosts(&self.shared.fingerprint);
+        let hosts = hosts(&self.shared);
         Ok(Link {
             computer: lock(&self.shared.computer).clone(),
             hosts,
@@ -313,11 +350,9 @@ fn addresses() -> Vec<String> {
         .into_iter()
         .filter_map(|interface| match interface.ip() {
             std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() => {
-                let [a, b, ..] = ip.octets();
-                // 100.64.0.0/10: Tailscale, and other networks of your own.
                 let rank = if ip.is_private() {
                     0
-                } else if a == 100 && (64..128).contains(&b) {
+                } else if tailnet::is_tailnet(ip) {
                     1
                 } else {
                     2
@@ -445,12 +480,25 @@ fn refuse(status: StatusCode, error: impl Into<String>) -> Answered {
 }
 
 async fn body<T: DeserializeOwned>(request: Request<Incoming>) -> Result<T, Answered> {
+    maybe_body(request)
+        .await?
+        .ok_or_else(|| refuse(StatusCode::BAD_REQUEST, "Not understood: it's empty."))
+}
+
+/// What the request carries; None if that's nothing.
+async fn maybe_body<T: DeserializeOwned>(
+    request: Request<Incoming>,
+) -> Result<Option<T>, Answered> {
     let bytes = Limited::new(request.into_body(), LARGEST_BODY)
         .collect()
         .await
         .map_err(|_| refuse(StatusCode::PAYLOAD_TOO_LARGE, "That's too much at once."))?
         .to_bytes();
+    if bytes.is_empty() {
+        return Ok(None);
+    }
     serde_json::from_slice(&bytes)
+        .map(Some)
         .map_err(|error| refuse(StatusCode::BAD_REQUEST, format!("Not understood: {error}")))
 }
 
@@ -499,7 +547,7 @@ async fn route(shared: &Shared, request: Request<Incoming>) -> Result<Answered, 
     match (request.method().clone(), parts.as_slice()) {
         (Method::GET, ["v1", "about"]) => {
             let mut about = ask(shared, Call::About).await?;
-            about.hosts = hosts(&shared.fingerprint);
+            about.hosts = hosts(shared);
             ok(&about)
         }
         (Method::GET, ["v1", "chats"]) => ok(&ask(shared, Call::Chats).await?),
@@ -542,9 +590,14 @@ async fn route(shared: &Shared, request: Request<Incoming>) -> Result<Answered, 
         }
         (Method::POST, ["v1", "chats", id, "apply"]) => {
             let chat = chat(id)?;
-            ask(shared, |reply| Call::Apply { chat, reply })
-                .await?
-                .map_err(refused)?;
+            let choices: Option<Choices> = maybe_body(request).await?;
+            ask(shared, |reply| Call::Apply {
+                chat,
+                choices,
+                reply,
+            })
+            .await?
+            .map_err(refused)?;
             ok(&serde_json::json!({}))
         }
         (Method::POST, ["v1", "chats", id, "discard"]) => {

@@ -163,6 +163,7 @@ fn file_diff(file: crate::changes::FileChange) -> wire::FileDiff {
         (file.old, file.new)
     };
     wire::FileDiff {
+        kept: file.accepted,
         path: file.path,
         kind: kind.into(),
         before,
@@ -493,7 +494,12 @@ impl App {
                     let _ = reply.send(self.remote_answer(chat, answer, ctx));
                 }
                 Call::Changes { chat, reply } => self.remote_changes(chat, reply),
-                Call::Apply { chat, reply } => {
+                Call::Apply {
+                    chat,
+                    choices: Some(choices),
+                    reply,
+                } => self.remote_apply(chat, choices, reply),
+                Call::Apply { chat, reply, .. } => {
                     let _ = reply.send(self.remote_settle(chat, true));
                 }
                 Call::Discard { chat, reply } => {
@@ -617,22 +623,70 @@ impl App {
             let _ = reply.send(Ok(wire::Changes {
                 files: Vec::new(),
                 can_settle: false,
+                revision: None,
             }));
             return;
         };
         let can_settle = !task.running();
+        // What you rejected in the window is rejected on the phone too.
+        let before = task.review.files.clone();
         self.handle.spawn_blocking(move || {
-            let files = crate::changes::changed_files(&sandbox)
-                .map(|files| files.into_iter().map(file_diff).collect())
+            let changes = crate::changes::changed_files(&sandbox, &before)
+                .map(|(revision, files)| wire::Changes {
+                    files: files.into_iter().map(file_diff).collect(),
+                    can_settle,
+                    revision: Some(revision),
+                })
                 .map_err(|error| format!("Its changes can't be read: {error}"));
-            let _ = reply.send(files.map(|files| wire::Changes { files, can_settle }));
+            let _ = reply.send(changes);
         });
     }
 
-    /// Applies or discards the chat's changes as the window's buttons do.
-    /// The window shows that chat: what happens is seen there too, and
-    /// anything it has to ask (unsaved edits) is asked there.
-    fn remote_settle(&mut self, chat: u64, apply: bool) -> Result<(), String> {
+    /// Applies the parts a phone kept. The phone hears once it's done, or why
+    /// it isn't.
+    fn remote_apply(
+        &mut self,
+        chat: u64,
+        choices: wire::Choices,
+        reply: anvil_remote::Reply<Result<(), String>>,
+    ) {
+        let index = match self.ready_to_settle(chat) {
+            Ok(index) => index,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let refused = if !choices.files.iter().any(|file| file.kept.contains(&true)) {
+            Some("You rejected every change: discard them instead.")
+        } else if !self.unsaved_here(false).is_empty() {
+            Some("There are unsaved edits on the computer: save or close them there first.")
+        } else if self.tasks[index].review.unsettled() {
+            Some("Anvil is still busy with its changes: try again in a moment.")
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            let _ = reply.send(Err(why.into()));
+            return;
+        }
+        let (handle, servers) = (self.handle.clone(), self.servers.clone());
+        let task = &mut self.tasks[index];
+        let Some(sandbox) = &task.sandbox else {
+            return;
+        };
+        let files = choices.files.into_iter();
+        let chosen = files.map(|file| (file.path, file.kept)).collect();
+        let done = move |result| {
+            let _ = reply.send(result);
+        };
+        task.review
+            .apply_chosen(sandbox, &servers, &handle, (choices.revision, chosen), done);
+    }
+
+    /// The chat, shown in the window, if its changes can be applied or
+    /// discarded now; otherwise why not. What happens is seen there too.
+    fn ready_to_settle(&mut self, chat: u64) -> Result<usize, String> {
         let index = self
             .chat_for_phone(chat)
             .ok_or("That chat isn't on the computer any more.")?;
@@ -655,6 +709,13 @@ impl App {
         if !self.select_chat(index) {
             return Err("Its project can't be opened on the computer.".into());
         }
+        Ok(index)
+    }
+
+    /// Applies or discards the chat's changes as the window's buttons do:
+    /// anything the window has to ask (unsaved edits) is asked there.
+    fn remote_settle(&mut self, chat: u64, apply: bool) -> Result<(), String> {
+        self.ready_to_settle(chat)?;
         if apply {
             self.apply();
             if self.ask.is_some() {

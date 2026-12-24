@@ -23,9 +23,9 @@ pub struct About {
     pub model: Option<String>,
     /// Its projects, the latest first.
     pub projects: Vec<Project>,
-    /// Where it can be reached now: its addresses on your networks, and a
-    /// name it answers to on the local network whatever its address
-    /// (`server::local_name`). The phone keeps them for when an address
+    /// Where it can be reached now: its addresses on your networks, its name
+    /// on Tailscale if it has one, and a name it answers to on the local
+    /// network whatever its address (`server::local_name`). The phone keeps them for when an address
     /// changes. Empty from an older Anvil.
     #[serde(default)]
     pub hosts: Vec<String>,
@@ -183,6 +183,28 @@ pub struct Changes {
     /// Whether Apply and Discard can be done now: not while it runs, nor once
     /// it was settled.
     pub can_settle: bool,
+    /// Which state of the sandbox `files` shows: [`Choices`] name it. None
+    /// from an Anvil that applies all or nothing. It would ignore choices
+    /// and apply everything, so don't offer them then.
+    #[serde(default)]
+    pub revision: Option<String>,
+}
+
+/// What to apply of a chat's changes, as reviewed on the phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choices {
+    /// [`Changes::revision`]. If the sandbox changed since, nothing is
+    /// applied: you haven't seen what's there now.
+    pub revision: String,
+    /// Every changed file.
+    pub files: Vec<Kept>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub path: String,
+    /// As [`FileDiff::kept`], with your choices.
+    pub kept: Vec<bool>,
 }
 
 /// One changed file: as it was, and as the chat left it.
@@ -198,6 +220,11 @@ pub struct FileDiff {
     pub after: String,
     /// Not text, or too large to send: only its name.
     pub left_out: bool,
+    /// Whether each part of the change is kept, as chosen in the window so
+    /// far: one per hunk (3 lines around each), or one for a file without
+    /// any. Empty from an older Anvil.
+    #[serde(default)]
+    pub kept: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
