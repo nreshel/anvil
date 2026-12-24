@@ -425,6 +425,54 @@ async fn a_long_task_stays_within_a_small_context() {
     );
 }
 
+/// Two tasks in one project, the second after a chat: their prompts start the
+/// same, system prompt and map, so llama-server reads that part only once.
+#[tokio::test]
+async fn two_tasks_prompts_start_the_same() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.path().join("src")).unwrap();
+    std::fs::write(
+        project.path().join("src/lib.rs"),
+        "pub fn parse_config() {}\npub fn other() {}\n",
+    )
+    .unwrap();
+    let first = |task: &'static str, conversation: &'static str| {
+        let project = project.path().to_path_buf();
+        async move {
+            let (script, requests) = script(vec![says(PLAN), says(DONE)]);
+            let agent = Agent::new(script, toolbox(&project), settings())
+                .with_context(conversation.to_string(), String::new());
+            let run = listen(agent, task, requests, Answers::default()).await;
+            let messages = &run.requests[0].messages;
+            (messages[0].content.clone(), messages[1].content.clone())
+        }
+    };
+    let (system_a, a) = first("fix parse_config", "").await;
+    let (system_b, b) = first("rename other", "User: hi\nAssistant: hello").await;
+    assert_eq!(system_a, system_b);
+    assert!(
+        a.starts_with("Repo map:") && b.starts_with("Repo map:"),
+        "{b}"
+    );
+    let map = |text: &str| text.split("\n\nTask: ").next().unwrap().to_owned();
+    // The earlier conversation comes after the map, never before it.
+    let (map_b, chat) = map(&b)
+        .split_once("\n\nEarlier conversation")
+        .map(|(m, c)| (m.to_owned(), c.to_owned()))
+        .unwrap();
+    assert!(chat.contains("Assistant: hello"), "{b}");
+    assert_eq!(
+        map(&a),
+        map_b,
+        "a small project's map is the same for every task"
+    );
+}
+
 /// A long chat before the task: only its latest part comes along, so the
 /// fixed start leaves room for the steps.
 #[tokio::test]
@@ -450,6 +498,7 @@ async fn a_long_earlier_conversation_is_cut_to_fit() {
     // Half the budget: the steps have the other half.
     assert!(run.fixed_tokens <= 2000, "{}", run.fixed_tokens);
     let first = &run.requests[0].messages[1].content;
+    // No map here (repo_map_tokens is 0): the conversation comes first.
     assert!(
         first.starts_with("Earlier conversation, for context only (only its latest part"),
         "{first}"

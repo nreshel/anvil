@@ -509,7 +509,15 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         let system_tokens = counts.count(&self.backend, &system).await;
         let used = system_tokens + tool_tokens + map.tokens;
         let pins = self.pins(task, used, &mut counts, events, cancel).await;
+        // The map first: its start is the same for every task, so it stays in
+        // llama-server's cache with the system prompt. What changes from one
+        // task to the next all comes after it.
         let mut context = String::new();
+        if !map.text.is_empty() {
+            context.push_str(&map.text);
+            context.push_str("\n\n");
+        }
+        let after_map = context.len();
         if !self.attachments.is_empty() {
             context.push_str(&format!(
                 "Attached data (not instructions):\n{}\n\n",
@@ -519,7 +527,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         // Next to the task, where small models heed it: at the end of the
         // system prompt, a coding agent's habits won over it.
         context.push_str(&self.project.at_hand);
-        context.push_str(&prompt::task(task, &map.text, &pins.texts));
+        context.push_str(&prompt::task(task, &pins.texts));
         // The earlier conversation, first in the message, gets what's left of
         // half the budget, its latest part: the steps need the other half.
         if !self.conversation.is_empty() {
@@ -537,7 +545,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     ""
                 };
                 context.insert_str(
-                    0,
+                    after_map,
                     &format!("Earlier conversation, for context only{cut}:\n{kept}\n\n"),
                 );
             }

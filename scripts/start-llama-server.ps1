@@ -61,6 +61,8 @@ if ($p.mtp_tokens) {
     $argList += '--spec-type', 'draft-mtp', '--spec-draft-n-max', $p.mtp_tokens
     if ($p.mtp_file) { $argList += '--model-draft', $p.mtp_file }
 }
+# Reuse matching pieces of the last prompt (256 tokens or more), as the app does.
+if (-not ($s.extra_args -match '(^|\s)--cache-reuse(\s|=|$)')) { $argList += '--cache-reuse', 256 }
 if ($s.extra_args) { $argList += ($s.extra_args -split '\s+' | Where-Object { $_ }) }
 
 # Show the exact command, so you can learn the flags and copy it if needed.
