@@ -1,4 +1,5 @@
 //! Per-turn project customization. Commands need approval before a hook runs.
+use crate::plugins::text::read;
 use crate::plugins::{Active, Choice, Moment, Plugin, Skill, ToolServer};
 use crate::{AgentEvent, Events};
 use anvil_llm::CancellationToken;
@@ -79,13 +80,6 @@ pub fn project_files(root: &Path) -> Vec<PathBuf> {
         .chain([root.join("AGENTS.override.md")])
         .filter(|p| p.is_file())
         .collect()
-}
-
-pub(crate) fn read(path: &Path) -> Option<String> {
-    if !path.is_file() || path.metadata().ok()?.len() > 1024 * 1024 {
-        return None;
-    }
-    fs::read_to_string(path).ok()
 }
 
 /// Where your own skills are: your folder, and Codex's.
@@ -618,6 +612,20 @@ fn parse_rules(text: &str, global: bool) -> Option<Vec<Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_skill_saved_with_windows_line_endings_is_described() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join(".git")).unwrap();
+        let folder = root.path().join(".agents/skills/crlf-skill");
+        fs::create_dir_all(&folder).unwrap();
+        let text = "---\r\nname: crlf-skill\r\ndescription: Checks it.\r\n---\r\nSteps.\r\n";
+        fs::write(folder.join("SKILL.md"), text).unwrap();
+        let skills = project_skills(root.path());
+        let (skill, own) = skills.iter().find(|(s, _)| s.name == "crlf-skill").unwrap();
+        assert_eq!(skill.description, "Checks it.");
+        assert!(own);
+    }
+
     #[test]
     fn restrictive_prefix_wins_over_a_broader_rule() {
         let rules = parse_rules(

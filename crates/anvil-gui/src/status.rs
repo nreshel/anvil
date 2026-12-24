@@ -62,6 +62,41 @@ impl Gpu {
     }
 }
 
+/// The RAM the model's llama-server holds, every 5 seconds: the only memory
+/// figure on a Mac, whose GPU shares the RAM, or without an NVIDIA card.
+pub struct ServerMemory {
+    bytes: Arc<Mutex<Option<u64>>>,
+}
+
+impl ServerMemory {
+    pub fn watch(host: anvil_setup::models::Host, ctx: &egui::Context) -> Self {
+        let bytes = Arc::new(Mutex::new(None));
+        // Weak: once the window is gone, so is the watcher.
+        let (seen, ctx) = (Arc::downgrade(&bytes), ctx.clone());
+        std::thread::spawn(move || {
+            loop {
+                let now = host.server_memory();
+                let Some(seen) = seen.upgrade() else {
+                    return;
+                };
+                // Changes under a tenth of a GB aren't worth a frame.
+                let before = std::mem::replace(&mut *lock(&seen), now);
+                let tenths = |bytes: Option<u64>| bytes.map(|bytes| bytes / (100 << 20));
+                if tenths(before) != tenths(now) {
+                    ctx.request_repaint();
+                }
+                drop(seen);
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+        Self { bytes }
+    }
+
+    pub fn bytes(&self) -> Option<u64> {
+        *lock(&self.bytes)
+    }
+}
+
 /// "5123, 16311" (the first GPU's line) → (5123, 16311).
 pub fn parse_memory(text: &str) -> Option<(u32, u32)> {
     let line = text.lines().next()?;

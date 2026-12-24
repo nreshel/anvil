@@ -150,7 +150,7 @@ Next:
 
 | Step | What | Size |
 | --- | --- | --- |
-| Run it on real iPhones | Measure what the in-app engine really takes on 6, 8 and 12 GB phones and correct the tuner's phone overhead, then set the speed efficiency from measured tokens/s | S |
+| Run it on real iPhones | **Started**: *Measure* on the Models screen records memory and speed, and the tuner's phone overhead follows what it measured. Still to do: run it on 6, 8 and 12 GB phones and fold the shared results into the defaults; ship llama.cpp's Metal shaders built (a `.metallib`) to end the first-launch wait | S |
 | Tools on the phone | Tool calls written the way each model's template expects, for the phone's own tools | S |
 | Android | A Jetpack Compose app on the same `anvil-mobile` library (Vulkan or CPU) | L |
 | Heat and battery | Shorter replies or a smaller model when the phone is hot or on low power | S |
@@ -163,8 +163,8 @@ Next:
 | **Voice** | Speech in (whisper.cpp) and out (a small local TTS such as Piper or Kokoro). It's what makes the phone app worth having. | M |
 | **Organization** | Tasks, reminders and a daily brief, stored locally, plus MCP connectors for calendar and mail (the MCP client already exists). | M |
 | **Learning mode** | A tutor persona, quizzes and spaced-repetition flashcards made from a chat or a document. | M |
-| **Model manager** | Disk use per model, delete or update, past speed measurements, and "a better model for your computer is out" when the daily list changes. | S |
-| **Live meter** | Tokens/s, memory, and how full the context is, in the status bar. | S |
+| **Model manager** | **Started**: Settings → Models lists the downloaded models with their size, speed here and the profile using each, and deletes one or an unfinished download. Still to do: "update" when the list has a newer file, and "a better model for your computer is out" when the daily list changes. | S |
+| **Live meter** | **Done**: tokens/s, cache and context in the status bar, with VRAM (NVIDIA) or the model server's RAM. | S |
 | **Search and export of chats**, and sync between your devices (end-to-end encrypted) once there's a phone app. | S / L |
 | **Optional cloud fallback** | Off by default: with your own API key, send one hard question to a large model, clearly marked as leaving the computer. | M |
 
@@ -174,7 +174,7 @@ Next:
 | --- | --- | --- |
 | **Diagnostics after every edit** from the language server (rust-analyzer, pyright, tsserver) | Small models fix errors well once they see them. This is a faster and more precise signal than rerunning the build. | M |
 | **Tab completion in the editor** (fill-in-the-middle) with a small coder model, loaded beside the main one when memory allows | It's the coding feature people use most. The router and the tuner already handle two models. | M |
-| **Project rules file** (`ANVIL.md`) read into every task in a project | Conventions, commands and things to avoid, the way other agents do it. | S |
+| **Project rules file** read into every task in a project | **Done**: the project's `AGENTS.md` (or `AGENTS.override.md`) is read into every task. | S |
 | **Git end to end**: a branch per task, a written commit message, and a PR through `gh` | The sandbox already uses git, so this is mostly glue. | S |
 | **Semantic code search** beside the repo map | Embeddings for "where do we handle X" in large projects. Shares its index with "Your documents". | M |
 | **Try N approaches** in parallel sandboxes (worktrees) and keep the one whose tests pass | It trades local compute for quality, which suits small models. | M |
@@ -185,9 +185,22 @@ Next:
 
 ## Suggested order
 
-1. Tuning panel + threads + model manager + live meter (small things that make the new tuning visible).
-2. Diagnostics after edits + project rules file + prompt caching (developer mode quality).
-3. Real-iPhone measurements.
-4. Your documents (pictures in chat are in, on both apps).
-5. Android on the same mobile library.
-6. Voice, organization and learning on top of the mobile apps.
+Revised 2026-12-24. Done since the first order: the live meter, the model manager's list and
+delete, Measure on the iPhone, plugin servers that stay running, the project rules file
+(`AGENTS.md`, read into every task), and pictures in chat on both apps (vision, with each
+model's projector file).
+
+1. **Finish the real-iPhone measurements**: run Measure on 6, 8 and 12 GB phones, fold the
+   shared results into the phone defaults, and ship llama.cpp's Metal shaders built (`.metallib`)
+   so the first launch doesn't wait.
+2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
+   workspace, and only on one branch or by hand.
+3. **Remote mode's rough edges**: reconnect after the phone sleeps or changes network, find
+   the computer on the network, and review its changes on the phone.
+4. **Tuning panel + threads on performance cores + heat and battery profiles**: make the
+   tuning visible and keep a hot phone or a laptop on battery responsive.
+5. **The rest of the model manager**: "update" when the list has a newer file, and "a better
+   model for your computer is out".
+6. **Developer mode quality**: diagnostics after edits and keeping the project's prompt cached.
+7. **Voice**, then **your documents**.
+8. Android on the same mobile library; organization and learning on top of the mobile apps.

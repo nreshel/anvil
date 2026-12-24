@@ -94,7 +94,13 @@ pub(super) fn correction(ratios: Vec<f64>) -> f64 {
 }
 
 fn middle(mut values: Vec<f64>) -> Option<f64> {
-    values.retain(|value| value.is_finite() && *value > 0.0);
+    values.retain(|value| *value > 0.0);
+    middle_of_any(values)
+}
+
+/// The middle value, negative ones too.
+pub(super) fn middle_of_any(mut values: Vec<f64>) -> Option<f64> {
+    values.retain(|value| value.is_finite());
     values.sort_by(f64::total_cmp);
     let half = values.len() / 2;
     match values.len() {

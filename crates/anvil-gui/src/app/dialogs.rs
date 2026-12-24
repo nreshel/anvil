@@ -348,8 +348,11 @@ impl App {
 
     pub(super) fn settings(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
-            // Read again next time: the assistant may have added to it.
+            // Read again next time: the assistant may have added to it, and
+            // setup may have downloaded a model.
             self.about_you = None;
+            self.kept_models = None;
+            self.kept_error = None;
             return;
         }
         let config_path: Option<PathBuf> = self.config.as_ref().map(|(_, path)| path.clone());
@@ -407,9 +410,12 @@ impl App {
         config_path: Option<&Path>,
         defaults: Option<&(u32, String)>,
     ) {
-        if cfg!(any(target_os = "macos", windows)) && !self.demo {
+        let sets_up = cfg!(any(target_os = "macos", windows)) && !self.demo;
+        if sets_up || self.models_root.is_some() {
             widgets::section(ui, "Models");
             ui.add_space(6.0);
+        }
+        if sets_up {
             setting(
                 ui,
                 "Local model setup",
@@ -432,6 +438,13 @@ impl App {
                     }
                 },
             );
+            divider(ui);
+        }
+        if self.models_root.is_some() {
+            self.kept_models_settings(ui);
+            self.kept_models_error(ui);
+        }
+        if sets_up || self.models_root.is_some() {
             ui.add_space(16.0);
         }
         let prefs = &mut self.prefs;

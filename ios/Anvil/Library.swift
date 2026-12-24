@@ -34,6 +34,13 @@ final class Library {
     var reopening: String? = LastModel.saved?.name
     /// Model files of yours on their way in, by name.
     var copying: String?
+    /// The model being measured (Measure on the Models screen).
+    var measuring: String?
+    /// What stops the measuring, and whether you did.
+    private var measureStop: Stop?
+    private var measureStopped = false
+    /// What Measure found last, to show and share.
+    var measured: Measured?
     let chat = ChatSession()
     /// Anvil on your computer, when you use it from here.
     let computer = ComputerSession()
@@ -341,6 +348,44 @@ final class Library {
         await retune()
     }
 
+    /// Measures what `model` really takes here, and how fast it reads and
+    /// writes: the tuner then uses that for it and for the others. Nothing
+    /// else is loaded meanwhile.
+    func measureModel(_ model: Recommendation) async {
+        guard model.onDevice, measuring == nil, loading == nil else {
+            return
+        }
+        chat.unload()
+        measuring = model.name
+        error = nil
+        let stop = Stop()
+        measureStop = stop
+        measureStopped = false
+        defer {
+            measuring = nil
+            measureStop = nil
+        }
+        let heat = Device.heat
+        do {
+            let (path, settings) = (model.path, model.settings)
+            let result = try await Task.detached(priority: .userInitiated) {
+                try measure(path: path, settings: settings, stop: stop)
+            }.value
+            measured = Measured(name: model.name, result: result, device: device, heat: heat)
+        } catch {
+            if !measureStopped {
+                self.error = message(error)
+            }
+        }
+        await retune()
+    }
+
+    /// Stops measuring: nothing is kept.
+    func stopMeasuring() {
+        measureStopped = true
+        measureStop?.stop()
+    }
+
     /// Brings in model files you have (GGUF, all the parts of one in parts),
     /// as the desktop's "Choose a GGUF file…": the tuner then lists them, and
     /// tunes them like the rest.
@@ -455,5 +500,41 @@ extension Recommendation {
     /// The path of the file that lets it see, if that's here.
     var seeing: String? {
         projector.map(\.path).flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+    }
+}
+
+/// What Measure found, with what it was measured on.
+struct Measured: Identifiable {
+    let id = UUID()
+    let name: String
+    let result: ModelMeasurement
+    let device: DeviceInfo?
+    /// How warm the device was: a hot one runs slower.
+    let heat: String
+
+    /// All of it as text, to share: with Anvil's makers, say, to correct
+    /// the tuner for this device.
+    var report: String {
+        let r = result
+        var lines = ["Anvil: Measure"]
+        if let device {
+            lines.append("Device: \(device.chip), \(device.ram.bytes) RAM, \(device.available.bytes) for Anvil")
+            lines.append("App: \(device.engine)")
+        }
+        lines.append("Model: \(name) (\(r.file)), \(r.modelBytes.bytes)")
+        lines.append("Loaded with: \(r.context / 1024)K context, \(r.cacheBits)-bit cache, in \(String(format: "%.1f", r.loadSeconds)) s")
+        lines.append("Memory taken: \(r.memoryTaken.map(\.bytes) ?? "can't be read here")")
+        lines.append("Prompt: \(r.promptTokens) tokens\(Self.speed(r.promptTokensPerSecond))")
+        var reply = "Reply: \(r.generatedTokens) tokens\(Self.speed(r.tokensPerSecond))"
+        if let first = r.secondsToFirstToken {
+            reply += String(format: ", first word after %.1f s", first)
+        }
+        lines.append(reply)
+        lines.append("Heat: \(heat)")
+        return lines.joined(separator: "\n")
+    }
+
+    static func speed(_ tokensPerSecond: Double?) -> String {
+        tokensPerSecond.map { String(format: " at %.0f tokens/s", $0) } ?? ""
     }
 }

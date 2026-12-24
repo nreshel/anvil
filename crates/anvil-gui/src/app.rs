@@ -14,6 +14,7 @@ mod dialogs;
 mod drafts;
 mod files;
 mod github;
+mod kept_models;
 mod layout;
 mod model_setup;
 mod plugins;
@@ -45,7 +46,7 @@ use crate::attachments::Attachments;
 use crate::changes::{Finished, Request};
 use crate::models::{self, Models, Offers, State};
 use crate::palette::{Command, Palette};
-use crate::status::Gpu;
+use crate::status::{Gpu, ServerMemory};
 use crate::task::{Always, SavedChat, Task, Turn};
 use crate::thread::Item;
 use crate::{demo, theme};
@@ -263,6 +264,15 @@ pub struct App {
     memory: Option<Memory>,
     /// It, as Settings shows it while it's open.
     about_you: Option<String>,
+    /// Where setup keeps its models (`first_run::home`), on a computer that
+    /// sets models up.
+    models_root: Option<PathBuf>,
+    /// The models in it, as Settings shows them while it's open.
+    kept_models: Option<Vec<anvil_setup::first_run::Kept>>,
+    /// The one you asked to delete, until you say yes or no.
+    deleting_model: Option<anvil_setup::first_run::Kept>,
+    /// Why the last one couldn't be deleted.
+    kept_error: Option<String>,
     config: Option<(Config, PathBuf)>,
     config_error: Option<String>,
     /// No settings file was found: a new computer, not a mistake.
@@ -310,6 +320,8 @@ pub struct App {
     /// How hard each model can think.
     offers: Offers,
     gpu: Gpu,
+    /// The model server's RAM, for the status bar where the GPU's isn't known.
+    server_memory: Option<ServerMemory>,
     /// Phones using Anvil here.
     remote: remote::Remote,
 }
@@ -406,6 +418,9 @@ impl App {
             .filter(|_| !options.demo)
             .map(|(config, _)| Models::watch(config.clone(), offers.clone(), &handle, ctx));
 
+        let server_memory = models
+            .as_ref()
+            .map(|models| ServerMemory::watch(models.host(), ctx));
         let mut app = Self {
             runtime: Some(runtime),
             handle,
@@ -413,6 +428,10 @@ impl App {
             own,
             memory: Memory::home(),
             about_you: None,
+            models_root: kept_models::models_root(options.demo),
+            kept_models: None,
+            deleting_model: None,
+            kept_error: None,
             config,
             config_error,
             config_path_missing,
@@ -456,6 +475,7 @@ impl App {
             models,
             offers,
             gpu: Gpu::watch(ctx),
+            server_memory,
             remote: remote::Remote::new(),
         };
         // Finder can launch the app in /. Never index the entire disk by default.
@@ -1412,6 +1432,7 @@ impl eframe::App for App {
         self.settings(&ctx);
         self.restore_dialog(&ctx);
         self.delete_dialog(&ctx);
+        self.delete_model_dialog(&ctx);
         self.plugin_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);

@@ -322,6 +322,17 @@ impl Host {
     }
 
     /// Yours and setup's, if it's another.
+    /// Bytes the llama-servers of anvil.toml hold in RAM now; None if none
+    /// runs. Looks at every process: call it off the window's thread.
+    pub fn server_memory(&self) -> Option<u64> {
+        let total: u64 = self
+            .servers()
+            .iter()
+            .filter_map(|server| server_process(server, sysinfo::Process::memory).ok())
+            .sum();
+        (total > 0).then_some(total)
+    }
+
     fn servers(&self) -> Vec<ServerConfig> {
         let servers = [Some(&self.config.server), self.config.second_server()];
         servers.into_iter().flatten().cloned().collect()

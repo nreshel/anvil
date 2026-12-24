@@ -177,7 +177,7 @@ impl Setting {
     }
 
     /// Bytes beside the weights.
-    fn beside(self, shape: &Shape) -> u64 {
+    pub(super) fn beside(self, shape: &Shape) -> u64 {
         let batch = if self.big_batch {
             BIG_BATCH_WORKSPACE
         } else {
@@ -298,7 +298,11 @@ impl Assessment {
     /// in RAM. Apple's chips have no card to serve: with `WORKSPACE`, 0.6 GiB
     /// there (Qwen3.5 0.8B and granite 4.2 3b), and half a GiB of earlier
     /// conversations once there are some. A phone's app runs it the same way.
+    /// A phone that measured what its models took (`footprints`) uses that.
     pub(super) fn overhead(&self) -> u64 {
+        if let Some(measured) = self.measured_overhead {
+            return measured;
+        }
         if self.unified() {
             3 * GIB / 4
         } else {
@@ -491,6 +495,42 @@ impl Assessment {
             })
             .collect();
         self.correction = speeds::correction(ratios);
+        if self.phone {
+            self.measured_overhead = self.overhead_from(&footprints::read(&self.root));
+        }
+    }
+
+    /// What llama.cpp took beside each measured model and its cache: the
+    /// middle of those, within `footprints::LEAST` and `MOST`. Only
+    /// measurements that took at least the model itself count: below that,
+    /// the system didn't count all of its file, and they tell nothing of the rest.
+    pub(super) fn overhead_from(&self, footprints: &[footprints::Footprint]) -> Option<u64> {
+        let extras = footprints
+            .iter()
+            .filter_map(|footprint| {
+                let model = self.local.iter().find(|model| {
+                    model
+                        .path
+                        .file_name()
+                        .is_some_and(|file| file.to_string_lossy() == footprint.file)
+                })?;
+                let shape = model.about.shape.as_ref()?;
+                if footprint.bytes < model.bytes {
+                    return None;
+                }
+                let setting = Setting {
+                    ctx: footprint.ctx,
+                    kv: footprint.kv(),
+                    apart: false,
+                    big_batch: false,
+                };
+                let expected = model.bytes + setting.beside(shape);
+                Some(footprint.bytes as f64 - expected as f64)
+            })
+            .collect();
+        let middle = speeds::middle_of_any(extras)?;
+        let (least, most) = (footprints::LEAST as f64, footprints::MOST as f64);
+        Some(middle.clamp(least, most) as u64)
     }
 
     pub fn outlook(&self, candidate: &Candidate, purpose: Purpose) -> Outlook {

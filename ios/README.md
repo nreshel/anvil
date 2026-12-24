@@ -47,6 +47,11 @@ What the app does, as Anvil does on a computer:
   by *Thinking…*, ends it straight away.
 - **Speeds measured here**: each reply's speed is kept (`speeds.json`), and the Models screen
   shows it for models that ran, and corrects its estimates for the others with it.
+- **Measure**: on the Models screen, *Measure* by a model you have loads it, reads a long
+  prompt and writes a reply, then shows what that took: memory, reading and writing speed,
+  loading time and how warm the device was. *Share the results* sends them as text. The
+  speed counts like any reply's; the memory (`footprints.json`) corrects what the tuner
+  allows beside each model and its cache on this device, instead of the amount measured on a Mac.
 - **Your own model**: *Use a GGUF file…* on the Models screen copies one from Files; the tuner
   lists and tunes it like the rest.
 - **Developer mode** (Settings): Ask and Agent, with the desktop's agent. Open a project (the

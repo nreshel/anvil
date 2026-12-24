@@ -1465,3 +1465,36 @@ fn a_project_from_github_sends_its_changes_back() {
     frames(&mut harness, 4);
     assert!(harness.query_by_label("Open from GitHub").is_some());
 }
+
+#[test]
+fn a_downloaded_model_is_deleted_from_settings_after_you_say_yes() {
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let models = home.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let file = models.join("tiny-model.gguf");
+    std::fs::write(&file, b"GGUF not much more").unwrap();
+    std::fs::write(models.join("big.gguf.1.part"), vec![0; 1000]).unwrap();
+    let mut harness = demo(project.path());
+    harness.state_mut().models_root = Some(home.path().to_owned());
+    harness.step();
+    harness.state_mut().settings_open = true;
+    frames(&mut harness, 4);
+    picture(&mut harness, "downloaded-models");
+    assert!(harness.query_by_label("Delete big.gguf.1.part").is_some());
+
+    // No: it stays.
+    harness.get_by_label("Delete tiny-model").click();
+    frames(&mut harness, 3);
+    harness.get_by_label("Cancel").click();
+    frames(&mut harness, 3);
+    assert!(file.is_file());
+
+    harness.get_by_label("Delete tiny-model").click();
+    frames(&mut harness, 3);
+    harness.get_by_label("Delete").click();
+    frames(&mut harness, 3);
+    assert!(!file.exists());
+    assert!(harness.query_by_label("Delete tiny-model").is_none());
+    assert!(harness.query_by_label("Delete big.gguf.1.part").is_some());
+}
