@@ -177,7 +177,6 @@ final class AnvilTests: XCTestCase {
 
     /// A plugin's tool you always allow doesn't ask again; others do.
     @MainActor
-    @MainActor
     func testYourDocumentsAreReadAndForgotten() async throws {
         let home = try folder()
         let notes = home.appendingPathComponent("Notes", isDirectory: true)
@@ -229,6 +228,7 @@ final class AnvilTests: XCTestCase {
         XCTFail("\(documents.status)")
     }
 
+    @MainActor
     func testAToolYouAlwaysAllowDoesNotAsk() {
         let chat = ChatSession()
         let before = chat.alwaysAllowed
