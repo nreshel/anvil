@@ -55,6 +55,9 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             ));
         }
         message.push_str(task);
+        if self.heard {
+            message.push_str(prompt::HEARD);
+        }
         let mut request = ChatRequest {
             messages: vec![Message::system(system), Message::user(message)],
             max_tokens: Some(self.settings.reply_max_tokens),
