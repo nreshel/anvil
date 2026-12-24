@@ -1,0 +1,50 @@
+# Builds Anvil on Windows and runs every test, on every push to any branch.
+name: Windows
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # .cargo/config.toml names a folder on the PC that Anvil is written on.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target/windows
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Look at this PC
+        # bash stops at the first command that fails; PowerShell goes on.
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version && cargo clippy --version && git --version
+      # What cargo downloads. Not what it builds: that's several GB.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-windows-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-
+      # Each step runs even if the one before failed: one run then says
+      # everything that's wrong.
+      - name: Run the tests
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+      - name: Check the code
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
