@@ -81,6 +81,10 @@ on either device. The phone reaches the computer on the same network, or anywher
 [Tailscale](https://tailscale.com). The connection is HTTPS. Each phone checks the computer's
 certificate (its fingerprint was in the QR code) and has a key of its own, which
 **Forget** takes back. Anvil answers phones only while it's open. Hidden in the Dock is fine.
+When the computer's address changes, the phone still finds it on the same network: Anvil
+answers for a name of its own there (`anvil-<8 letters of its certificate>.local`, over mDNS),
+and tells the phone its addresses each time they talk. A chat's changes can be reviewed on the
+phone too, and applied or discarded; the window then shows that chat.
 
 ## Set up a model
 

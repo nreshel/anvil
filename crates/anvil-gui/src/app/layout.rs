@@ -500,19 +500,8 @@ impl App {
             if select.is_some() {
                 self.plugins.open = false;
             }
-            if let Some(index) = select
-                && self.current != select
-            {
-                let project = self.tasks[index].project.clone();
-                if self.prefs.project.as_ref() != Some(&project) {
-                    self.open_project(project.clone());
-                    if self.prefs.project.as_ref() != Some(&project) {
-                        return;
-                    }
-                }
-                self.clear_notes();
-                self.current = Some(index);
-                self.panel_over = false;
+            if let Some(index) = select {
+                self.select_chat(index);
             }
         }
     }
