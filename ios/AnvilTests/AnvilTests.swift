@@ -295,6 +295,7 @@ final class AnvilTests: XCTestCase {
     }
 
     /// A file can go without words: the model is asked what it says.
+    @MainActor
     func testAFileWithoutWordsIsAskedAbout() {
         let file = ChatSession.Attached(name: "note.txt", text: "3 pm")
         XCTAssertEqual(ChatSession.asked("When?", files: [file]), "When?")
