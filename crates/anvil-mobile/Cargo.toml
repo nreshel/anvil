@@ -20,6 +20,8 @@ anvil-llm.workspace = true
 anvil-tools.workspace = true
 # Plugins' tool servers on the web, which the phone can reach.
 anvil-mcp.workspace = true
+# The natural voice that reads answers aloud.
+anvil-voice.workspace = true
 # Remote mode: Anvil on your computer. Only its client.
 anvil-remote.workspace = true
 serde_json.workspace = true

@@ -64,19 +64,18 @@ struct SettingsView: View {
                         : "Anvil reads this in every chat, and asks before it adds to it. It stays on this device.")
                 }
                 .listRowBackground(Anvil.surface)
+                DocumentsSection()
                 Section {
                     Picker("Read answers aloud", selection: $voice.aloud) {
                         ForEach(Voice.Aloud.allCases) { choice in
                             Text(choice.name).tag(choice)
                         }
                     }
+                    NaturalVoiceRows()
                 } header: {
                     SectionLabel(text: "Voice")
                 } footer: {
-                    Text("Tap the microphone in the message box and talk, or the orange button to talk hands-free. "
-                        + "Your voice stays on this device. "
-                        + "In Silent Mode, answers are read by themselves only when you talk hands-free: tap the speaker under one to hear it. "
-                        + "For a better voice, download one in the iPhone's Settings, under Accessibility.")
+                    Text(NaturalVoiceRows.note(voice.natural))
                 }
                 .listRowBackground(Anvil.surface)
                 Section {

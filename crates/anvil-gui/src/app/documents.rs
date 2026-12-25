@@ -53,6 +53,10 @@ impl App {
                 let text = format!("Anvil couldn't keep up with your documents: {error}");
                 ui.add(Label::new(RichText::new(text).size(12.5).color(t.bad)).wrap());
             }
+            if !status.waiting.is_empty() {
+                let text = elsewhere(status.waiting.len());
+                ui.add(Label::new(RichText::new(text).size(12.5).color(t.text_2)).wrap());
+            }
             problems(ui, &status.problems);
         }
         ui.add_space(6.0);
@@ -97,6 +101,15 @@ fn progress(status: &DocumentsStatus) -> String {
         None if status.files == 0 => "No documents found in there yet.".into(),
         None => format!("{} to ask about.", count(status.files)),
     }
+}
+
+/// The ones that aren't on this Mac now.
+fn elsewhere(count: usize) -> String {
+    let what = match count {
+        1 => "1 more is only in iCloud, or another app's cloud".to_string(),
+        count => format!("{count} more are only in iCloud, or another app's cloud"),
+    };
+    format!("{what}. Anvil reads what you download: in Finder, right-click, Download Now.")
 }
 
 /// The files that couldn't be read, once you want to see them.
@@ -152,5 +165,7 @@ mod tests {
         assert_eq!(progress(&status), "1 document to ask about.");
         status.reading = Some((4, 20));
         assert!(progress(&status).starts_with("Reading 5 of 20."));
+        assert!(elsewhere(1).starts_with("1 more is only in iCloud"));
+        assert!(elsewhere(3).starts_with("3 more are only in iCloud"));
     }
 }

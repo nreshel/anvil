@@ -21,6 +21,8 @@ serde_json.workspace = true
 anvil-sandbox.workspace = true
 anvil-setup.workspace = true
 anvil-tools.workspace = true
+# The natural voice that reads answers aloud.
+anvil-voice.workspace = true
 eframe.workspace = true
 # Only for its bundled symbol fonts (`monochrome_emoji_fonts`): the window
 # looks the same on every machine.

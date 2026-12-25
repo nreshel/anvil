@@ -499,10 +499,12 @@ passages. The model can search again with other words, or read a whole document.
 - Once the model has read some of your documents, a web search asks first, and shows you the
   words it would send.
 - It finds words, not meanings: *bike* doesn't find *bicycle* by itself. A scanned PDF has no
-  text to find, and files over 50 MB or with a password can't be read: Settings lists those. On
-  a Mac, files that are only in iCloud are left out until they're downloaded.
+  text to find, and files over 50 MB or with a password can't be read: Settings lists those.
+  Files that are only in iCloud are read once they're downloaded: Settings says how many.
 - It's for the everyday assistant, also from your phone in remote mode. Developer mode has the
   project's own files instead.
+- The iPhone app has it too, without your computer: folders from Files or iCloud Drive, with an
+  index of its own on the phone.
 
 **Reminders.** Say *Remind me to call the bank tomorrow at 10*, or *Put oat milk on my list*.
 When it's time, the system shows a notification, and the window a card with **Done** and
@@ -662,9 +664,15 @@ switches off by itself after 10 seconds of silence, and typing ends it too.
 - On a Mac with Apple silicon it runs on the GPU. Elsewhere it runs on the processor, so the
   graphics card's memory stays free for your model. If the processor is too slow to keep up,
   words appear a phrase at a time.
-- **The answer to a message you spoke is read aloud** as it's written, without its code, with
-  the voices that come with Windows or macOS. The speaker under an answer reads any answer.
-  **Settings → Voice** makes it always or never, and deletes the model.
+- **The answer to a message you spoke is read aloud** as it's written, without its code. The
+  speaker under an answer reads any answer. **Settings → Voice** makes it always or never, and
+  deletes the model.
+- **For a voice that sounds like a person**, choose **Settings → Voice → Get it…** (0.4 GB, once).
+  There are ten, five women and five men: pick one and you hear it. They come from
+  [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), and the sound is made on this
+  computer, on its processor, with about 0.5 GB of memory that's free again 90 seconds after the
+  last word. So far it was tried in English. Until you get it, and for a language
+  it can't speak, Anvil uses the voices that come with Windows or macOS.
 - Esc stops listening and reading.
 
 **To talk hands-free**, click the orange button with the sound waves, which is there while the
@@ -857,6 +865,7 @@ crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, 
 crates/anvil-docs      your documents: reads the folders you chose, and finds the passages that fit
 crates/anvil-reminders your reminders and tasks: the list, and what "tomorrow at 10" means
 crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
+crates/anvil-voice     a natural voice: text into sound, on the device
 crates/anvil-setup     anvil.toml to settings, what each model offers, and which model a task gets (opens and closes models); for both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model

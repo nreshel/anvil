@@ -973,6 +973,7 @@ mod tests {
     use anvil_config::Config;
     use egui_kittest::kittest::{NodeT, Queryable};
 
+    use super::super::model_news::tests::computer;
     use super::super::ui_tests::{demo, frames, picture};
     use super::*;
 
@@ -980,6 +981,14 @@ mod tests {
         let text = include_str!("../../../../anvil.toml");
         let path = PathBuf::from("anvil.toml");
         (Config::from_toml(text, &path).unwrap(), path)
+    }
+
+    /// Not the computer running this test: Anvil's list, and a processor whose
+    /// memory each test says. Its own scan only works where setup does.
+    fn laptop(root: &Path) -> Assessment {
+        let mut scan = computer(root);
+        (scan.phone, scan.closable) = (false, None);
+        scan
     }
 
     /// As setup reports it: a file of its own, with only its own model in it.
@@ -1005,7 +1014,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let mut h = demo(project.path());
         // The list that comes with Anvil, on a laptop with other programs open.
-        let mut scan = Assessment::scan(project.path().into(), None, false).unwrap();
+        let mut scan = laptop(project.path());
         (scan.ram, scan.available, scan.vram) = (18 * GIB, 6 * GIB, 0);
         (scan.disk, scan.installed_runtime) = (200 * GIB, None);
         scan.local.clear();
@@ -1131,7 +1140,7 @@ mod tests {
         std::fs::create_dir(&models).unwrap();
         std::fs::write(models.join("mine.gguf"), "GGUF").unwrap();
         let mut h = demo(project.path());
-        let mut scan = Assessment::scan(project.path().into(), None, false).unwrap();
+        let mut scan = laptop(project.path());
         (scan.ram, scan.available, scan.vram) = (18 * GIB, 8 * GIB, 0);
         scan.disk = 200 * GIB;
         let ctx = h.ctx.clone();
@@ -1152,7 +1161,7 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let mut h = demo(project.path());
         // The list that comes with Anvil, on a laptop with room for several.
-        let mut scan = Assessment::scan(project.path().into(), None, false).unwrap();
+        let mut scan = laptop(project.path());
         (scan.ram, scan.available, scan.vram) = (18 * GIB, 8 * GIB, 0);
         (scan.disk, scan.installed_runtime) = (200 * GIB, None);
         scan.local.clear();

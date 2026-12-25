@@ -156,6 +156,8 @@ pub struct Prefs {
     pub save_battery: bool,
     /// Which answers are read aloud by themselves.
     aloud: voice::Aloud,
+    /// Which natural voice reads them, once it's here. "": the computer's own.
+    voice: String,
 }
 
 fn remember_by_default() -> bool {
@@ -196,6 +198,7 @@ impl Default for Prefs {
             remote: Default::default(),
             save_battery: true,
             aloud: Default::default(),
+            voice: voice::usual(),
         }
     }
 }
@@ -520,6 +523,7 @@ impl App {
             remote: remote::Remote::new(),
             voice: voice::Voice::new(kept_models::models_root(options.demo)),
         };
+        app.voice.choose(&app.prefs.voice);
         if let Some(library) = app.documents.as_ref().filter(|_| !options.demo) {
             library.set_folders(&app.prefs.documents);
         }

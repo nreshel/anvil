@@ -7,8 +7,13 @@ use std::path::Path;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-/// The biggest file that's read.
-pub const BIGGEST: u64 = 50 * 1024 * 1024;
+/// The biggest file that's read. Reading one takes several times its size in
+/// memory, and a phone needs that for the model.
+pub const BIGGEST: u64 = if cfg!(any(target_os = "ios", target_os = "android")) {
+    20 * 1024 * 1024
+} else {
+    50 * 1024 * 1024
+};
 /// The most text kept of one file, in bytes: about 1,000 pages.
 const MOST_TEXT: usize = 4 * 1024 * 1024;
 

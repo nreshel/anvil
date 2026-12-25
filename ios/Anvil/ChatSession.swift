@@ -237,6 +237,8 @@ final class ChatSession {
     private(set) var usage: Usage?
     /// The plugins, and which are on.
     let plugins = PluginShelf()
+    /// The folders it may answer from.
+    let documents = DocumentFolders()
     /// The chat on screen, as it's kept.
     private(set) var chatID = UUID()
     private(set) var title: String?
@@ -667,6 +669,7 @@ final class ChatSession {
             attachments: files.map { Attachment(name: $0.name, text: $0.text) },
             plugins: plugins.options,
             webKey: web ? webKey : nil,
+            documents: documents.folders.isEmpty ? nil : documents.library,
             heard: heard
         )
         let stop = Stop()

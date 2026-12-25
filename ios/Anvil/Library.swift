@@ -76,6 +76,7 @@ final class Library {
     /// still a good fit.
     func start() async {
         Downloader.shared.reconnect()
+        chat.documents.resume()
         // The model you used last goes first, as it ran before: the tuner
         // can look at the rest after.
         if let last = LastModel.saved {
@@ -214,6 +215,9 @@ final class Library {
     }
 
     private func heard(_ event: Downloader.Event) {
+        if voice.natural.heard(event) {
+            return
+        }
         switch event {
         case .found(let name, let bytes):
             inFlight[name] = UInt64(max(bytes, 0))
@@ -259,6 +263,7 @@ final class Library {
         checking model: Recommendation? = nil
     ) async {
         chat.unload()
+        voice.natural.letGo()
         loading = name
         error = nil
         next = nil
