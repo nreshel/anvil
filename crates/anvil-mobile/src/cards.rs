@@ -7,7 +7,9 @@
 //! the same on both.
 
 use anvil_agent::{AgentEvent, ServerNews, describe_call};
-use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, ToolCall, WebCall};
+use anvil_tools::{
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum CardState {
@@ -323,7 +325,8 @@ fn started(call: &ToolCall) -> Card {
     let rest = match call {
         ToolCall::Extra(call) => used(call),
         ToolCall::Memory(MemoryCall::Remember { fact }) => code(fact),
-        ToolCall::Web(WebCall::WebSearch { query }) => code(query),
+        ToolCall::Web(WebCall::WebSearch { query })
+        | ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => code(query),
         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
             format!(
                 "the {} {}",
@@ -352,8 +355,12 @@ fn started_verb(tool: &str) -> &'static str {
         "search" => "Searching",
         "run_command" => "Running",
         "web_search" => "Searching the web for",
+        "search_documents" => "Searching your documents for",
+        "read_document" => "Reading",
         "web_read" => "Opening",
         "add_plugin" => "Adding plugin",
+        "read_plugin" => "Reading plugin",
+        "change_plugin" => "Changing plugin",
         "remember" => "Remembering",
         "delegate" => "Asking",
         _ => "Using",
@@ -371,8 +378,14 @@ fn failed_verb(call: &ToolCall) -> &'static str {
         ToolCall::RunCommand { .. } => "Couldn't run",
         ToolCall::Web(WebCall::WebSearch { .. }) => "Couldn't search the web for",
         ToolCall::Web(WebCall::WebRead { .. }) => "Couldn't open",
-        ToolCall::Plugin(_) => "Couldn't add plugin",
+        ToolCall::Plugin(PluginCall::AddPlugin { .. }) => "Couldn't add plugin",
+        ToolCall::Plugin(PluginCall::ReadPlugin { .. }) => "Couldn't read plugin",
+        ToolCall::Plugin(PluginCall::ChangePlugin { .. }) => "Couldn't change plugin",
         ToolCall::Memory(_) => "Couldn't remember",
+        ToolCall::Documents(DocumentsCall::SearchDocuments { .. }) => {
+            "Couldn't search your documents for"
+        }
+        ToolCall::Documents(DocumentsCall::ReadDocument { .. }) => "Couldn't read",
         ToolCall::Extra(_) => "Couldn't use",
         ToolCall::Delegate(_) => "Couldn't ask",
     }
@@ -386,6 +399,7 @@ fn wanted(tool: &str) -> &'static str {
         "web_read" => "Wants to open",
         "web_search" => "Wants to search the web for",
         "add_plugin" => "Wants to add plugin",
+        "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
         _ => "Wants to use",
     }
@@ -396,6 +410,11 @@ fn finished(call: &ToolCall, summary: String) -> String {
     match call {
         ToolCall::Extra(call) => format!("Used {}", used(call)),
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("Remembered {}", code(fact)),
+        ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => {
+            let found = summary.trim_start_matches("Found ");
+            let found = found.trim_start_matches("in ");
+            format!("Searched your documents for {}: {found}", code(query))
+        }
         ToolCall::Web(WebCall::WebSearch { query }) => {
             let found = summary.trim_start_matches("Found ");
             format!("Searched the web for {}: {found}", code(query))

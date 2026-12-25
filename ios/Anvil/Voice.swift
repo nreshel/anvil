@@ -7,7 +7,8 @@ import UIKit
 
 /// Talking with Anvil: your speech becomes the message, as you say it, and
 /// answers are read aloud. iOS does both on this device: nothing you say
-/// leaves it.
+/// leaves it. In a conversation both also go on by themselves, as on the
+/// desktop (`app/voice.rs` in anvil-gui).
 @Observable
 @MainActor
 final class Voice {
@@ -36,7 +37,7 @@ final class Voice {
     }
 
     /// Why it can't listen.
-    struct Problem: Equatable {
+    struct Problem: Equatable, Sendable {
         let text: String
         /// It's yours to allow, in Settings.
         var permission = false
@@ -80,9 +81,170 @@ final class Voice {
 
     @ObservationIgnored private var watchers: [NSObjectProtocol] = []
 
+    // MARK: A conversation
+
+    /// Whose turn it is, talking hands-free.
+    enum Turn {
+        case yours
+        /// Your last words are written down, or the answer is on its way.
+        case working
+        case speaking
+        /// It asks something that takes a tap.
+        case needsYou
+    }
+
+    /// In a conversation, Anvil sends what you said when you stop talking,
+    /// reads the answer, and listens again. Nil: there's none.
+    private(set) var turn: Turn?
+    var conversing: Bool { turn != nil }
+
+    /// Where your words go, and what sends them.
+    @ObservationIgnored private var talk: (box: Binding<String>, send: () -> Void)?
+    /// The newest of the chat.
+    @ObservationIgnored private var now = Now(nil, writing: false, grows: false)
+    /// It said that you're needed at the screen.
+    @ObservationIgnored private var noticed = false
+    /// When your turn ends if you say nothing, and since when it listens.
+    @ObservationIgnored private var giveUp = ContinuousClock.now
+    @ObservationIgnored private var since = ContinuousClock.now
+
+    /// A conversation ends after this long without a word.
+    private static let patience = Duration.seconds(30)
+
+    /// Starts one. `send` sends what's in `box`.
+    func converse(into box: Binding<String>, send: @escaping () -> Void) {
+        guard !conversing else {
+            return
+        }
+        stop()
+        talk = (box, send)
+        // What it last followed may be your computer's chat.
+        now = Now(nil, writing: false, grows: false)
+        noticed = false
+        yourTurn()
+    }
+
+    /// Stops reading the answer: it's your turn, once it's no longer written.
+    func interrupt() {
+        stopReading()
+        goOn()
+    }
+
+    /// Goes on with the conversation, if there's one: whose turn is it?
+    private func goOn() {
+        guard conversing else {
+            return
+        }
+        if !now.asks {
+            noticed = false
+        }
+        if listening == .starting || listening == .on {
+            take(.yours)
+        } else if !waiting.isEmpty {
+            take(.speaking)
+        } else if now.asks {
+            take(.needsYou)
+            if !noticed {
+                noticed = true
+                notice("I need you at the screen.")
+            }
+        } else if listening == .finishing || now.writing || reading != nil || expecting.0 {
+            take(.working)
+        } else if now.failed {
+            // The chat says why.
+            endConversation()
+        } else {
+            // The end of its own voice isn't yours.
+            yourTurn(after: .milliseconds(250))
+        }
+    }
+
+    private func take(_ turn: Turn) {
+        if self.turn != turn {
+            self.turn = turn
+        }
+        // A locked phone stops Anvil, and you aren't touching this one. It
+        // may lock while it waits for a tap.
+        UIApplication.shared.isIdleTimerDisabled = turn != .needsYou
+    }
+
+    private func yourTurn(after pause: Duration = .zero) {
+        guard let talk else {
+            return
+        }
+        take(.yours)
+        giveUp = ContinuousClock.now + Self.patience
+        listen(into: talk.box, after: pause)
+    }
+
+    /// Your turn is over: what you said goes. If you said nothing, or
+    /// goodbye, that was it.
+    private func turnIsOver(said: String, before: String) {
+        guard let talk else {
+            return
+        }
+        if Self.isGoodbye(said) {
+            talk.box.wrappedValue = before
+            dictated = false
+            endConversation()
+        } else if !said.isEmpty {
+            talk.send()
+        } else if giveUp - ContinuousClock.now > .seconds(1) {
+            // iOS stops by itself when it hears nothing, sooner than you do.
+            // If that was at once, headphones may still be switching on.
+            let brief = ContinuousClock.now - since < .seconds(1)
+            listen(into: talk.box, after: brief ? .milliseconds(500) : .zero)
+        } else {
+            endConversation()
+        }
+    }
+
+    /// The microphone and the voice are off by now.
+    private func endConversation() {
+        guard conversing else {
+            return
+        }
+        turn = nil
+        talk = nil
+        synthesizer.stopSpeaking(at: .immediate)
+        UIApplication.shared.isIdleTimerDisabled = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// Words that end a conversation, if you say nothing else.
+    static func isGoodbye(_ said: String) -> Bool {
+        var words = Transcript.words(said)
+        if words.count > 1, words.last == "anvil" {
+            words.removeLast()
+        }
+        return ["stop", "stop listening", "goodbye", "bye", "bye bye", "end the conversation"]
+            .contains(words.joined(separator: " "))
+    }
+
+    /// How long without a new word after `said` ends your turn. iOS often
+    /// writes the full stop only at the very end, so a sentence without one
+    /// may well be whole.
+    static func pause(after said: String) -> Duration {
+        // Nobody stops here.
+        let hanging: Set = ["and", "or", "but", "so", "because", "the", "a", "um", "uh", "hmm"]
+        guard let last = said.last, let word = Transcript.words(said).last else {
+            return patience
+        }
+        if hanging.contains(word) || last == "," || last == "…" || said.hasSuffix("..") {
+            return .milliseconds(3500)
+        }
+        return ".!?。！？؟।".contains(last) ? .milliseconds(1500) : .milliseconds(2000)
+    }
+
     // MARK: Listening
 
-    @ObservationIgnored private var microphone: Microphone?
+    /// Whether you allow it, and the microphone itself, for a conversation or
+    /// not. Tests have their own, without a sound.
+    @ObservationIgnored var permission: () async -> Problem? = { await Microphone.permission() }
+    @ObservationIgnored var switchOn: (Bool, @escaping @Sendable (Microphone.News) -> Void) throws -> any Hearing = {
+        try Microphone.start(conversing: $0, $1)
+    }
+    @ObservationIgnored private var microphone: (any Hearing)?
     @ObservationIgnored private var transcript = Transcript()
     /// The message box, what was in it, and what listening last put there.
     @ObservationIgnored private var box: Binding<String>?
@@ -100,7 +262,8 @@ final class Voice {
     private static let last = Duration.seconds(2)
 
     /// Listens, and writes what you say into `box`, after what's there.
-    func listen(into box: Binding<String>) {
+    /// `pause`: how long it waits first.
+    func listen(into box: Binding<String>, after pause: Duration = .zero) {
         guard listening == .off else {
             return
         }
@@ -113,29 +276,30 @@ final class Voice {
         written = nil
         transcript = Transcript()
         Task {
-            let problem = await Microphone.permission()
+            if pause > .zero {
+                try? await Task.sleep(for: pause)
+            }
+            let problem = await permission()
             guard self.round == round else {
                 return
             }
             if let problem {
-                end()
-                self.problem = problem
+                fail(problem)
                 return
             }
             do {
-                microphone = try Microphone.start { news in
+                microphone = try switchOn(conversing) { news in
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated { self.heard(news, in: round) }
                     }
                 }
                 listening = .on
-                wait(Self.silence)
+                since = ContinuousClock.now
+                wait(conversing ? giveUp - ContinuousClock.now : Self.silence)
             } catch let error as Microphone.Unavailable {
-                end()
-                self.problem = Problem(text: error.reason)
+                fail(Problem(text: error.reason))
             } catch {
-                end()
-                self.problem = Problem(text: error.localizedDescription)
+                fail(Problem(text: error.localizedDescription))
             }
         }
     }
@@ -147,6 +311,7 @@ final class Voice {
             listening = .finishing
             microphone?.finish()
             wait(Self.last)
+            goOn()
         case .starting: end()
         case .off, .finishing: break
         }
@@ -161,6 +326,21 @@ final class Voice {
         microphone = nil
         box = nil
         listening = .off
+    }
+
+    /// The last words are in: in a conversation, they go.
+    private func over() {
+        let (said, before) = (transcript.text, self.before ?? "")
+        end()
+        if conversing {
+            turnIsOver(said: said, before: before)
+        }
+    }
+
+    private func fail(_ problem: Problem) {
+        end()
+        endConversation()
+        self.problem = problem
     }
 
     private func heard(_ news: Microphone.News, in round: Int) {
@@ -181,16 +361,16 @@ final class Voice {
                 box.wrappedValue = now
                 dictated = true
                 if listening == .on {
-                    wait(Self.silence)
+                    wait(conversing ? Self.pause(after: transcript.text) : Self.silence)
                 }
             }
-        case .finished: end()
+        case .finished: over()
         case .failed(let reason):
             // Once it has your words, how it ended doesn't matter.
-            let heard = !transcript.text.isEmpty
-            end()
-            if !heard {
-                problem = Problem(text: reason)
+            if transcript.text.isEmpty {
+                fail(Problem(text: reason))
+            } else {
+                over()
             }
         }
     }
@@ -205,7 +385,7 @@ final class Voice {
                 if listening == .on {
                     finishListening()
                 } else {
-                    end()
+                    over()
                 }
             }
         }
@@ -213,6 +393,11 @@ final class Voice {
 
     /// The box changed. If it was you, typing, that's the message now.
     func edited(_ draft: String) {
+        // In a conversation the box is empty but for what you said.
+        if conversing, !draft.isEmpty, draft != written {
+            stop()
+            return
+        }
         if let written, listening != .off, draft != written {
             end()
         }
@@ -222,6 +407,10 @@ final class Voice {
     }
 
     private func interrupted() {
+        if conversing {
+            stop()
+            return
+        }
         finishListening()
         stopReading()
     }
@@ -239,6 +428,8 @@ final class Voice {
 
     // MARK: Reading aloud
 
+    /// Says something; nil: the synthesizer does. Tests have their own.
+    @ObservationIgnored var speak: ((AVSpeechUtterance) -> Void)?
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private let ear = Ear()
     /// The message is sent, and its answer is to be read: the last line
@@ -252,13 +443,14 @@ final class Voice {
     @ObservationIgnored private var voices: [String: AVSpeechSynthesisVoice] = [:]
 
     /// A message is on its way, after `last`: its answer is read aloud if
-    /// that's what you chose.
+    /// that's what you chose, or you're in a conversation.
     func sent(after last: UUID?) {
-        let asked = aloud == .always || (aloud == .spoken && dictated)
+        let asked = conversing || aloud == .always || (aloud == .spoken && dictated)
         end()
         stopReading()
         dictated = false
         expecting = (asked, last)
+        goOn()
     }
 
     /// The newest line of the thread, as it's written.
@@ -270,20 +462,32 @@ final class Voice {
         /// Its text only grows, so it's read while it's written. Work's is
         /// replaced by its summary: that's read at the end.
         var grows = false
+        /// It waits for your answer, by a tap.
+        var asks = false
+        var failed = false
 
-        init(_ line: ChatSession.Line?, writing: Bool, grows: Bool) {
+        init(_ line: ChatSession.Line?, writing: Bool, grows: Bool, asks: Bool = false) {
+            self.asks = asks
+            self.writing = writing
             guard let line else {
                 return
             }
             id = line.id
             answer = line.role == .assistant
             text = line.text
-            self.writing = writing
+            failed = line.outcome == "failed"
             self.grows = grows && line.project == nil
         }
     }
 
     func follow(_ now: Now) {
+        self.now = now
+        readOn()
+        goOn()
+    }
+
+    /// Reads on, as the answer is written.
+    private func readOn() {
         guard let id = now.id, now.answer else {
             return
         }
@@ -300,6 +504,7 @@ final class Voice {
     func read(_ line: ChatSession.Line) {
         end()
         stopReading()
+        endConversation()
         begin(line.id, asked: true)
         say(Spoken.passages(in: line.text, done: true), done: true)
     }
@@ -318,6 +523,7 @@ final class Voice {
     func stop() {
         end()
         stopReading()
+        endConversation()
         dictated = false
     }
 
@@ -328,6 +534,10 @@ final class Voice {
         waiting = []
         whole = false
         voices = [:]
+        // A conversation has its own, for its whole length.
+        guard !conversing else {
+            return
+        }
         // What you ask to hear plays in Silent Mode too; what's read by
         // itself doesn't.
         let session = AVAudioSession.sharedInstance()
@@ -344,7 +554,7 @@ final class Voice {
                 let utterance = AVSpeechUtterance(string: passage)
                 utterance.voice = voice
                 waiting.append(utterance)
-                synthesizer.speak(utterance)
+                hand(utterance)
             }
         }
         whole = done
@@ -353,7 +563,22 @@ final class Voice {
         }
     }
 
-    private func said(_ utterance: ObjectIdentifier) {
+    private func hand(_ utterance: AVSpeechUtterance) {
+        if let speak {
+            speak(utterance)
+        } else {
+            synthesizer.speak(utterance)
+        }
+    }
+
+    /// Anvil's own words, in a conversation: not an answer's.
+    private func notice(_ text: String) {
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice(for: Spoken.language(of: text))
+        hand(utterance)
+    }
+
+    func said(_ utterance: ObjectIdentifier) {
         // One that was stopped isn't waited for any more.
         guard let index = waiting.firstIndex(where: { ObjectIdentifier($0) == utterance }) else {
             return
@@ -362,6 +587,7 @@ final class Voice {
         if whole && waiting.isEmpty {
             rest()
         }
+        goOn()
     }
 
     /// Nothing more to read: other apps' sound goes on.
@@ -369,6 +595,9 @@ final class Voice {
         reading = nil
         spoken = []
         whole = false
+        guard !conversing else {
+            return
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -403,9 +632,18 @@ final class Voice {
 
 // MARK: - The microphone
 
+/// What listens: a microphone.
+protocol Hearing: AnyObject {
+    /// No more sound; the last words come, then `finished`.
+    func finish()
+    func cancel()
+    /// It's another one now, with another format.
+    func reconnect() throws
+}
+
 /// The microphone, and iOS making words of it, on this device only. Not on
 /// the main actor: sound arrives on a thread of its own.
-final class Microphone: @unchecked Sendable {
+final class Microphone: Hearing, @unchecked Sendable {
     enum News: Sendable {
         /// What it has heard. `ended`: you paused, and what comes next may
         /// start afresh.
@@ -424,9 +662,12 @@ final class Microphone: @unchecked Sendable {
     private var task: SFSpeechRecognitionTask?
     /// The microphone is on.
     private var opened = false
+    /// Anvil talks too, by turns: the audio session is on until that ends.
+    private let conversing: Bool
 
-    private init(_ recognizer: SFSpeechRecognizer) {
+    private init(_ recognizer: SFSpeechRecognizer, conversing: Bool) {
         self.recognizer = recognizer
+        self.conversing = conversing
     }
 
     /// Asks, the first time, for the microphone and for turning speech into
@@ -462,8 +703,10 @@ final class Microphone: @unchecked Sendable {
         )
     }
 
-    static func start(_ heard: @escaping @Sendable (News) -> Void) throws -> Microphone {
-        let microphone = Microphone(try onDevice())
+    static func start(
+        conversing: Bool, _ heard: @escaping @Sendable (News) -> Void
+    ) throws -> Microphone {
+        let microphone = Microphone(try onDevice(), conversing: conversing)
         do {
             try microphone.open(heard)
         } catch {
@@ -475,7 +718,20 @@ final class Microphone: @unchecked Sendable {
 
     private func open(_ heard: @escaping @Sendable (News) -> Void) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+        if conversing {
+            // One for both: changing it each turn takes time, and lets other
+            // apps' sound in between. Headphones' own microphone, if they
+            // have one: the phone may be in your pocket.
+            #if compiler(>=6.2)
+            let headphones = AVAudioSession.CategoryOptions.allowBluetoothHFP
+            #else
+            let headphones = AVAudioSession.CategoryOptions.allowBluetooth
+            #endif
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, headphones])
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        } else {
+            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+        }
         try session.setActive(true, options: .notifyOthersOnDeactivation)
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
@@ -536,6 +792,9 @@ final class Microphone: @unchecked Sendable {
         opened = false
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
+        guard !conversing else {
+            return
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -593,7 +852,7 @@ struct Transcript: Equatable {
         return last.isWhitespace ? before + words : before + " " + words
     }
 
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 }
@@ -778,17 +1037,90 @@ struct MicButton: View {
     var body: some View {
         let voice = library.voice
         let on = voice.listening == .on || voice.listening == .starting
-        Button(on ? "Stop listening" : "Talk", systemImage: on ? "mic.fill" : "mic") {
-            if on {
-                voice.finishListening()
-            } else {
-                voice.listen(into: $draft)
+        // A conversation switches it on and off by itself.
+        if !voice.conversing {
+            Button(on ? "Stop listening" : "Talk", systemImage: on ? "mic.fill" : "mic") {
+                if on {
+                    voice.finishListening()
+                } else {
+                    voice.listen(into: $draft)
+                }
             }
+            .buttonStyle(IconButton(active: on))
+            .symbolEffect(.pulse, isActive: voice.listening == .on)
+            .disabled(voice.listening == .finishing)
+            .sensoryFeedback(.selection, trigger: voice.listening == .on)
         }
-        .buttonStyle(IconButton(active: on))
-        .symbolEffect(.pulse, isActive: voice.listening == .on)
-        .disabled(voice.listening == .finishing)
-        .sensoryFeedback(.selection, trigger: voice.listening == .on)
+    }
+}
+
+/// In place of Send while the message box is empty: starts a conversation.
+struct ConverseButton: View {
+    let start: () -> Void
+
+    var body: some View {
+        Button(action: start) {
+            Image(systemName: "waveform")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 32, height: 32)
+                .background(Anvil.accentFill, in: Circle())
+        }
+        .accessibilityLabel("Talk hands-free")
+    }
+}
+
+/// Over the message box in a conversation: whose turn it is.
+struct ConversationBar: View {
+    @Environment(Library.self) private var library
+    /// Stops the answer, for you to talk.
+    let interrupt: () -> Void
+
+    var body: some View {
+        if let turn = library.voice.turn {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(turn == .yours ? Anvil.accent : Anvil.text3)
+                    .symbolEffect(.variableColor.iterative, isActive: turn == .yours)
+                Text(title(turn))
+                    .foregroundStyle(Anvil.text)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Text(detail(turn))
+                    .font(.inter(13))
+                    .foregroundStyle(Anvil.text3)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if turn == .speaking || (turn == .working && library.voice.listening == .off) {
+                    Button("Interrupt", action: interrupt)
+                        .buttonStyle(SecondaryButton())
+                        .accessibilityHint("Stops the answer, so you can talk")
+                }
+                Button("End") { library.voice.stop() }
+                    .buttonStyle(SecondaryButton())
+                    .accessibilityLabel("End the conversation")
+            }
+            .font(.inter(14))
+            .padding(.horizontal, 6)
+            .sensoryFeedback(.selection, trigger: turn == .yours)
+        }
+    }
+
+    private func title(_ turn: Voice.Turn) -> String {
+        switch turn {
+        case .yours: "Listening"
+        case .working: "Working on it"
+        case .speaking: "Speaking"
+        case .needsYou: "Your choice"
+        }
+    }
+
+    private func detail(_ turn: Voice.Turn) -> String {
+        switch turn {
+        case .yours: "Stop talking, and it's sent"
+        case .needsYou: "Tap what it should do"
+        case .working, .speaking: ""
+        }
     }
 }
 
@@ -797,7 +1129,8 @@ struct ReadingBar: View {
     @Environment(Library.self) private var library
 
     var body: some View {
-        if library.voice.reading != nil {
+        // A conversation has its own bar.
+        if library.voice.reading != nil && !library.voice.conversing {
             HStack(spacing: 8) {
                 Image(systemName: "speaker.wave.2").foregroundStyle(Anvil.accent)
                 Text("Reading aloud").foregroundStyle(Anvil.text2)
@@ -865,7 +1198,10 @@ private struct Talks: ViewModifier {
 
 extension View {
     /// `line`: the newest of the thread. `grows`: its text is only added to.
-    func talks(draft: String, line: ChatSession.Line?, writing: Bool, grows: Bool) -> some View {
-        modifier(Talks(draft: draft, now: Voice.Now(line, writing: writing, grows: grows)))
+    /// `asks`: it waits for you to tap something.
+    func talks(
+        draft: String, line: ChatSession.Line?, writing: Bool, grows: Bool, asks: Bool = false
+    ) -> some View {
+        modifier(Talks(draft: draft, now: Voice.Now(line, writing: writing, grows: grows, asks: asks)))
     }
 }

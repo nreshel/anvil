@@ -57,6 +57,25 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// What changed from `old` to `new`, for people: each line that went with a
+/// `-`, each that came with a `+`, and a few around them. "…" stands for the
+/// lines in between.
+pub fn changes(old: &str, new: &str) -> String {
+    const AROUND: usize = 2;
+    let diff = TextDiff::from_lines(old, new);
+    let mut text = String::new();
+    for (index, group) in diff.grouped_ops(AROUND).iter().enumerate() {
+        if index > 0 {
+            text.push_str("…\n");
+        }
+        for change in group.iter().flat_map(|op| diff.iter_changes(op)) {
+            let line = change.value().trim_end_matches(['\r', '\n']);
+            text.push_str(&format!("{}{line}\n", change.tag()));
+        }
+    }
+    text.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +93,14 @@ mod tests {
         assert_eq!(cut_line("short", 10), "short");
         // 6 characters, 9 bytes: cutting at byte 4 would split "é" and panic.
         assert_eq!(cut_line("ééé abc", 3), "ééé… [4 more characters]");
+    }
+
+    #[test]
+    fn changes_show_the_lines_that_differ_and_a_few_around_them() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni";
+        let new = "A\nb\nc\nd\ne\nf\ng\nh\nI";
+        assert_eq!(changes(old, new), "-a\n+A\n b\n c\n…\n g\n h\n-i\n+I");
+        assert_eq!(changes(old, old), "");
     }
 
     #[test]

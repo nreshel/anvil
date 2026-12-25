@@ -409,7 +409,7 @@ impl Turn<'_> {
         reply.take(splitter.push(&rest), job);
         reply.take(splitter.finish(), job);
         let seconds = writing.elapsed().as_secs_f64();
-        let speed = (written > 0 && seconds > 0.0).then(|| written as f64 / seconds);
+        let speed = (written > 0 && seconds > 0.0).then_some(written as f64 / seconds);
         let mut response = stopped(finish, reply, tokens.len(), kept, written, first, started);
         response.stats.tokens_per_second = speed;
         if let Output::ToolCall(_) = request.output

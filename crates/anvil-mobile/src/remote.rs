@@ -363,7 +363,8 @@ impl Remote {
 
     /// Sends a message: the next turn of `chat`, or a new chat in `project`
     /// (a path from `about`). `mode`: "chat", "ask", "agent" or "auto".
-    /// `attachments` go with it, 16 MiB at most. Gives the chat's id.
+    /// `attachments` go with it, 16 MiB at most. `heard`: you said it, and
+    /// hear the answer, so it's to be a short one. Gives the chat's id.
     pub fn send(
         &self,
         chat: Option<u64>,
@@ -371,6 +372,7 @@ impl Remote {
         mode_name: String,
         project: Option<String>,
         attachments: Vec<RemoteAttachment>,
+        heard: bool,
     ) -> Result<u64, MobileError> {
         let message = wire::Message {
             chat,
@@ -384,6 +386,7 @@ impl Remote {
                     data: file.data,
                 })
                 .collect(),
+            heard,
         };
         let sent = runtime()?
             .block_on(self.client.send(&message))
@@ -555,7 +558,7 @@ mod tests {
             name: "a.txt".into(),
             data: vec![b'x'; bytes],
         };
-        let send = |files| remote.send(None, "Hi".into(), "chat".into(), None, files);
+        let send = |files| remote.send(None, "Hi".into(), "chat".into(), None, files, false);
         let error = send(vec![file(17 << 20)]).unwrap_err().to_string();
         assert!(error.contains("16 MiB"), "{error}");
         let error = send(vec![file(1)]).unwrap_err().to_string();

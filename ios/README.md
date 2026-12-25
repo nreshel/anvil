@@ -26,11 +26,14 @@ What the app does, as Anvil does on a computer:
   "Remember this about you?". Settings → About you shows all it knows, to change or clear;
   switch Memory off there and it's a plain chat. Settings → Web search takes your own key for
   more searches, kept in the keychain.
-- **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you
-  type as `/name`, and the tools of their servers on the web. Add one from a folder in Files,
-  make your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by
-  its address. It asks before it connects to a site and before each use of a tool, unless you
-  said Always; keys go to the keychain. Hooks, and servers that are programs, need a computer.
+- **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you type
+  as `/name`, and the tools of their servers on the web. Add one from a folder in Files, make
+  your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by its
+  address. Or ask in the chat: the model makes one, with more skills, `/commands` and
+  instructions for every message if you want them, or changes one you have. You see each part
+  first, or the lines that change, and it's done only if you agree. It asks before it connects
+  to a site and before each use of a tool, unless you said Always; keys go to the keychain.
+  Hooks, and servers that are programs, need a computer.
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.
@@ -53,6 +56,15 @@ What the app does, as Anvil does on a computer:
   code. Settings → Voice has it read never or always, and the speaker under an answer reads
   any of them. In Silent Mode nothing is read by itself. A better voice comes from the
   iPhone's own Settings, under Accessibility. It works for your computer's chats too.
+- **Hands-free**: the orange button with the sound waves, there while the message box is empty,
+  starts a conversation, in this phone's own chats and in your computer's. Anvil sends what you
+  said when you stop talking, reads the answer aloud, also in Silent Mode, and listens again.
+  Your computer's answers are read once they're done; if it can't be reached, the conversation
+  ends, and a message that didn't get there goes back in the box. A line above the box says
+  whose turn it is, and **Interrupt** cuts an answer short. It asks the model for a few spoken
+  sentences, and says so when it needs a tap. It ends with **End**, "goodbye" or "stop" and
+  nothing else, typing, a call, 30 seconds without a word, or when you leave Anvil. The screen
+  stays on meanwhile: iOS lets no app use the GPU behind a locked screen.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,

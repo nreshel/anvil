@@ -1,0 +1,25 @@
+[package]
+name = "anvil-docs"
+description = "Your documents: reads the folders you chose and finds the passages that answer a question"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# The index: one file, updated in place, with full-text search (FTS5).
+rusqlite.workspace = true
+# Text from PDFs, page by page.
+pdf-extract.workspace = true
+# Word, PowerPoint and OpenDocument files are zip files with XML in them.
+zip.workspace = true
+quick-xml.workspace = true
+# Older text files that aren't UTF-8.
+encoding_rs.workspace = true
+ignore.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

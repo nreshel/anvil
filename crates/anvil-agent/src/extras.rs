@@ -10,15 +10,18 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use anvil_context::TokenCounts;
+use anvil_docs::Library;
 use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
 use anvil_tools::{
-    DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError, ToolOutput, Toolbox,
-    WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError,
+    ToolOutput, Toolbox, WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -26,10 +29,11 @@ use sha2::{Digest, Sha256};
 use tokio::task::JoinSet;
 
 use crate::action::Action;
+use crate::documents;
 use crate::event::{AgentEvent, ServerNews};
 use crate::helpers::{self, Helper};
 use crate::memory::Memory;
-use crate::plugins::{self, PluginError, Store};
+use crate::plugins::{self, Change, Plugin, PluginError, Store};
 use crate::project::Project;
 use crate::running::RunningServers;
 use crate::{Events, prompt};
@@ -65,15 +69,39 @@ struct Offered {
     key: String,
 }
 
+/// How far this run is with a plugin.
+#[derive(Default)]
+struct Making {
+    /// The plugins it added.
+    made: Vec<String>,
+    /// It added or changed something.
+    done: bool,
+    /// The plugins it has seen the texts of, or wrote.
+    seen: Vec<String>,
+    /// A change it was shown the text for first: it may send it again as is.
+    held: Option<ToolCall>,
+    /// The parts you said no to: "the command /quiz".
+    declined: Vec<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct Extras {
     web: Option<Web>,
     /// Where a new plugin goes, if the task is about plugins.
     store: Option<Store>,
+    /// What the user asked for then, to tell what's still missing.
+    asked: String,
+    /// A `Mutex`: the agent is shared (`&self`) while it works.
+    making: Mutex<Making>,
     /// It is, but this run may not change anything.
     look_only: bool,
     /// What the assistant knows about you, which it may add to.
     memory: Option<Memory>,
+    /// Your documents, which it may search and read.
+    documents: Option<Library>,
+    /// It has, in this run: from then on you're asked before it searches the
+    /// web, since a search can carry what it read.
+    read_documents: AtomicBool,
     /// The model may hand a job to a helper: these are your own agents
     /// (there's always a general one). None: it may not.
     helpers: Option<Vec<Helper>>,
@@ -88,8 +116,9 @@ pub(crate) struct Extras {
 /// Whether the user asks for a plugin to be made: their message is about
 /// making something (or again), and it or the chat so far is about plugins.
 /// Talk about a plugin that's there already isn't: offered the tool then, a
-/// small model took the plugin for something to make or run.
-pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
+/// small model took the plugin for something to make or run. Or they ask for a
+/// change in one, and say so: `names` are the ones there are.
+pub(crate) fn wants_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool {
     let has = |text: &str, words: &[&str]| {
         let text = text.to_lowercase();
         words.iter().any(|word| text.contains(word))
@@ -112,7 +141,18 @@ pub(crate) fn wants_a_plugin(asked: &str, conversation: &str) -> bool {
         "again",
         "retry",
     ];
-    has(asked, MAKE) && (has(asked, ABOUT) || has(conversation, ABOUT))
+    // Not "make": that's enough with the chat about plugins, and these aren't.
+    const CHANGE: &[&str] = &[
+        "change", "edit", "update", "improve", "rewrite", "shorten", "extend", "rename", "fix",
+    ];
+    // "spanish-tutor", or "spanish tutor". One plain word, like "time", comes
+    // up in other tasks too.
+    let named = names.iter().filter(|name| name.contains('-')).any(|name| {
+        let asked = asked.to_lowercase();
+        asked.contains(name.as_str()) || asked.contains(&name.replace('-', " "))
+    });
+    let about = named || has(asked, ABOUT);
+    has(asked, CHANGE) && about || has(asked, MAKE) && (about || has(conversation, ABOUT))
 }
 
 impl Extras {
@@ -212,18 +252,65 @@ impl Extras {
         (asked, conversation): (&str, &str),
         read_only: bool,
     ) {
-        if store.is_some() && wants_a_plugin(asked, conversation) {
+        let names = store.as_ref().map(Store::names).unwrap_or_default();
+        if store.is_some() && wants_a_plugin(asked, conversation, &names) {
             self.look_only = read_only;
+            self.asked = asked.to_string();
             self.store = store.filter(|_| !read_only);
         }
     }
 
-    /// The model may add a plugin in this run.
+    /// You said no to `call`: a part of a plugin isn't asked for again.
+    pub(crate) fn declined(&self, call: &ToolCall) {
+        if let ToolCall::Plugin(PluginCall::ChangePlugin { change, .. }) = call {
+            let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+            making.declined.push(change.what.clone());
+        }
+    }
+
+    /// The text `change` would replace, if the model hasn't seen it: written
+    /// from memory, a "shorter" skill lost what nobody asked to drop. Only
+    /// once: then it knows.
+    fn unseen(&self, call: &ToolCall, change: &Change<'_>) -> Option<String> {
+        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        let plugin = change.plugin();
+        if making.seen.iter().any(|seen| seen == plugin) {
+            return None;
+        }
+        let now = self.store.as_ref()?.text_now(change)?;
+        making.seen.push(plugin.to_string());
+        making.held = Some(call.clone());
+        Some(prompt::look_first(&now, &self.asked))
+    }
+
+    /// Whether `call` is the change that was held back for `unseen`.
+    pub(crate) fn may_repeat(&self, call: &ToolCall) -> bool {
+        let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        making.held.take().is_some_and(|held| held == *call)
+    }
+
+    /// The model could add or change a plugin, and didn't. A small one then
+    /// tells you it did, so it's told before it answers.
+    pub(crate) fn left_plugins_alone(&self) -> bool {
+        let making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store.is_some() && !making.done
+    }
+
+    /// What you asked for that `plugin` doesn't have, and didn't say no to.
+    fn missing(&self, plugin: &Plugin) -> Vec<String> {
+        let making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+        let new = making.made.contains(&plugin.name);
+        let mut missing = plugins::missing(&self.asked, plugin, new);
+        missing.retain(|part| !making.declined.iter().any(|no| part.starts_with(no)));
+        missing
+    }
+
+    /// The model may add and change plugins in this run.
     pub(crate) fn adds_plugins(&self) -> bool {
         self.store.is_some()
     }
 
-    /// Why this plugin can't be added, or this fact kept. You're only asked
+    /// Why this plugin can't be added or changed, or this fact kept. You're only asked
     /// about what can be.
     pub(crate) fn wont_add(&self, call: &ToolCall) -> Option<ToolError> {
         // Known already, or not to be kept: you aren't asked.
@@ -231,17 +318,37 @@ impl Extras {
             let memory = self.memory.as_ref()?;
             return memory.check(fact).err().map(ToolError::Rejected);
         }
-        let ToolCall::Plugin(PluginCall::AddPlugin {
-            name,
-            description,
-            instructions,
-        }) = call
-        else {
+        let ToolCall::Plugin(plugin) = call else {
             return None;
         };
         let store = self.store.as_ref()?;
         let fits = call.check().and_then(|()| {
-            let fits = store.can_add(name, description, instructions);
+            let fits = match plugin {
+                PluginCall::AddPlugin {
+                    name,
+                    description,
+                    instructions,
+                } => match store.can_add(name, description, instructions) {
+                    Err(PluginError::Taken(name)) => {
+                        let missing = self.missing(&store.read(&name));
+                        return Err(prompt::plugin_there(&name, &missing));
+                    }
+                    fits => fits,
+                },
+                PluginCall::ReadPlugin { .. } => Ok(()),
+                PluginCall::ChangePlugin { .. } => {
+                    let Some(change) = Change::of(call) else {
+                        return Ok(());
+                    };
+                    let plan = store.plan(&change);
+                    if plan.is_ok()
+                        && let Some(look) = self.unseen(call, &change)
+                    {
+                        return Err(look);
+                    }
+                    plan.map(drop)
+                }
+            };
             fits.map_err(|error| error.to_string())
         });
         fits.err().map(ToolError::Rejected)
@@ -348,8 +455,8 @@ impl Extras {
         if self.web.is_some() {
             text.push_str(&prompt::web(&prompt::today()));
         }
-        if self.store.is_some() {
-            text.push_str(prompt::ADD_PLUGIN);
+        if let Some(store) = &self.store {
+            text.push_str(&prompt::plugins(&store.overview(), &plugins::servers()));
         } else if self.look_only {
             text.push_str(prompt::NO_PLUGIN);
         }
@@ -382,6 +489,28 @@ impl Extras {
         self.memory = memory;
     }
 
+    /// Lets the assistant search and read your documents.
+    pub(crate) fn offer_documents(&mut self, documents: Option<Library>) {
+        self.documents = documents.filter(|library| !library.folders().is_empty());
+    }
+
+    /// What your documents say about `message`: see `documents::suggest`.
+    pub(crate) async fn suggest(
+        &self,
+        message: &str,
+        cancel: &CancellationToken,
+    ) -> Option<(ToolCall, ToolOutput)> {
+        let library = self.documents.clone()?;
+        let (call, output) = documents::suggest(library, message, cancel).await?;
+        self.read_documents.store(true, Ordering::Relaxed);
+        Some((ToolCall::Documents(call), output))
+    }
+
+    /// The model has read some of your documents in this run.
+    pub(crate) fn has_read_documents(&self) -> bool {
+        self.read_documents.load(Ordering::Relaxed)
+    }
+
     /// What the assistant knows about you, for its system prompt. Empty
     /// without memory.
     pub(crate) fn about_you(&self) -> String {
@@ -398,11 +527,14 @@ impl Extras {
         if self.memory.is_some() {
             text.push_str(prompt::REMEMBER);
         }
+        if let Some(library) = &self.documents {
+            text.push_str(&documents::guidance(library));
+        }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
         }
-        if self.store.is_some() {
-            text.push_str(prompt::ADD_PLUGIN);
+        if let Some(store) = &self.store {
+            text.push_str(&prompt::plugins(&store.overview(), &plugins::servers()));
         }
         if !self.offered.is_empty() {
             let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
@@ -443,6 +575,7 @@ impl Extras {
                     call @ (ToolCall::Web(_)
                     | ToolCall::Plugin(_)
                     | ToolCall::Memory(_)
+                    | ToolCall::Documents(_)
                     | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
@@ -457,9 +590,12 @@ impl Extras {
         let plugin = plugin.and_then(|_| schema_of::<PluginCall>().ok());
         let memory = self.memory.as_ref();
         let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
+        let documents = self.documents.as_ref();
+        let documents = documents.and_then(|_| schema_of::<DocumentsCall>().ok());
         let delegate = self.helpers.as_ref();
         let delegate = delegate.and_then(|_| schema_of::<DelegateCall>().ok());
-        let schemas = memory.into_iter().chain(web).chain(plugin).chain(delegate);
+        let schemas = memory.into_iter().chain(documents).chain(web);
+        let schemas = schemas.chain(plugin).chain(delegate);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -491,6 +627,10 @@ impl Extras {
             let call = MemoryCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Memory(call)));
         }
+        if self.documents.is_some() && ["search_documents", "read_document"].contains(&name) {
+            let call = DocumentsCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Documents(call)));
+        }
         if let Some(helpers) = &self.helpers
             && name == "delegate"
         {
@@ -515,19 +655,37 @@ impl Extras {
                 agent,
             })));
         }
-        if self.store.is_some() && name == "add_plugin" {
-            let PluginCall::AddPlugin {
-                name,
-                description,
-                instructions,
-            } = PluginCall::deserialize(&value).map_err(words)?;
+        if let Some(store) = &self.store
+            && ["add_plugin", "read_plugin", "change_plugin"].contains(&name)
+        {
+            let slug =
+                |name: &str| plugins::slug(name).ok_or_else(|| PluginError::Name.to_string());
+            let mut call = PluginCall::deserialize(&value).map_err(words)?;
             // As it will be in the file: what you approve is what's added.
-            let call = PluginCall::AddPlugin {
-                name: plugins::slug(&name).ok_or_else(|| PluginError::Name.to_string())?,
-                description: one_line(&description),
-                instructions: plugins::body(&instructions).to_string(),
-            };
-            return Ok(Action::Tool(ToolCall::Plugin(call)));
+            match &mut call {
+                PluginCall::AddPlugin {
+                    name,
+                    description,
+                    instructions,
+                } => {
+                    *name = slug(name)?;
+                    *description = plugins::one_line(description);
+                    *instructions = plugins::body(instructions).to_string();
+                }
+                PluginCall::ReadPlugin { plugin, .. } | PluginCall::ChangePlugin { plugin, .. } => {
+                    *plugin = slug(plugin)?;
+                }
+            }
+            // What it comes to, for you. One that can't be done is told why
+            // later: see `wont_add`.
+            let mut call = ToolCall::Plugin(call);
+            let plan = Change::of(&call).map(|change| store.plan(&change));
+            if let ToolCall::Plugin(PluginCall::ChangePlugin { change, .. }) = &mut call
+                && let Some(Ok(plan)) = plan
+            {
+                *change = plan.change;
+            }
+            return Ok(Action::Tool(call));
         }
         let Some(offered) = self.offered.iter().find(|offered| offered.name == name) else {
             return serde_json::from_str(json).map_err(words);
@@ -593,10 +751,53 @@ impl Extras {
                 instructions,
             }) => {
                 let added = self.store.as_ref()?.add(name, description, instructions);
+                if let Ok(plugin) = &added {
+                    let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+                    making.made.push(plugin.name.clone());
+                    making.seen.push(plugin.name.clone());
+                    making.done = true;
+                }
                 return Some(match added {
                     Ok(plugin) => Ok(ToolOutput {
                         summary: format!("Added plugin {}", plugin.name),
-                        text: prompt::plugin_added(&plugin.name),
+                        text: prompt::plugin_added(&plugin.name, &self.missing(&plugin)),
+                        exit_code: None,
+                    }),
+                    Err(error) => Err(ToolError::Rejected(error.to_string())),
+                });
+            }
+            ToolCall::Plugin(PluginCall::ReadPlugin { plugin, name }) => {
+                let read = self.store.as_ref()?.describe(plugin, name.as_deref());
+                if read.is_ok() {
+                    let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+                    making.seen.push(plugin.clone());
+                }
+                return Some(match read {
+                    Ok(text) => Ok(ToolOutput {
+                        summary: format!("Read plugin {plugin}"),
+                        text,
+                        exit_code: None,
+                    }),
+                    Err(error) => Err(ToolError::Rejected(error.to_string())),
+                });
+            }
+            ToolCall::Plugin(PluginCall::ChangePlugin { plugin, change, .. }) => {
+                let done = self.store.as_ref()?.change(&Change::of(call)?, change);
+                if done.is_ok() {
+                    let mut making = self.making.lock().unwrap_or_else(PoisonError::into_inner);
+                    making.done = true;
+                }
+                let did = if change.new { "Added" } else { "Changed" };
+                let to = if change.new { "to" } else { "in" };
+                return Some(match done {
+                    Ok(now) => Ok(ToolOutput {
+                        summary: format!("{did} {} {to} {plugin}", change.what),
+                        text: prompt::plugin_changed(
+                            plugin,
+                            &change.what,
+                            &plugins::parts(&now).join(", "),
+                            &self.missing(&now),
+                        ),
                         exit_code: None,
                     }),
                     Err(error) => Err(ToolError::Rejected(error.to_string())),
@@ -611,6 +812,11 @@ impl Extras {
                     }),
                     Err(why) => Err(ToolError::Rejected(why)),
                 });
+            }
+            ToolCall::Documents(call) => {
+                let library = self.documents.clone()?;
+                self.read_documents.store(true, Ordering::Relaxed);
+                return Some(documents::run(library, call.clone(), cancel).await);
             }
             ToolCall::Extra(call) => {
                 let offered = self.offered.iter().find(|o| o.name == call.name)?;
@@ -725,11 +931,6 @@ fn common(task: &str, text: &str) -> usize {
     // "issues" in the task, "create_issue" in the name.
     let stem = |word: &&&str| text.contains(word.trim_end_matches('s'));
     words.iter().filter(stem).count()
-}
-
-/// `text` with every run of spaces and line breaks as one space.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The start of a result, for the one line people see.

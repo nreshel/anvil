@@ -94,6 +94,10 @@ pub struct Message {
     /// Photos and files that go with it. None from an older phone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// You said it in a conversation, and hear the answer: a short one, to
+    /// listen to. An older Anvil ignores it, and answers as usual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
