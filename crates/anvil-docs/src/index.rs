@@ -23,6 +23,8 @@ pub(crate) struct Known {
     pub path: PathBuf,
     pub modified: i64,
     pub size: i64,
+    /// Why there's nothing of it.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,13 +85,14 @@ impl Index {
     pub fn known(&self) -> rusqlite::Result<Vec<Known>> {
         let mut query = self
             .db
-            .prepare("SELECT id, path, modified, size FROM files")?;
+            .prepare("SELECT id, path, modified, size, problem FROM files")?;
         let rows = query.query_map([], |row| {
             Ok(Known {
                 id: row.get(0)?,
                 path: PathBuf::from(row.get::<_, String>(1)?),
                 modified: row.get(2)?,
                 size: row.get(3)?,
+                problem: row.get(4)?,
             })
         })?;
         rows.collect()

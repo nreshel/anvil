@@ -25,8 +25,10 @@ struct AnvilApp: App {
             case .background:
                 library.voice.stop()
                 library.chat.pause()
+                library.chat.documents.pause()
             case .active:
                 library.chat.resume()
+                library.chat.documents.resume()
                 library.computer.resume()
             default: break
             }
