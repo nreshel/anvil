@@ -105,6 +105,13 @@ What the app does, as Anvil does on a computer:
   the same network, or over Tailscale. When the computer's address changes, the app finds it
   by its name on the local network or on Tailscale (MagicDNS), and when the phone changes network it connects again at
   once. The pairing key stays in the keychain.
+  + sends photos and files with a message there too: **Photo library**, **Take a photo** and
+  **Attach files**, as with the phone's own models. The computer takes what its own window
+  does: 16 MiB per message, of which 24 KB is text (a PDF goes as its text), and photos when
+  its model sees pictures, in every mode. If its model doesn't, or its Anvil is too old, the
+  phone says so, and what you wrote stays in the box. The computer keeps what you send in a
+  folder it chooses (`~/.anvil/remote/received`, one for each chat; the phone's names are only
+  names) and deletes it with the chat. The phone doesn't keep a copy.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The

@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::attachments::Attachment;
+
 /// This version of the protocol. A phone or computer that speaks another one
 /// says so instead of misreading the other.
 pub const VERSION: u32 = 1;
@@ -29,6 +31,14 @@ pub struct About {
     /// changes. Empty from an older Anvil.
     #[serde(default)]
     pub hosts: Vec<String>,
+    /// It takes photos and files with a message ([`Message::attachments`]).
+    /// False from an older Anvil, which would leave them out without a word:
+    /// `Client::send` doesn't send them there.
+    #[serde(default)]
+    pub attachments: bool,
+    /// The model it chats with can't see pictures, so it refuses them.
+    #[serde(default)]
+    pub blind: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +91,9 @@ pub struct Message {
     pub mode: Mode,
     /// Where to work, as `Project::path`; None for the one open there.
     pub project: Option<String>,
+    /// Photos and files that go with it. None from an older phone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
     /// You said it in a conversation, and hear the answer: a short one, to
     /// listen to. An older Anvil ignores it, and answers as usual.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -122,6 +135,10 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
     pub you: String,
+    /// The names of the files that went with your message. Empty from an
+    /// older Anvil, which only has a "note" step for each.
+    #[serde(default)]
+    pub attached: Vec<String>,
     /// The answer in words, as it's written.
     pub text: String,
     pub thinking: String,

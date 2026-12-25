@@ -173,8 +173,7 @@ struct ChatView: View {
             .alert("That file can't be read", isPresented: failed) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("\(unreadable ?? "") isn't text or a PDF with text in it. Save a Word or Pages document "
-                    + "as a PDF first. For a scan, add a photo of it.")
+                Text(Self.cannotRead(unreadable ?? ""))
             }
     }
 
@@ -373,30 +372,7 @@ struct ChatView: View {
     /// The desktop's composer: the text, then a row of what goes with it.
     private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !photos.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(photos, id: \.self) { photo in
-                            PhotoThumb(name: photo, side: 56) {
-                                photos.removeAll { $0 == photo }
-                                Photos.forget([photo])
-                            }
-                        }
-                    }
-                    // Room for the remove buttons, which stick out.
-                    .padding(.top, 6)
-                    .padding(.trailing, 6)
-                }
-            }
-            if !files.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(files, id: \.self) { file in
-                            FileChip(name: file.name) { files.removeAll { $0 == file } }
-                        }
-                    }
-                }
-            }
+            AttachedRow(photos: $photos, files: $files)
             HStack(alignment: .bottom, spacing: 4) {
                 TextField(
                     "Message", text: $draft, prompt: Text(placeholder).foregroundStyle(Anvil.text3), axis: .vertical
@@ -786,6 +762,11 @@ struct ChatView: View {
             }
                 .disabled(chat.replying)
         }
+    }
+
+    static func cannotRead(_ name: String) -> String {
+        "\(name) isn't text or a PDF with text in it. Save a Word or Pages document "
+            + "as a PDF first. For a scan, add a photo of it."
     }
 
     /// A picture, to look at rather than read. An SVG is text.

@@ -47,6 +47,8 @@ struct Window {
     settled: Option<bool>,
     /// What the phone kept of them, if it said.
     choices: Option<Choices>,
+    /// It's an Anvil from before photos and files.
+    old: bool,
 }
 
 impl Window {
@@ -65,6 +67,7 @@ impl Window {
         };
         let turn = Turn {
             you: "test it".into(),
+            attached: Vec::new(),
             text: String::new(),
             thinking: String::new(),
             steps: vec![step],
@@ -112,6 +115,8 @@ impl Window {
                     }],
                     // The server says where it is.
                     hosts: Vec::new(),
+                    attachments: !self.old,
+                    blind: false,
                 });
             }
             Call::Chats(reply) => {
@@ -241,6 +246,7 @@ async fn a_paired_phone_follows_a_chat_and_answers_it() {
         text: "test it".into(),
         mode: Mode::Agent,
         project: Some("/src/anvil".into()),
+        attachments: Vec::new(),
         heard: true,
     };
     assert_eq!(phone.send(&message).await.unwrap(), Sent { chat: 7 });
@@ -433,6 +439,97 @@ async fn older_phones_and_computers_still_apply_everything() {
     let old: Changes = serde_json::from_str(old).unwrap();
     assert_eq!(old.revision, None);
     assert!(old.files[0].kept.is_empty());
+}
+
+/// A phone paired with a computer that has `window`.
+async fn paired(dir: &std::path::Path, window: &Arc<Mutex<Window>>) -> (Server, Client) {
+    let runtime = tokio::runtime::Handle::current();
+    let (server, desk) = Server::start(dir, 0, "Test Mac", || {}, &runtime).unwrap();
+    run(desk, Arc::clone(window));
+    let mut link = server.pairing().unwrap();
+    here(&mut link);
+    let computer = Client::pair(&link.to_url(), "Phone").await.unwrap();
+    (server, Client::new(computer).unwrap())
+}
+
+fn with_files(files: &[(&str, usize)]) -> Message {
+    let files = files.iter().map(|(name, bytes)| Attachment {
+        name: name.to_string(),
+        data: vec![0xff; *bytes],
+    });
+    Message {
+        chat: None,
+        text: "What is it?".into(),
+        mode: Mode::Chat,
+        project: None,
+        attachments: files.collect(),
+        heard: false,
+    }
+}
+
+/// Sends it as a phone would that checks nothing.
+async fn unchecked(phone: &Client, message: &Message) -> Result<Sent, RemoteError> {
+    let (post, limit) = (reqwest::Method::POST, Duration::from_secs(20));
+    phone.call(post, "/v1/chats", Some(message), limit).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn photos_and_files_go_with_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let window = Arc::new(Mutex::new(Window::default()));
+    let (_server, phone) = paired(dir.path(), &window).await;
+    // All a message takes, in one file and in several.
+    for message in [
+        with_files(&[("Photo.jpg", crate::MOST_BYTES)]),
+        with_files(&[("a.txt", 1); crate::MOST_FILES]),
+    ] {
+        assert_eq!(phone.send(&message).await.unwrap(), Sent { chat: 7 });
+        assert!(window.lock().unwrap().sent.pop() == Some(message));
+    }
+
+    // More is refused before it's sent, and by the computer if a phone
+    // sends it anyway.
+    let much = with_files(&[("a.jpg", crate::MOST_BYTES), ("b.jpg", 1)]);
+    let many = with_files(&[("a.txt", 1); crate::MOST_FILES + 1]);
+    for (message, why) in [(&much, "16 MiB"), (&many, "16 photos and files")] {
+        for said in [phone.send(message).await, unchecked(&phone, message).await] {
+            let said = said.unwrap_err();
+            assert!(matches!(said, RemoteError::Refused(_)), "{said:?}");
+            assert!(said.to_string().contains(why), "{said}");
+        }
+    }
+    assert!(window.lock().unwrap().sent.is_empty());
+}
+
+/// An older computer would answer the words and never mention the photo, and
+/// an older phone doesn't know of attachments at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn older_phones_and_computers_talk_in_words_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let window = Arc::new(Mutex::new(Window {
+        old: true,
+        ..Window::default()
+    }));
+    let (_server, phone) = paired(dir.path(), &window).await;
+    let mut message = with_files(&[("Photo.jpg", 3)]);
+    let said = phone.send(&message).await.unwrap_err().to_string();
+    assert!(said.contains("Test Mac is too old"), "{said}");
+    assert!(window.lock().unwrap().sent.is_empty());
+    // Words go there as before, exactly as an older phone says them.
+    message.attachments.clear();
+    phone.send(&message).await.unwrap();
+    let words = r#"{"chat":null,"text":"What is it?","mode":"chat","project":null}"#;
+    assert_eq!(serde_json::to_string(&message).unwrap(), words);
+    assert_eq!(serde_json::from_str::<Message>(words).unwrap(), message);
+
+    let about = r#"{"protocol": 1, "computer": "Mac", "version": "0.1.0", "developer": true,
+        "model": null, "projects": []}"#;
+    let about: About = serde_json::from_str(about).unwrap();
+    assert!(!about.attachments && !about.blind);
+    let turn = r#"{"you": "Hi", "text": "", "thinking": "", "steps": [], "outcome": null,
+        "note": null}"#;
+    let turn: Turn = serde_json::from_str(turn).unwrap();
+    assert!(turn.attached.is_empty());
 }
 
 /// Asks the local network for the computer's name, as a phone's system
