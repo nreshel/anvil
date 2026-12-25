@@ -52,6 +52,14 @@ What the app does, as Anvil does on a computer:
   code. Settings → Voice has it read never or always, and the speaker under an answer reads
   any of them. In Silent Mode nothing is read by itself. A better voice comes from the
   iPhone's own Settings, under Accessibility. It works for your computer's chats too.
+- **Hands-free**: the orange button with the sound waves, there while the message box is empty,
+  starts a conversation in this phone's own chats (your computer's don't have it yet). Anvil
+  sends what you said when you stop talking, reads the answer aloud, also in Silent Mode, and
+  listens again. A line above the box says whose turn it is, and **Interrupt** cuts an answer
+  short. It asks the model for a few spoken sentences, and says so when it needs a tap. It ends
+  with **End**, "goodbye" or "stop" and nothing else, typing, a call, 30 seconds without a word,
+  or when you leave Anvil. The screen stays on meanwhile: iOS lets no app use the GPU behind a
+  locked screen.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
