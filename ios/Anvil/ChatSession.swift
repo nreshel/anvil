@@ -277,6 +277,9 @@ final class ChatSession {
     var memory = UserDefaults.standard.object(forKey: "memory") as? Bool ?? true {
         didSet { UserDefaults.standard.set(memory, forKey: "memory") }
     }
+    /// What's in the message box while the model is loaded again or changed:
+    /// the box isn't on screen then.
+    @ObservationIgnored var held: (text: String, files: [Attached])?
     /// What the assistant is waiting for you to answer.
     private(set) var question: Question?
     /// What the model asked you, in Ask or Agent.
@@ -616,15 +619,16 @@ final class ChatSession {
     func send(_ text: String, files: [Attached] = [], photos: [String] = [], heard: Bool = false) {
         self.heard = heard
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let model, !replying, !text.isEmpty || !photos.isEmpty else {
+        guard let model, !replying, !text.isEmpty || !photos.isEmpty || !files.isEmpty else {
             return
         }
+        let asked = Self.asked(text, files: files)
         var mine = Line(role: .user, text: text)
         mine.files = files
         mine.photos = photos
         lines.append(mine)
         if title == nil {
-            title = text.isEmpty ? "Photo" : Self.title(of: text)
+            title = Self.title(of: text.isEmpty ? files.first?.name ?? "Photo" : text)
         }
         let earlier = lines.dropLast().map { ChatMessage(role: $0.role, text: $0.text) }
         // A model that doesn't see gets the words: it may be one you switched
@@ -633,7 +637,7 @@ final class ChatSession {
         let conversation = [ChatMessage(role: .system, text: instructions)]
             + lines.map { line in
                 ChatMessage(
-                    role: line.role, text: line.text,
+                    role: line.role, text: line.id == mine.id ? asked : line.text,
                     pictures: sees ? line.photos.compactMap(Photos.data) : []
                 )
             }
@@ -650,7 +654,7 @@ final class ChatSession {
         save()
         let (id, chat) = (answer.id, chatID)
         if let working {
-            work(text, files: files, earlier: earlier, in: working, model: model, answer: id, chat: chat)
+            work(asked, files: files, earlier: earlier, in: working, model: model, answer: id, chat: chat)
             return
         }
         let eased = easingNow()
@@ -921,6 +925,15 @@ final class ChatSession {
         }
         self.title = title
         save()
+    }
+
+    /// What the model is asked: your words, or, for files sent without any,
+    /// what they say.
+    static func asked(_ text: String, files: [Attached]) -> String {
+        guard text.isEmpty, !files.isEmpty else {
+            return text
+        }
+        return files.count == 1 ? "What does the attached file say?" : "What do the attached files say?"
     }
 
     /// The start of your first message, as a chat's name.

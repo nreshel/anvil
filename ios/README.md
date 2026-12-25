@@ -37,11 +37,15 @@ What the app does, as Anvil does on a computer:
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.
-- **Files**: the paperclip attaches text files, code and PDFs (their text).
+- **Files**: + attaches text files, code and PDFs (their text). They share what the model's
+  context has room for: a long one is cut, and says so. Without words, the model is asked what
+  they say.
 - **Photos**: with a model that sees photos (the list says *sees photos*, such as Qwen3.5 and
   gemma 3), + offers **Photo library** and **Take a photo**, in Chat. The model reads them on
   the phone, as it does your words. Its projector, the file that lets it see, downloads with it,
-  and **Add photos** gets it for a model downloaded before. It loads with your first photo, so
+  and **Add photos** gets it for a model downloaded before. When photos can't be sent (another
+  mode, that file missing, a model that reads words only), choosing one says why and offers what
+  helps. A picture chosen with **Attach files** is a photo too. The projector loads with your first photo, so
   chats in words don't use its memory. Photos are kept smaller (1024 pixels at most) beside
   your chats, and go when the chat does.
 - **Voice**: tap the microphone in the message box and talk: your words appear as you say
