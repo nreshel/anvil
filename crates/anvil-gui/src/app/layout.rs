@@ -156,8 +156,9 @@ impl App {
         self.thread(ui);
     }
 
-    /// Problems worth seeing now, above the composer.
+    /// What's worth seeing now, above the composer.
     fn news(&mut self, ui: &mut Ui) {
+        self.due_reminder(ui);
         if let Some(error) = &self.error {
             if widgets::banner(ui, Tone::Bad, error, true) {
                 self.error = None;
@@ -289,6 +290,7 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
             .show(ui, |ui| {
+                self.reminders_link(ui);
                 self.plugin_link(ui);
                 ui.horizontal(|ui| {
                     let settings = (widgets::atom(Icon::Gear, 15.0), "Settings");

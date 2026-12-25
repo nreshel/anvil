@@ -147,7 +147,11 @@ fn asks_to_move(message: &str, now: DateTime) -> bool {
 
 /// The message asks for a reminder, in words.
 pub(crate) fn wanted(message: &str) -> bool {
-    let message = message.to_lowercase();
+    let message = message.trim().to_lowercase();
+    // "What's on my list?" asks for none.
+    if message.starts_with("what") {
+        return false;
+    }
     [
         "remind me",
         "set a reminder",

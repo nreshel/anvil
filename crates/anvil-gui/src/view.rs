@@ -894,6 +894,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "edit" => Icon::Pencil,
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
+        "add_reminder" | "list_reminders" | "change_reminder" => Icon::Bell,
         "hook" | "add_plugin" | "read_plugin" | "change_plugin" => Icon::Plug,
         // "github__create_issue"
         tool if tool.contains("__") => Icon::Plug,

@@ -20,6 +20,7 @@ mod layout;
 mod model_news;
 mod model_setup;
 mod plugins;
+mod reminders;
 mod remote;
 mod talk;
 mod thinking;
@@ -276,6 +277,8 @@ pub struct App {
     own: PathBuf,
     /// What the assistant knows about you (`~/.anvil/memory.md`).
     memory: Option<Memory>,
+    /// Your reminders, and what tells you when it's time.
+    reminders: reminders::Board,
     /// Your documents, and how far Anvil is with reading them.
     documents: Option<Library>,
     /// It, as Settings shows it while it's open.
@@ -455,6 +458,10 @@ impl App {
             servers: RunningServers::new(),
             own,
             memory: Memory::home(),
+            reminders: reminders::Board::new(
+                anvil_agent::Reminders::home().filter(|_| !options.demo),
+                ctx,
+            ),
             documents: Library::home(),
             about_you: None,
             models_root: kept_models::models_root(options.demo),
@@ -969,6 +976,8 @@ impl App {
         let memory = self.memory.clone();
         let memory = memory.filter(|_| prefs.remember && !prefs.developer);
         let documents = self.documents.clone().filter(|_| !prefs.developer);
+        let reminders = self.reminders.store.clone();
+        let reminders = reminders.filter(|_| !prefs.developer);
         let (task_text, with) = (text.to_string(), sandbox.clone());
         let heard = turn.heard;
         let run = move |events, cancel: CancellationToken| async move {
@@ -1092,6 +1101,7 @@ impl App {
                 .with_store(new_plugins)
                 .with_running(servers)
                 .with_memory(memory)
+                .with_reminders(reminders)
                 .with_documents(documents)
                 .as_assistant(!prefs.developer)
                 .heard(heard);
@@ -1542,6 +1552,7 @@ impl eframe::App for App {
         self.github_dialog(&ctx);
         self.pairing_dialog(&ctx);
         self.speech_dialog(&ctx);
+        self.reminders_dialog(&ctx);
     }
 
     /// What the window is cleared with before each frame. At a display scale
@@ -1740,6 +1751,8 @@ fn open_file(path: &Path) {
 
 #[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod reminders_tests;
 #[cfg(test)]
 mod remote_tests;
 #[cfg(test)]

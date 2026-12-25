@@ -385,6 +385,7 @@ struct ToolRow: View {
         case "read_document": "doc.text"
         case "add_plugin", "server": "powerplug"
         case "remember": "brain"
+        case "add_reminder", "list_reminders", "change_reminder": "bell"
         case "skill": "sparkles"
         case "note": "info.circle"
         default: "wrench.and.screwdriver"

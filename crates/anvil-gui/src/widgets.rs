@@ -49,6 +49,7 @@ pub enum Icon {
     Gauge,
     Microphone,
     Speaker,
+    Bell,
     /// Sound: a conversation.
     Waves,
 }
@@ -279,6 +280,13 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             ]);
             line(&arc((0.5, 0.5), 0.17, -45.0, 45.0));
             line(&arc((0.5, 0.5), 0.36, -45.0, 45.0));
+        }
+        Icon::Bell => {
+            let mut bell = vec![(0.14, 0.72), (0.26, 0.56)];
+            bell.extend(arc((0.5, 0.38), 0.24, 180.0, 360.0));
+            bell.extend([(0.74, 0.56), (0.86, 0.72)]);
+            closed(&bell);
+            line(&arc((0.5, 0.74), 0.13, 20.0, 160.0));
         }
         Icon::Waves => {
             for (x, half) in [

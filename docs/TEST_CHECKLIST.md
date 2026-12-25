@@ -120,6 +120,24 @@ You need a microphone, and sound.
 - [ ] Press Enter while it speaks, then say "goodbye".
       **You should** hear it stop and see it listen, and then see the conversation end.
 
+### A8. Reminders
+
+Turn **Developer mode** off first (**Settings**).
+
+- [ ] In a chat, send *Remind me to stretch in 2 minutes*. Then minimize Anvil and wait.
+      **You should see** the answer say the right time, and then a notification with *Stretch*.
+      On a Mac it says it's from Script Editor; if there's none, allow Script Editor in **System
+      Settings**, under **Notifications**.
+- [ ] Open the window again.
+      **You should see** a card above the message box. **Later**, **In 10 minutes** makes it go,
+      and it comes back then.
+- [ ] Send *Put oat milk on my list*, then *What's on my list?*
+      **You should see** the milk in the answer, and in **Reminders** at the bottom left.
+- [ ] Add one for 2 minutes from now, quit Anvil, wait 3 minutes and open it.
+      **You should see** the notification and the card soon after it opens.
+- [ ] On a Mac, set one for 30 minutes from now and leave Anvil hidden behind other windows.
+      **You should see** the notification within a minute of its time.
+
 ## B. On a laptop
 
 ### B1. Thinks less on battery

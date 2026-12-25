@@ -6,6 +6,7 @@ edition.workspace = true
 
 [dependencies]
 anvil-agent.workspace = true
+anvil-reminders.workspace = true
 anvil-config.workspace = true
 # The grammars and the definitions behind the editor's outline.
 anvil-context.workspace = true

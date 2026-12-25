@@ -444,6 +444,7 @@ dependencies = [
  "anvil-github",
  "anvil-llm",
  "anvil-mcp",
+ "anvil-reminders",
  "anvil-remote",
  "anvil-sandbox",
  "anvil-setup",
