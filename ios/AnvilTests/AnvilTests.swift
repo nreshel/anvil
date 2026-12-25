@@ -277,6 +277,24 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(read.settings.cacheBits, 8)
     }
 
+    /// "Choose another model" is in Settings, which opens from the sidebar.
+    /// The list of models has no sidebar, so it isn't pushed aside for one.
+    @MainActor
+    func testChoosingAnotherModelClosesTheSidebar() {
+        let library = Library()
+        library.sidebar = true
+        library.unload()
+        XCTAssertFalse(library.sidebar)
+
+        let shown = { (there: Bool, open: Bool, dragged: CGFloat?) in
+            RootView.shown(there: there, open: open, dragged: dragged, width: 300)
+        }
+        XCTAssertEqual(shown(true, true, nil), 300)
+        XCTAssertEqual(shown(true, false, 120), 120)
+        XCTAssertEqual(shown(false, true, nil), 0)
+        XCTAssertEqual(shown(false, false, 120), 0)
+    }
+
     /// A photo is kept smaller, as a JPEG file, and a chat keeps its name:
     /// what the model reads of it comes from that file.
     func testAPhotoIsKeptSmallAndItsChatNamesIt() throws {

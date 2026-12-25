@@ -47,12 +47,16 @@ struct RootView: View {
     /// Whether the drag going on moves the sidebar: decided once, as it starts.
     @State private var moving: Bool?
 
+    /// Whether there's a sidebar: the list of models has none, and your
+    /// computer's chats are in their own list.
+    private var sidebar: Bool {
+        library.chat.model != nil && !library.computer.open
+    }
+
     var body: some View {
         GeometryReader { screen in
             let width = Self.sidebarWidth(for: screen.size.width)
-            let shown = Self.shown(open: library.sidebar, dragged: dragged, width: width)
-            // Your computer's chats are in their own list.
-            let sidebar = library.chat.model != nil && !library.computer.open
+            let shown = Self.shown(there: sidebar, open: library.sidebar, dragged: dragged, width: width)
             ZStack(alignment: .topLeading) {
                 if sidebar {
                     Sidebar()
@@ -68,12 +72,12 @@ struct RootView: View {
                         Color.black
                             .opacity(0.4 * shown / width)
                             .ignoresSafeArea()
-                            .allowsHitTesting(library.sidebar)
+                            .allowsHitTesting(sidebar && library.sidebar)
                             .onTapGesture { library.sidebar = false }
                             .gesture(swipe(width: width))
                             .accessibilityLabel("Close the sidebar")
                             .accessibilityAddTraits(.isButton)
-                            .accessibilityHidden(!library.sidebar)
+                            .accessibilityHidden(!(sidebar && library.sidebar))
                     }
                     .offset(x: shown)
                 if sidebar && !library.sidebar {
@@ -92,6 +96,14 @@ struct RootView: View {
         }
         .animation(.interactiveSpring(response: 0.3, dampingFraction: 0.88), value: library.sidebar)
         .sensoryFeedback(.selection, trigger: library.sidebar)
+        // It doesn't come back open, or half open, with the next chat.
+        .onChange(of: sidebar) { _, there in
+            if !there {
+                library.sidebar = false
+                dragged = nil
+                moving = nil
+            }
+        }
         .font(.anvilBody)
         .tint(Anvil.accent)
         .preferredColorScheme(Anvil.Choice(rawValue: theme)?.scheme)
@@ -184,8 +196,12 @@ struct RootView: View {
     }
 
     /// How much of the sidebar shows: all of it open, none closed, and in
-    /// between while your finger moves it.
-    static func shown(open: Bool, dragged: CGFloat?, width: CGFloat) -> CGFloat {
+    /// between while your finger moves it. Nothing makes room for one that
+    /// isn't there.
+    static func shown(there: Bool, open: Bool, dragged: CGFloat?, width: CGFloat) -> CGFloat {
+        guard there else {
+            return 0
+        }
         let start: CGFloat = open ? width : 0
         return min(max(start + (dragged ?? 0), 0), width)
     }

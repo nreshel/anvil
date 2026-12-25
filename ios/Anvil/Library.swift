@@ -451,6 +451,8 @@ final class Library {
 
     /// Back to choosing a model.
     func unload() {
+        // You came from there, and the list of models has none.
+        sidebar = false
         chat.unload()
         LastModel.forget()
         UserDefaults.standard.removeObject(forKey: Self.lastModel)
