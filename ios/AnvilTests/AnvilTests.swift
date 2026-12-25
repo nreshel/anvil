@@ -579,6 +579,8 @@ final class AnvilTests: XCTestCase {
             throw XCTSkip("set ANVIL_TEST_VOICE to the folder with the natural voice")
         }
         let sound = try await Task.detached {
+            // It leaves memory when it's quiet for a while, and comes back.
+            _ = try NaturalSpeaker.load(folder: folder).say(text: "Hi.", language: "en", voice: "F1")
             let speaker = try NaturalSpeaker.load(folder: folder)
             XCTAssertThrowsError(try speaker.say(text: "Hi", language: "zh", voice: "F1"))
             XCTAssertTrue(try speaker.say(text: " \u{2026} ", language: "en", voice: "F1").isEmpty)

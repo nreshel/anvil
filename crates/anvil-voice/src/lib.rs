@@ -12,8 +12,9 @@ mod text;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use ort::environment::Environment;
+use ort::environment::{Environment, EnvironmentBuilder};
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
@@ -83,6 +84,15 @@ impl VoiceModel {
 /// Its voices: five women, five men.
 pub const VOICES: [&str; 10] = ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"];
 
+/// How people read one of `VOICES`: "Woman 1" for "F1".
+pub fn called(voice: &str) -> String {
+    let (who, number) = match voice.strip_prefix('F') {
+        Some(number) => ("Woman", number),
+        None => ("Man", voice.trim_start_matches('M')),
+    };
+    format!("{who} {number}")
+}
+
 /// Whether it speaks `language`, such as "en-CA".
 pub fn speaks(language: &str) -> bool {
     text::code(language).is_some()
@@ -112,8 +122,14 @@ impl Speaker {
     /// Loads it from the files of `VoiceModel`, all in `folder`. Takes a second
     /// or so.
     pub fn open(folder: &Path) -> Result<Self, VoiceError> {
+        Self::open_with(folder, None)
+    }
+
+    /// `library`: ONNX Runtime, on a computer. The first one is used until
+    /// Anvil ends.
+    pub fn open_with(folder: &Path, library: Option<&Path>) -> Result<Self, VoiceError> {
         let letters = read(folder, "unicode_indexer.json")?;
-        let runtime = runtime()?;
+        let runtime = runtime(library)?;
         let session = |name| session(&runtime, folder, name);
         Ok(Self {
             letters,
@@ -227,21 +243,36 @@ fn read<T: serde::de::DeserializeOwned>(folder: &Path, name: &str) -> Result<T, 
         .map_err(|error| VoiceError::File(name, error))
 }
 
-/// ONNX Runtime, telling its makers nothing.
-#[cfg(target_os = "ios")]
-fn runtime() -> Result<Environment, VoiceError> {
-    Ok(ort::init().with_telemetry(false).build()?)
+/// ONNX Runtime, telling its makers nothing. There may only ever be one in a
+/// process, so it stays when a voice goes: the next one needs it. Without a
+/// voice it takes next to no memory.
+fn runtime(library: Option<&Path>) -> Result<Environment, VoiceError> {
+    static RUNTIME: Mutex<Option<Environment>> = Mutex::new(None);
+    let mut kept = RUNTIME.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(runtime) = &*kept {
+        return Ok(runtime.clone());
+    }
+    let runtime = load(library)?.with_telemetry(false).build()?;
+    *kept = Some(runtime.clone());
+    Ok(runtime)
 }
 
-/// The same, out of the library that `ORT_DYLIB_PATH` names.
+/// On an iPhone it's in the app.
+#[cfg(target_os = "ios")]
+#[allow(clippy::unnecessary_wraps)]
+fn load(_: Option<&Path>) -> Result<EnvironmentBuilder, VoiceError> {
+    Ok(ort::init())
+}
+
+/// Elsewhere it's a library of its own: `library`, or the one that
+/// `ORT_DYLIB_PATH` names.
 #[cfg(not(target_os = "ios"))]
-fn runtime() -> Result<Environment, VoiceError> {
-    let library = std::env::var_os("ORT_DYLIB_PATH")
+fn load(library: Option<&Path>) -> Result<EnvironmentBuilder, VoiceError> {
+    let library = library
+        .map(Path::to_owned)
+        .or_else(|| std::env::var_os("ORT_DYLIB_PATH").map(PathBuf::from))
         .ok_or_else(|| VoiceError::Failed("ORT_DYLIB_PATH isn't set".into()))?;
-    Ok(ort::init_from(library)
-        .map_err(|error| VoiceError::Failed(error.to_string()))?
-        .with_telemetry(false)
-        .build()?)
+    ort::init_from(library).map_err(|error| VoiceError::Failed(error.to_string()))
 }
 
 fn session(runtime: &Environment, folder: &Path, name: &str) -> Result<Session, VoiceError> {
@@ -350,6 +381,7 @@ mod tests {
             let name = named(&format!("{voice}.json"));
             assert!(model.files.iter().any(|file| file.name == name), "{name}");
         }
+        assert_eq!((&*called("F2"), &*called("M5")), ("Woman 2", "Man 5"));
     }
 
     #[test]
@@ -424,6 +456,11 @@ mod tests {
         assert!(speaker.say(" … ", "en", "F1").unwrap().is_empty());
         assert!(speaker.say("你好", "zh", "F1").is_err());
         assert!(speaker.say("Hi", "en", "F9").is_err());
+        // It leaves memory when it's quiet for a while, and comes back.
+        let hi = speaker.say("Hi.", "en", "F1").unwrap();
+        drop(speaker);
+        let mut speaker = Speaker::open(&folder).unwrap();
+        assert!(speaker.say("Hi.", "en", "F1").unwrap() == hi);
         if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
             println!(
                 "{}",
