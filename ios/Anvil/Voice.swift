@@ -52,6 +52,9 @@ final class Voice {
     /// The answer being read aloud.
     private(set) var reading: UUID?
 
+    /// The languages you speak.
+    let tongues = Tongues()
+
     /// `natural`: tests have their own.
     init(natural: NaturalVoice? = nil) {
         let natural = natural ?? NaturalVoice()
@@ -71,6 +74,14 @@ final class Voice {
             for utterance in rest {
                 self.synthesizer.speak(utterance)
             }
+        }
+        switchOn = { [tongues] conversing, heard in
+            #if compiler(>=6.2)
+            if #available(iOS 26, *), let several = tongues.several {
+                return try ManyEars.start(in: several, conversing: conversing, heard)
+            }
+            #endif
+            return try Microphone.start(conversing: conversing, heard)
         }
         let center = NotificationCenter.default
         // A call, or another app's sound.
@@ -231,8 +242,10 @@ final class Voice {
         if words.count > 1, words.last == "anvil" {
             words.removeLast()
         }
-        return ["stop", "stop listening", "goodbye", "bye", "bye bye", "end the conversation"]
-            .contains(words.joined(separator: " "))
+        return [
+            "stop", "stop listening", "goodbye", "bye", "bye bye", "end the conversation",
+            "au revoir", "adiós", "tschüss", "auf wiedersehen", "ciao", "arrivederci", "tchau",
+        ].contains(words.joined(separator: " "))
     }
 
     /// How long without a new word after `said` ends your turn. iOS often
@@ -255,9 +268,9 @@ final class Voice {
     /// Whether you allow it, and the microphone itself, for a conversation or
     /// not. Tests have their own, without a sound.
     @ObservationIgnored var permission: () async -> Problem? = { await Microphone.permission() }
-    @ObservationIgnored var switchOn: (Bool, @escaping @Sendable (Microphone.News) -> Void) throws -> any Hearing = {
-        try Microphone.start(conversing: $0, $1)
-    }
+    @ObservationIgnored var switchOn: @MainActor (
+        Bool, @escaping @Sendable (Microphone.News) -> Void
+    ) throws -> any Hearing = { try Microphone.start(conversing: $0, $1) }
     @ObservationIgnored private var microphone: (any Hearing)?
     @ObservationIgnored private var transcript = Transcript()
     /// The message box, what was in it, and what listening last put there.
@@ -364,20 +377,10 @@ final class Voice {
         switch news {
         case .words(let text, let ended):
             transcript.take(text, ended: ended)
-            guard let box, !transcript.text.isEmpty else {
-                return
-            }
-            let before = before ?? box.wrappedValue
-            self.before = before
-            let now = Transcript.join(before, transcript.text)
-            if now != written {
-                written = now
-                box.wrappedValue = now
-                dictated = true
-                if listening == .on {
-                    wait(conversing ? Self.pause(after: transcript.text) : Self.silence)
-                }
-            }
+            write()
+        case .all(let text):
+            transcript = Transcript(text)
+            write()
         case .finished: over()
         case .failed(let reason):
             // Once it has your words, how it ended doesn't matter.
@@ -385,6 +388,24 @@ final class Voice {
                 fail(Problem(text: reason))
             } else {
                 over()
+            }
+        }
+    }
+
+    /// Puts what it heard so far in the box.
+    private func write() {
+        guard let box, !transcript.text.isEmpty else {
+            return
+        }
+        let before = before ?? box.wrappedValue
+        self.before = before
+        let now = Transcript.join(before, transcript.text)
+        if now != written {
+            written = now
+            box.wrappedValue = now
+            dictated = true
+            if listening == .on {
+                wait(conversing ? Self.pause(after: transcript.text) : Self.silence)
             }
         }
     }
@@ -688,6 +709,8 @@ final class Microphone: Hearing, @unchecked Sendable {
         /// What it has heard. `ended`: you paused, and what comes next may
         /// start afresh.
         case words(String, ended: Bool)
+        /// All it has heard, in the place of what it said before.
+        case all(String)
         case finished
         case failed(String)
     }
@@ -696,18 +719,14 @@ final class Microphone: Hearing, @unchecked Sendable {
         let reason: String
     }
 
-    private let engine = AVAudioEngine()
+    private let tap: Tap
     private let request = SFSpeechAudioBufferRecognitionRequest()
     private let recognizer: SFSpeechRecognizer
     private var task: SFSpeechRecognitionTask?
-    /// The microphone is on.
-    private var opened = false
-    /// Anvil talks too, by turns: the audio session is on until that ends.
-    private let conversing: Bool
 
     private init(_ recognizer: SFSpeechRecognizer, conversing: Bool) {
         self.recognizer = recognizer
-        self.conversing = conversing
+        tap = Tap(conversing: conversing)
     }
 
     /// Asks, the first time, for the microphone and for turning speech into
@@ -757,27 +776,11 @@ final class Microphone: Hearing, @unchecked Sendable {
     }
 
     private func open(_ heard: @escaping @Sendable (News) -> Void) throws {
-        let session = AVAudioSession.sharedInstance()
-        if conversing {
-            // One for both: changing it each turn takes time, and lets other
-            // apps' sound in between. Headphones' own microphone, if they
-            // have one: the phone may be in your pocket.
-            #if compiler(>=6.2)
-            let headphones = AVAudioSession.CategoryOptions.allowBluetoothHFP
-            #else
-            let headphones = AVAudioSession.CategoryOptions.allowBluetooth
-            #endif
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, headphones])
-            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        } else {
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-        }
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
         request.addsPunctuation = true
         request.taskHint = .dictation
-        try connect()
+        try tap.open { [request] sound in request.append(sound) }
         task = recognizer.recognitionTask(with: request) { result, error in
             if let result {
                 heard(.words(
@@ -792,50 +795,20 @@ final class Microphone: Hearing, @unchecked Sendable {
         }
     }
 
-    private func connect() throws {
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        // Without this, `installTap` ends the app.
-        guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw Unavailable(reason: "There's no microphone to listen with.")
-        }
-        opened = true
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [request] sound, _ in
-            request.append(sound)
-        }
-        engine.prepare()
-        try engine.start()
-    }
-
     /// The microphone is another one now, with another format.
     func reconnect() throws {
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        try connect()
+        try tap.reconnect()
     }
 
     /// The microphone off; the last words come, then `finished`.
     func finish() {
-        close()
+        tap.close()
         request.endAudio()
     }
 
     func cancel() {
-        close()
+        tap.close()
         task?.cancel()
-    }
-
-    private func close() {
-        guard opened else {
-            return
-        }
-        opened = false
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        guard !conversing else {
-            return
-        }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     /// Hearing nothing isn't a failure.
@@ -858,6 +831,10 @@ struct Transcript: Equatable {
     private var kept = ""
     private var current = ""
     private var ended = false
+
+    init(_ text: String = "") {
+        current = text
+    }
 
     var text: String { Self.join(kept, current) }
 

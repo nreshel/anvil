@@ -176,6 +176,10 @@ it with the iPhone.
       **You should see** your words as you say them, and hear the answer read aloud.
 - [ ] Do the same with the phone in Silent Mode.
       **You should** hear nothing.
+- [ ] In **Settings → Voice → Languages you speak**, choose two you know. Say a sentence in one,
+      send it, then one in the other.
+      **You should see** each written down in its own language, and hear answers in it.
+      How often it took the wrong one in ten tries: ______
 - [ ] In **Settings → Voice**, tap **Get a natural voice**, leave Anvil while it downloads, and
       come back. Then choose a few of its voices.
       **You should** hear each one say a sentence, like a person rather than a machine.

@@ -70,6 +70,7 @@ struct SettingsView: View {
                             Text(choice.name).tag(choice)
                         }
                     }
+                    TonguesRow()
                     NaturalVoiceRows()
                 } header: {
                     SectionLabel(text: "Voice")

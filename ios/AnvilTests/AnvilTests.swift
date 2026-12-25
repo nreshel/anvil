@@ -412,6 +412,43 @@ final class AnvilTests: XCTestCase {
         XCTAssertEqual(Transcript.join("", "Hello"), "Hello")
     }
 
+    /// Each language writes down the same speech; only one makes sense of it.
+    func testItFindsTheLanguageYouSpeak() {
+        func heard(_ language: String, _ text: String, _ sure: Double) -> Tongues.Heard {
+            Tongues.Heard(language: language, text: text, sure: sure)
+        }
+        let spanish = heard("es-MX", "¿A qué hora empieza la reunión de mañana?", 0.85)
+        let asEnglish = heard("en-CA", "A care or a emp yes a la reunion the manana", 0.4)
+        XCTAssertEqual(Tongues.spoken([asEnglish, spanish]), spanish)
+        // Even if the other one is as sure of itself, or was ahead.
+        let bold = heard("en-CA", asEnglish.text, 0.8)
+        XCTAssertEqual(Tongues.spoken([bold, spanish], before: "en-CA"), spanish)
+        let english = heard("en-CA", "What time does the meeting start tomorrow?", 0.9)
+        let asFrench = heard("fr-CA", "Watt aime dose de mi tigne star tu maro", 0.5)
+        XCTAssertEqual(Tongues.spoken([asFrench, english, heard("es-MX", "", 0)]), english)
+        XCTAssertNil(Tongues.spoken([heard("en-CA", "", 0)]))
+        XCTAssertEqual(Tongues.spoken([heard("ja-JP", "はい", 0.3)])?.language, "ja-JP")
+    }
+
+    /// What it heard may turn out to be in another language: the box then
+    /// holds that instead, after what you had written.
+    @MainActor
+    func testTheLanguageMayChangeWhileYouSpeak() async {
+        let talk = Conversation()
+        talk.draft = "Sam:"
+        let box = Binding<String>(
+            get: { MainActor.assumeIsolated { talk.draft } },
+            set: { text in MainActor.assumeIsolated { talk.draft = text } }
+        )
+        talk.voice.listen(into: box)
+        await talk.listening(1)
+        talk.microphones.last?.tell(.all("oh la come oh estas"))
+        await talk.until { talk.draft == "Sam: oh la come oh estas" }
+        talk.microphones.last?.tell(.all("Hola, ¿cómo estás?"))
+        await talk.until { talk.draft == "Sam: Hola, ¿cómo estás?" }
+        talk.voice.stop()
+    }
+
     func testAnAnswerIsReadWithoutItsMarks() {
         let text = "## Tea\n\nUse **black tea**, e.g. Assam. See [this page](https://tea.org/a) 🍵 or "
             + "https://www.example.com/x?y=1 now!\n\n1. Boil water. Wait.\n2. Pour\n- Enjoy\n\n"

@@ -56,6 +56,9 @@ What the app does, as Anvil does on a computer:
   as it's written (work in a project, and your computer's answers, once they're done), without the
   code. Settings → Voice has it read never or always, and the speaker under an answer reads
   any of them. In Silent Mode nothing is read by itself. It works for your computer's chats too.
+- **Your languages** (iOS 26 and later): Settings → Voice → Languages you speak takes up to
+  three. When you talk, Anvil listens in all of them at once and finds out which one it is, so
+  you can switch from one to the next. The answer is read in the language it's written in.
 - **A natural voice**: Settings → Voice downloads one (about 400 MB, once), made on the phone by
   a small model, [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), in 31 languages,
   with ten voices to choose from. Its
