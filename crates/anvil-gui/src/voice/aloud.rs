@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
 /// Something to say, and the language it's clearly in.
@@ -14,7 +15,9 @@ pub(crate) type Passage = (String, Option<&'static str>);
 pub(crate) struct State {
     /// Passages that weren't said to the end yet.
     waiting: usize,
-    stopped: bool,
+    pub(super) stopped: bool,
+    /// The same, for the thread that plays sound: it can't wait for a lock.
+    pub(super) quiet: Arc<AtomicBool>,
     /// The program that's speaking.
     child: Option<Child>,
     problem: Option<String>,
@@ -38,7 +41,10 @@ pub fn available() -> bool {
 impl Reader {
     /// `changed` is called when it has said everything, or couldn't.
     pub fn new(changed: impl Fn() + Send + 'static) -> Self {
-        Self::with(speak, changed)
+        Self::with(
+            |passages, state, said| speak(&mut passages.iter(), state, said),
+            changed,
+        )
     }
 
     /// `speak` says what comes, until there's no more.
@@ -96,6 +102,7 @@ impl Drop for Reader {
     fn drop(&mut self) {
         let mut state = lock(&self.state);
         state.stopped = true;
+        state.quiet.store(true, Ordering::Relaxed);
         if let Some(child) = &mut state.child {
             let _ = child.kill();
         }
@@ -141,7 +148,7 @@ fn wait(state: &Mutex<State>) -> bool {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn with_a_script(
     command: &mut Command,
-    passages: &mpsc::Receiver<Passage>,
+    passages: &mut dyn Iterator<Item = Passage>,
     state: &Mutex<State>,
     said: &dyn Fn(),
 ) -> Result<(), String> {
@@ -149,7 +156,7 @@ fn with_a_script(
         return Ok(());
     };
     let mut answers = BufReader::new(answers);
-    while let Ok((passage, language)) = passages.recv() {
+    for (passage, language) in passages {
         let line = format!("{}\t{passage}\n", language.unwrap_or_default());
         let sent = text.write_all(line.as_bytes()).and_then(|()| text.flush());
         let mut answer = String::new();
@@ -182,9 +189,10 @@ fn powershell(program: &Path) -> Command {
     command
 }
 
+/// Says what comes with the system's own voices, until there's no more.
 #[cfg(windows)]
-fn speak(
-    passages: &mpsc::Receiver<Passage>,
+pub(super) fn speak(
+    passages: &mut dyn Iterator<Item = Passage>,
     state: &Mutex<State>,
     said: &dyn Fn(),
 ) -> Result<(), String> {
@@ -193,14 +201,15 @@ fn speak(
     with_a_script(&mut powershell(&program), passages, state, said)
 }
 
+/// Says what comes with the system's own voices, until there's no more.
 #[cfg(target_os = "macos")]
-fn speak(
-    passages: &mpsc::Receiver<Passage>,
+pub(super) fn speak(
+    passages: &mut dyn Iterator<Item = Passage>,
     state: &Mutex<State>,
     said: &dyn Fn(),
 ) -> Result<(), String> {
     let mut voices: Option<(String, String)> = None;
-    while let Ok((passage, language)) = passages.recv() {
+    for (passage, language) in passages {
         let mut command = Command::new("/usr/bin/say");
         if let Some(language) = language {
             // Your language, and the voices there are.
@@ -245,7 +254,11 @@ fn speak(
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn speak(_: &mpsc::Receiver<Passage>, _: &Mutex<State>, _: &dyn Fn()) -> Result<(), String> {
+pub(super) fn speak(
+    _: &mut dyn Iterator<Item = Passage>,
+    _: &Mutex<State>,
+    _: &dyn Fn(),
+) -> Result<(), String> {
     Err("Anvil can read aloud on Windows and macOS.".into())
 }
 
@@ -372,7 +385,7 @@ mod tests {
             move |passages, state, said| {
                 let mut command = powershell(Path::new(&program));
                 command.env("ANVIL_SAY_TO", "pretend");
-                with_a_script(&mut command, passages, state, said)
+                with_a_script(&mut command, &mut passages.iter(), state, said)
             },
             || {},
         );
@@ -397,7 +410,7 @@ mod tests {
                     Path::new(&root).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe");
                 let mut command = powershell(&program);
                 command.env("ANVIL_SAY_TO", "nowhere");
-                with_a_script(&mut command, passages, state, said)
+                with_a_script(&mut command, &mut passages.iter(), state, said)
             },
             || {},
         );

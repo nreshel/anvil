@@ -104,6 +104,12 @@ You need a microphone, and sound.
       **You should see** the message go with all your words, and hear the answer.
 - [ ] While it reads, press Esc.
       **You should** hear it stop at once.
+- [ ] In **Settings → Voice**, choose **Get it…**, then **Download**.
+      **You should** hear "Hi, I'm Anvil" when it's done, in a voice like a person's. Try the
+      other voices in the list. The one you like best: ______
+- [ ] Click the speaker under a long answer in English.
+      **You should** hear it start within a second or two, without gaps between sentences.
+      Press Esc: it stops at once.
 - [ ] Ask for an answer in another language, and click the speaker under it.
       **You should** hear a voice for that language, if your computer has one.
 - [ ] Click the microphone and say nothing.
@@ -176,6 +182,14 @@ it with the iPhone.
       **You should see** your words as you say them, and hear the answer read aloud.
 - [ ] Do the same with the phone in Silent Mode.
       **You should** hear nothing.
+- [ ] In **Settings → Voice**, tap **Get a natural voice**, leave Anvil while it downloads, and
+      come back. Then choose a few of its voices.
+      **You should** hear each one say a sentence, like a person rather than a machine.
+- [ ] Have a long answer read with it, from the biggest model your phone runs.
+      **You should** hear no gaps between sentences, and the same voice to the end. From sending
+      to the first word: ______ s. Any gaps, or the iPhone's own voice instead: ______
+- [ ] Ask for an answer in another language you know, such as Spanish or French.
+      **You should** hear the natural voice read it in that language.
 - [ ] Empty the box, tap the orange button with the sound waves, and ask something.
       **You should see** it sent soon after you stop talking, hear a short answer (also in
       Silent Mode), and then see "Listening" again. From your last word to the answer's

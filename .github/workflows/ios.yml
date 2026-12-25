@@ -11,6 +11,7 @@ on:
       - crates/anvil-engine/**
       - crates/anvil-setup/**
       - crates/anvil-llm/**
+      - crates/anvil-voice/**
       - crates/uniffi-bindgen/**
       - Cargo.lock
       - .github/workflows/ios.yml
@@ -48,6 +49,16 @@ jobs:
         run: |
           curl --fail --location --silent --show-error --output "$RUNNER_TEMP/smollm2.gguf" \
             https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q8_0.gguf
+      - name: Get the natural voice to test with
+        run: |
+          mkdir "$RUNNER_TEMP/voice"
+          python3 -c '
+          import json
+          for file in json.load(open("crates/anvil-voice/src/supertonic.json"))["files"]:
+              print(file["url"], file["name"], sep="\n")' |
+            xargs -n 2 -P 4 sh -c \
+              'curl --fail --location --silent --show-error --retry 3 --output "$RUNNER_TEMP/voice/$2" "$1"' sh
+          ls -l "$RUNNER_TEMP/voice"
       - name: Test on the simulator
         working-directory: ios
         run: |
@@ -60,6 +71,7 @@ jobs:
           print(phones[-1]["udid"])')
           # llama.cpp's own log too: there's none in the app.
           TEST_RUNNER_ANVIL_TEST_MODEL="$RUNNER_TEMP/smollm2.gguf" TEST_RUNNER_ANVIL_ENGINE_LOG=1 \
+            TEST_RUNNER_ANVIL_TEST_VOICE="$RUNNER_TEMP/voice" \
             xcodebuild test \
             -project Anvil.xcodeproj -scheme Anvil \
             -destination "platform=iOS Simulator,id=$device" \

@@ -13,6 +13,8 @@ anvil-tools.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# The natural voice's list of files, on a computer.
+anvil-voice = { workspace = true, optional = true }
 # Checks every file downloaded.
 sha2.workspace = true
 tracing.workspace = true
@@ -31,6 +33,7 @@ tracing-subscriber = { workspace = true, optional = true }
 [features]
 default = ["desktop"]
 desktop = [
+    "dep:anvil-voice",
     "dep:sysinfo",
     "dep:toml",
     "dep:tempfile",

@@ -200,10 +200,13 @@ pub fn semibold(text: impl Into<String>) -> RichText {
 
 /// The system's Japanese font, for text Anvil's own fonts have no letters for:
 /// without it they'd be empty boxes. It also has most Chinese characters.
-const JAPANESE: [&str; 3] = [
+const JAPANESE: [&str; 5] = [
     "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
     "C:/Windows/Fonts/YuGothM.ttc",
     "C:/Windows/Fonts/msgothic.ttc",
+    // Linux, where Anvil is only developed and tested: Noto's, or IPA's.
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
 ];
 
 /// `fonts` with the system's Japanese font after all others, if there is one.

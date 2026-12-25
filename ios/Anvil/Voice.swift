@@ -6,9 +6,10 @@ import SwiftUI
 import UIKit
 
 /// Talking with Anvil: your speech becomes the message, as you say it, and
-/// answers are read aloud. iOS does both on this device: nothing you say
-/// leaves it. In a conversation both also go on by themselves, as on the
-/// desktop (`app/voice.rs` in anvil-gui).
+/// answers are read aloud, by a natural voice if you downloaded it, else by
+/// iOS's own. All of it on this device: nothing you say leaves it. In a
+/// conversation both also go on by themselves, as on the desktop
+/// (`app/voice.rs` in anvil-gui).
 @Observable
 @MainActor
 final class Voice {
@@ -51,13 +52,26 @@ final class Voice {
     /// The answer being read aloud.
     private(set) var reading: UUID?
 
-    init() {
+    /// `natural`: tests have their own.
+    init(natural: NaturalVoice? = nil) {
+        let natural = natural ?? NaturalVoice()
+        self.natural = natural
         ear.done = { [weak self] utterance in
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.said(utterance) }
             }
         }
         synthesizer.delegate = ear
+        natural.said = { [weak self] in self?.said($0) }
+        natural.gaveUp = { [weak self] rest in
+            guard let self else {
+                return
+            }
+            self.naturally = false
+            for utterance in rest {
+                self.synthesizer.speak(utterance)
+            }
+        }
         let center = NotificationCenter.default
         // A call, or another app's sound.
         watchers.append(center.addObserver(
@@ -206,7 +220,7 @@ final class Voice {
         }
         turn = nil
         talk = nil
-        synthesizer.stopSpeaking(at: .immediate)
+        hush()
         UIApplication.shared.isIdleTimerDisabled = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -431,6 +445,11 @@ final class Voice {
     /// Says something; nil: the synthesizer does. Tests have their own.
     @ObservationIgnored var speak: ((AVSpeechUtterance) -> Void)?
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+    /// The natural voice, once you downloaded it.
+    let natural: NaturalVoice
+    /// Whether that one reads this answer. Nil: nothing of it was said yet.
+    /// One voice reads all of an answer, unless it can't go on.
+    @ObservationIgnored private var naturally: Bool?
     @ObservationIgnored private let ear = Ear()
     /// The message is sent, and its answer is to be read: the last line
     /// before it, if there was one.
@@ -515,8 +534,20 @@ final class Voice {
             return
         }
         waiting = []
-        synthesizer.stopSpeaking(at: .immediate)
+        hush()
         rest()
+    }
+
+    private func hush() {
+        synthesizer.stopSpeaking(at: .immediate)
+        natural.stop()
+    }
+
+    /// Says a sentence, for you to hear the voice you chose.
+    func sample() {
+        stop()
+        begin(UUID(), asked: true)
+        say(["Hi, I'm Anvil. This is how I sound when I read an answer to you."], done: true)
     }
 
     /// Both: you left the chat, or Anvil.
@@ -533,6 +564,7 @@ final class Voice {
         spoken = []
         waiting = []
         whole = false
+        naturally = nil
         voices = [:]
         // A conversation has its own, for its whole length.
         guard !conversing else {
@@ -549,12 +581,13 @@ final class Voice {
         let new = Spoken.new(in: passages, after: spoken)
         if !new.isEmpty {
             spoken += new
-            let voice = voice(for: Spoken.language(of: spoken.joined(separator: " ")))
+            let language = Spoken.language(of: spoken.joined(separator: " "))
+            let voice = voice(for: language)
             for passage in new {
                 let utterance = AVSpeechUtterance(string: passage)
                 utterance.voice = voice
                 waiting.append(utterance)
-                hand(utterance)
+                hand(utterance, in: language)
             }
         }
         whole = done
@@ -563,9 +596,15 @@ final class Voice {
         }
     }
 
-    private func hand(_ utterance: AVSpeechUtterance) {
+    private func hand(_ utterance: AVSpeechUtterance, in language: String) {
         if let speak {
             speak(utterance)
+            return
+        }
+        let naturally = naturally ?? natural.speaks(language)
+        self.naturally = naturally
+        if naturally {
+            natural.say(utterance, in: language)
         } else {
             synthesizer.speak(utterance)
         }
@@ -574,8 +613,9 @@ final class Voice {
     /// Anvil's own words, in a conversation: not an answer's.
     private func notice(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice(for: Spoken.language(of: text))
-        hand(utterance)
+        let language = Spoken.language(of: text)
+        utterance.voice = voice(for: language)
+        hand(utterance, in: language)
     }
 
     func said(_ utterance: ObjectIdentifier) {

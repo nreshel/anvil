@@ -15,6 +15,8 @@ mod gguf;
 mod install;
 mod kept;
 mod list;
+#[cfg(feature = "desktop")]
+mod natural;
 mod news;
 #[cfg(feature = "desktop")]
 mod probe;
@@ -41,6 +43,8 @@ pub use kept::{Found, elsewhere};
 pub use kept::{Kept, KeptKind, delete_kept, kept};
 use list::{Files, List, Model};
 pub use list::{LIST_URL, Rating, check_list};
+#[cfg(feature = "desktop")]
+pub use natural::Natural;
 pub use news::Update;
 #[cfg(feature = "desktop")]
 pub use probe::{ModelFailed, Verified, configure, download};

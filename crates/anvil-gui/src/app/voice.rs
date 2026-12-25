@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use anvil_llm::{CancellationToken, admin};
-use anvil_setup::first_run::{GIB, Listener, Speech};
+use anvil_setup::first_run::{GIB, Listener, Natural, Speech};
 use eframe::egui::{self, Align, Frame, Label, Layout, RichText, Ui, vec2};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
@@ -21,6 +21,7 @@ use crate::thread::{self, Item, Thread};
 use crate::voice::aloud::{self, Reader};
 use crate::voice::listening::{self, Ear, News, Until};
 use crate::voice::microphone::{Microphone, Shared};
+use crate::voice::natural::{self, Mouth};
 use crate::voice::spoken;
 use crate::widgets::{self, Icon};
 
@@ -82,7 +83,7 @@ impl Ear for Ears {
     }
 }
 
-/// The model that listens on its way here.
+/// The model that listens, or the voice, on its way here.
 struct Installing {
     progress: Arc<Mutex<String>>,
     result: mpsc::Receiver<Result<(), String>>,
@@ -95,8 +96,55 @@ impl Drop for Installing {
     }
 }
 
+/// What there is to download.
+#[derive(Clone)]
+enum Thing {
+    Ears(Box<Speech>),
+    Voice(Arc<Mouth>),
+}
+
+impl Thing {
+    async fn install(
+        &self,
+        cancel: &CancellationToken,
+        status: impl Fn(String),
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Ears(speech) => speech.install(cancel, status).await,
+            Self::Voice(mouth) => mouth.files.install(cancel, status).await,
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Ears(_) => "Talk to Anvil",
+            Self::Voice(_) => "A natural voice",
+        }
+    }
+
+    fn about(&self) -> String {
+        match self {
+            Self::Ears(speech) => format!(
+                "Anvil writes down what you say on this computer: your voice never leaves it. That \
+                 takes a small model, {}, which it downloads once ({}). While you talk, it uses \
+                 about 2 GB of memory.",
+                speech.name(),
+                gb(speech.bytes())
+            ),
+            Self::Voice(mouth) => format!(
+                "Answers read aloud sound like a person, not a machine. The voice, {}, is made on \
+                 this computer: what it reads isn't sent to anyone. Anvil downloads it once ({}). \
+                 While it reads, it uses about 0.5 GB of memory.",
+                mouth.files.name(),
+                gb(mouth.files.bytes())
+            ),
+        }
+    }
+}
+
 /// Asking to download it, or doing so.
 struct Offer {
+    thing: Thing,
     installing: Option<Installing>,
     problem: Option<String>,
     then: Then,
@@ -108,6 +156,8 @@ enum Then {
     Nothing,
     Listen,
     Converse,
+    /// Hear the voice.
+    Sample,
 }
 
 /// Talking hands-free: it sends when you stop talking, reads the answer, and
@@ -181,7 +231,12 @@ pub(super) struct Voice {
     reading: Option<Reading>,
     conversation: Option<Conversation>,
     pub(super) speaks: bool,
-    /// Makes a reader; tests have one without a sound.
+    /// None where there is none.
+    natural: Option<Arc<Mouth>>,
+    /// Says a sentence, for you to hear the voice you chose.
+    sample: Option<Reader>,
+    /// Makes a reader; tests have one without a sound. The natural voice
+    /// comes first, if it's here.
     pub(super) reader: fn(&egui::Context) -> Reader,
     /// Each time it listens, tests get this instead of a microphone.
     #[cfg(test)]
@@ -192,9 +247,21 @@ fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / GIB as f64)
 }
 
+/// The voice you have if you don't choose one.
+pub(super) fn usual() -> String {
+    anvil_voice::VOICES[0].into()
+}
+
 impl Voice {
     /// `root`: where setup keeps its models, on a computer that has them.
     pub(super) fn new(root: Option<std::path::PathBuf>) -> Self {
+        let natural = root.clone().and_then(|root| match Natural::new(root) {
+            Ok(files) => files.map(|files| Arc::new(Mouth::new(files))),
+            Err(error) => {
+                tracing::error!(%error, "no natural voice");
+                None
+            }
+        });
         let speech = root.and_then(|root| match Speech::new(root) {
             Ok(speech) => Some(speech),
             Err(error) => {
@@ -222,6 +289,8 @@ impl Voice {
             reading: None,
             conversation: None,
             speaks: aloud::available(),
+            natural,
+            sample: None,
             reader: |ctx| {
                 let ctx = ctx.clone();
                 Reader::new(move || ctx.request_repaint())
@@ -229,6 +298,35 @@ impl Voice {
             #[cfg(test)]
             told: None,
         }
+    }
+
+    /// Which natural voice reads: one of `anvil_voice::VOICES`, or "".
+    pub(super) fn choose(&self, voice: &str) {
+        if let Some(natural) = &self.natural {
+            natural.choose(voice);
+        }
+    }
+
+    fn new_reader(&self, ctx: &egui::Context) -> Reader {
+        match &self.natural {
+            Some(mouth) if mouth.reads() => {
+                let ctx = ctx.clone();
+                natural::reader(mouth.clone(), move || ctx.request_repaint())
+            }
+            _ => (self.reader)(ctx),
+        }
+    }
+
+    /// Says a sentence in the voice you chose.
+    fn say_hello(&mut self, ctx: &egui::Context) {
+        self.stop();
+        let reader = self.new_reader(ctx);
+        reader.say("Hi, I'm Anvil.", Some("en"));
+        reader.say(
+            "This is how I sound when I read an answer to you.",
+            Some("en"),
+        );
+        self.sample = Some(reader);
     }
 
     /// Whether Anvil can listen here.
@@ -324,6 +422,7 @@ impl Voice {
     pub(super) fn stop_reading(&mut self) {
         self.expecting = None;
         self.reading = None;
+        self.sample = None;
     }
 
     /// Both: you left the chat, or Anvil. False if there was nothing to stop.
@@ -390,7 +489,7 @@ impl Voice {
             index,
             said: Vec::new(),
             whole: false,
-            reader: (self.reader)(ctx),
+            reader: self.new_reader(ctx),
         });
     }
 
@@ -585,12 +684,19 @@ impl App {
         let Some(turn) = self.turn_now() else {
             return;
         };
-        let reader = self.voice.reader;
+        // Only once it needs you: a natural voice is loaded for it.
+        let notice = self.voice.conversation.as_ref().map(|c| &c.notice);
+        let notice = (turn == TurnNow::NeedsYou && matches!(notice, Some(None)))
+            .then(|| self.voice.new_reader(ctx));
         let Some(conversation) = &mut self.voice.conversation else {
             return;
         };
         if turn != TurnNow::NeedsYou {
             conversation.notice = None;
+        }
+        if let Some(notice) = notice {
+            notice.say("I need you at the screen.", Some("en"));
+            conversation.notice = Some(notice);
         }
         match turn {
             TurnNow::Yours if self.voice.listening == Listening::Off => {
@@ -602,11 +708,6 @@ impl App {
                 } else {
                     self.voice.listen(&self.handle, ctx);
                 }
-            }
-            TurnNow::NeedsYou if conversation.notice.is_none() => {
-                let notice = reader(ctx);
-                notice.say("I need you at the screen.", Some("en"));
-                conversation.notice = Some(notice);
             }
             _ => {}
         }
@@ -750,20 +851,27 @@ impl App {
     }
 
     fn offer_speech(&mut self, then: Then) {
+        if let Some(ears) = &self.voice.ears {
+            self.offer(Thing::Ears(Box::new(ears.speech.clone())), then);
+        }
+    }
+
+    fn offer(&mut self, thing: Thing, then: Then) {
         self.voice.stop_reading();
         self.voice.offer = Some(Offer {
+            thing,
             installing: None,
             problem: None,
             then,
         });
     }
 
-    /// The download of the model that listens: asks, and shows how far it is.
+    /// The download of the model that listens, or of the voice: asks, and shows
+    /// how far it is.
     pub(super) fn speech_dialog(&mut self, ctx: &egui::Context) {
-        let (Some(offer), Some(ears)) = (&mut self.voice.offer, &self.voice.ears) else {
+        let Some(offer) = &mut self.voice.offer else {
             return;
         };
-        let speech = &ears.speech;
         let finished = offer
             .installing
             .as_ref()
@@ -776,6 +884,14 @@ impl App {
                     Then::Nothing => {}
                     Then::Listen => self.talk(ctx),
                     Then::Converse => self.converse(ctx),
+                    Then::Sample => {
+                        // You got it to hear it, whatever you chose before.
+                        if self.prefs.voice.is_empty() {
+                            self.prefs.voice = usual();
+                            self.voice.choose(&self.prefs.voice);
+                        }
+                        self.voice.say_hello(ctx);
+                    }
                 }
                 return;
             }
@@ -790,16 +906,17 @@ impl App {
             let t = theme::of(ui);
             ui.set_width(430.0);
             Frame::new().inner_margin(24).show(ui, |ui| {
-                ui.label(theme::semibold("Talk to Anvil").size(16.0));
+                ui.label(theme::semibold(offer.thing.title()).size(16.0));
                 ui.add_space(8.0);
-                let text = format!(
-                    "Anvil writes down what you say on this computer: your voice never leaves \
-                     it. That takes a small model, {}, which it downloads once ({}). While you \
-                     talk, it uses about 2 GB of memory.",
-                    speech.name(),
-                    gb(speech.bytes())
-                );
-                ui.add(Label::new(RichText::new(text).size(13.5).color(t.text_2)).wrap());
+                let text = RichText::new(offer.thing.about()).size(13.5);
+                ui.add(Label::new(text.color(t.text_2)).wrap());
+                if let Thing::Voice(_) = offer.thing {
+                    ui.add_space(8.0);
+                    let text = "By downloading it you agree to its terms. They forbid harmful uses, \
+                                such as pretending to be someone else.";
+                    ui.add(Label::new(RichText::new(text).size(12.5).color(t.text_3)).wrap());
+                    ui.hyperlink_to(RichText::new("Read the terms").size(12.5), anvil_voice::TERMS);
+                }
                 if let Some(problem) = &offer.problem {
                     ui.add_space(10.0);
                     ui.add(Label::new(RichText::new(problem).size(13.0).color(t.bad)).wrap());
@@ -835,7 +952,7 @@ impl App {
             self.voice.offer = None;
         } else if download {
             offer.problem = None;
-            offer.installing = Some(install(speech.clone(), &self.handle, ctx));
+            offer.installing = Some(install(offer.thing.clone(), &self.handle, ctx));
         }
     }
 
@@ -847,8 +964,7 @@ impl App {
         widgets::section(ui, "Voice");
         ui.add_space(6.0);
         if self.voice.speaks {
-            let help = "With this computer's own voices";
-            setting(ui, "Read answers aloud", help, |ui| {
+            setting(ui, "Read answers aloud", "", |ui| {
                 let choices = [
                     (Aloud::Never, "Never", ""),
                     (
@@ -860,6 +976,10 @@ impl App {
                 ];
                 widgets::segmented(ui, &mut self.prefs.aloud, &choices);
             });
+            if let Some(mouth) = self.voice.natural.clone() {
+                divider(ui);
+                self.natural_settings(ui, &mouth);
+            }
         }
         let Some(ears) = self.voice.ears.clone() else {
             return;
@@ -900,19 +1020,81 @@ impl App {
         }
     }
 
+    /// The natural voice: getting it, choosing one, hearing it.
+    fn natural_settings(&mut self, ui: &mut Ui, mouth: &Arc<Mouth>) {
+        const NAME: &str = "Voice";
+        let ctx = ui.ctx().clone();
+        let size = gb(mouth.files.bytes());
+        if !mouth.files.installed() {
+            let help = format!("Sounds like a person, not a machine · {size} to download");
+            let mut get = false;
+            setting(ui, "Natural voice", &help, |ui| {
+                get = ui.button("Get it…").clicked();
+            });
+            if get {
+                self.offer(Thing::Voice(mouth.clone()), Then::Sample);
+            }
+            return;
+        }
+        let help = match mouth.trouble() {
+            Some(trouble) => format!("Last time this computer's own voice read: {trouble}"),
+            None => format!("{} · {size} on this computer", mouth.files.name()),
+        };
+        let called = |voice: &str| match voice {
+            "" => "This computer's own".to_string(),
+            voice => anvil_voice::called(voice),
+        };
+        let mut chosen = mouth.chosen();
+        let (mut hear, mut delete) = (false, false);
+        setting(ui, NAME, &help, |ui| {
+            delete = widgets::icon_button(ui, Icon::Trash, "Delete the natural voice").clicked();
+            hear = ui.button("Hear it").clicked();
+            let picker = widgets::picker(NAME)
+                .selected_text(called(&chosen))
+                // All of them, without scrolling.
+                .height(400.0)
+                .show_ui(ui, |ui| {
+                    for voice in anvil_voice::VOICES.into_iter().chain([""]) {
+                        ui.selectable_value(&mut chosen, voice.into(), called(voice));
+                    }
+                })
+                .response;
+            widgets::name_widget(&picker, egui::Role::ComboBox, NAME);
+        });
+        if chosen != mouth.chosen() {
+            mouth.choose(&chosen);
+            self.prefs.voice = chosen;
+            hear = true;
+        }
+        if delete {
+            self.voice.stop();
+            let mouth = mouth.clone();
+            // It may have to finish a sentence first.
+            self.handle.spawn_blocking(move || {
+                mouth.close();
+                if let Err(error) = mouth.files.delete() {
+                    tracing::error!(%error, "couldn't delete the natural voice");
+                }
+                ctx.request_repaint();
+            });
+        } else if hear {
+            self.voice.say_hello(&ctx);
+        }
+    }
+
     /// The speaker under an answer.
     pub(super) fn read_aloud(&mut self, index: usize, ctx: &egui::Context) {
         self.voice.read(index, ctx);
     }
 }
 
-fn install(speech: Speech, handle: &Handle, ctx: &egui::Context) -> Installing {
+fn install(thing: Thing, handle: &Handle, ctx: &egui::Context) -> Installing {
     let progress = Arc::new(Mutex::new("Starting the download".to_string()));
     let (tell, result) = mpsc::channel();
     let cancel = CancellationToken::new();
     let (shown, stop, ctx) = (progress.clone(), cancel.clone(), ctx.clone());
     handle.spawn(async move {
-        let done = speech
+        let done = thing
             .install(&stop, |text| {
                 *shown.lock().unwrap_or_else(PoisonError::into_inner) = text;
             })
@@ -1327,6 +1509,52 @@ mod tests {
         harness.get_by_label("Always").click();
         frames(&mut harness, 3);
         assert_eq!(harness.state().prefs.aloud, Aloud::Always);
+    }
+
+    #[test]
+    fn a_natural_voice_is_got_and_chosen_in_settings() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+        let project = tempfile::tempdir().unwrap();
+        let mut harness = window(project.path(), "");
+        harness.state_mut().settings_open = true;
+        frames(&mut harness, 3);
+        harness.get_by_label("Get it…").scroll_to_me();
+        frames(&mut harness, 3);
+        picture(&mut harness, "voice-natural");
+        harness.get_by_label("Get it…").click();
+        frames(&mut harness, 3);
+        assert!(harness.query_by_label("A natural voice").is_some());
+        assert!(harness.query_by_label("Read the terms").is_some());
+        picture(&mut harness, "voice-natural-download");
+        harness.get_by_label("Cancel").click();
+        frames(&mut harness, 3);
+        assert!(!harness.state().voice.asking());
+
+        // It's here: that is, files of the right size.
+        let mouth = harness.state().voice.natural.clone().unwrap();
+        assert!(!mouth.reads());
+        std::fs::create_dir_all(mouth.files.dir()).unwrap();
+        std::fs::write(mouth.files.library(), "").unwrap();
+        for file in anvil_voice::VoiceModel::new().unwrap().files {
+            let path = mouth.files.dir().join(file.name);
+            let empty = std::fs::File::create(path).unwrap();
+            empty.set_len(file.bytes).unwrap();
+        }
+        assert!(mouth.reads());
+        frames(&mut harness, 3);
+        picture(&mut harness, "voice-natural-here");
+        let role = egui::accesskit::Role::ComboBox;
+        harness.get_by_role_and_label(role, "Voice").click();
+        frames(&mut harness, 3);
+        harness.get_by_label("This computer's own").click();
+        frames(&mut harness, 3);
+        assert_eq!(harness.state().prefs.voice, "");
+        assert!(!mouth.reads(), "you chose the computer's own");
+        harness.get_by_label("Delete the natural voice").click();
+        wait_for(&mut harness, "deleted", |_| !mouth.files.installed());
+        // What another version kept is no reason to go silent.
+        harness.state().voice.choose("X9");
+        assert_eq!(mouth.chosen(), usual());
     }
 
     /// Someone talking, as fast as they did, to a real model. The second time
