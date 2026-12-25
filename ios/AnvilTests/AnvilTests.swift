@@ -465,6 +465,132 @@ final class AnvilTests: XCTestCase {
         XCTAssertNil(Spoken.best(for: "ja", usual: nil, among: voices))
     }
 
+    /// Makes no sound, but fails at the words you name.
+    private final class SilentMouth: Mouth, @unchecked Sendable {
+        let fails: String?
+
+        init(failingAt fails: String? = nil) {
+            self.fails = fails
+        }
+
+        func say(_ text: String, in _: String, as _: String) async throws -> Data {
+            if text == fails {
+                throw NoRoom()
+            }
+            return Data()
+        }
+
+        func close() {}
+    }
+
+    /// A natural voice whose files are here, but empty.
+    @MainActor
+    private func natural(failingAt fails: String? = nil) throws -> NaturalVoice {
+        let folder = try folder()
+        for file in try naturalVoiceInfo().files {
+            try Data().write(to: folder.appendingPathComponent(file.name))
+        }
+        let voice = NaturalVoice(folder: folder, mouth: SilentMouth(failingAt: fails))
+        voice.chosen = "F1"
+        return voice
+    }
+
+    @MainActor
+    private func until(_ done: () -> Bool, line: UInt = #line) async {
+        for _ in 0..<500 where !done() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(done(), "it took too long", line: line)
+    }
+
+    /// The natural voice says one sentence after another. At one it can't say,
+    /// it hands that one and the rest to iOS's voice, and none twice.
+    @MainActor
+    func testTheNaturalVoiceHandsOverWhatItCannotSay() async throws {
+        let sentences = ["One.", "Two.", "Three.", "Four.", "Five.", "Six."].map(AVSpeechUtterance.init(string:))
+        for fails in [nil, "One.", "Four.", "Six."] {
+            let voice = try natural(failingAt: fails)
+            XCTAssertTrue(voice.here)
+            var (said, left): ([ObjectIdentifier], [AVSpeechUtterance]) = ([], [])
+            voice.said = { said.append($0) }
+            voice.gaveUp = { left += $0 }
+            for sentence in sentences {
+                voice.say(sentence, in: "en-CA")
+            }
+            await until { said.count + left.count == sentences.count }
+            XCTAssertEqual(said + left.map(ObjectIdentifier.init), sentences.map(ObjectIdentifier.init))
+            XCTAssertEqual(left.first?.speechString, fails)
+            XCTAssertEqual(voice.short, fails != nil)
+        }
+    }
+
+    @MainActor
+    func testTheNaturalVoiceStopsAtOnce() async throws {
+        let voice = try natural()
+        var said = 0
+        voice.said = { _ in said += 1 }
+        voice.say(AVSpeechUtterance(string: "One."), in: "en")
+        voice.stop()
+        voice.say(AVSpeechUtterance(string: "Two."), in: "en")
+        await until { said > 0 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(said, 1)
+    }
+
+    /// It speaks when it's here, you chose it, and it knows the language.
+    @MainActor
+    func testWhenTheNaturalVoiceSpeaks() throws {
+        let kept = UserDefaults.standard.string(forKey: "voice.natural")
+        defer { UserDefaults.standard.set(kept, forKey: "voice.natural") }
+        let voice = try natural()
+        XCTAssertTrue(voice.speaks("pt-BR"))
+        XCTAssertFalse(voice.speaks("zh-CN"))
+        voice.chosen = ""
+        XCTAssertFalse(voice.speaks("pt-BR"), "you chose the iPhone's own")
+        voice.chosen = "M3"
+        voice.delete()
+        XCTAssertFalse(voice.here)
+        XCTAssertFalse(voice.speaks("pt-BR"))
+    }
+
+    /// Its files' downloads are its own; a model's aren't.
+    @MainActor
+    func testTheNaturalVoiceFollowsItsDownload() throws {
+        let voice = try natural()
+        let info = try naturalVoiceInfo()
+        let name = try XCTUnwrap(info.files.first?.name)
+        XCTAssertFalse(voice.heard(.progress("some-model.gguf", 5)))
+        XCTAssertNil(voice.progress)
+        XCTAssertTrue(voice.heard(.found(name, 5)))
+        XCTAssertTrue(voice.heard(.progress(name, 7)))
+        XCTAssertEqual(voice.inFlight, [name: 7])
+        XCTAssertNotNil(voice.progress)
+        XCTAssertTrue(voice.heard(.finished(name, nil)))
+        XCTAssertNil(voice.progress)
+        XCTAssertTrue(voice.here)
+        XCTAssertNil(voice.problem)
+    }
+
+    /// The real voice, in this process: `ANVIL_TEST_VOICE` is the folder with
+    /// its files.
+    @MainActor
+    func testTheNaturalVoiceMakesSound() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["ANVIL_TEST_VOICE"] else {
+            throw XCTSkip("set ANVIL_TEST_VOICE to the folder with the natural voice")
+        }
+        let sound = try await Task.detached {
+            let speaker = try NaturalSpeaker.load(folder: folder)
+            XCTAssertThrowsError(try speaker.say(text: "Hi", language: "zh", voice: "F1"))
+            XCTAssertTrue(try speaker.say(text: " \u{2026} ", language: "en", voice: "F1").isEmpty)
+            return try speaker.say(text: "La réunion commence à trois heures.", language: "fr-CA", voice: "M1")
+        }.value
+        let player = try AVAudioPlayer(data: sound)
+        XCTAssertGreaterThan(player.duration, 1)
+        XCTAssertLessThan(player.duration, 6)
+        // Not silence.
+        XCTAssertTrue(sound.dropFirst(44).contains { $0 != 0 })
+    }
+
     /// Hearing nothing isn't a failure to tell you of; Dictation being off is.
     func testHearingNothingIsNotAFailure() {
         guard case .finished = Microphone.news(of: NSError(domain: "kAFAssistantErrorDomain", code: 1110)) else {

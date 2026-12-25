@@ -64,6 +64,11 @@ sha2 = "0.11.3"
 # llama.cpp in Anvil's own process (anvil-engine), where no server program may
 # run: iPhone and iPad. Built from source by cmake.
 llama-cpp-2 = { version = "0.1.161", default-features = false }
+# ONNX Runtime: runs the voice that reads answers aloud (anvil-voice). llama.cpp can't.
+# "api-22": the oldest ONNX Runtime it may load.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-22"] }
+# Letters and their accents apart, as that voice reads them.
+unicode-normalization = "0.1"
 # Swift and Kotlin bindings for the phone apps (anvil-mobile).
 uniffi = "0.33"
 minijinja = "3.1"
@@ -172,6 +177,7 @@ anvil-mcp = { path = "crates/anvil-mcp" }
 anvil-github = { path = "crates/anvil-github" }
 anvil-remote = { path = "crates/anvil-remote", default-features = false }
 anvil-tools = { path = "crates/anvil-tools" }
+anvil-voice = { path = "crates/anvil-voice" }
 
 # Lints every crate opts into with `[lints] workspace = true`.
 [workspace.lints.clippy]

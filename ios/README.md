@@ -11,6 +11,7 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | Part | What it does |
 | --- | --- |
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
+| `crates/anvil-voice` | The natural voice that reads answers aloud: Supertonic 3, run on the processor by ONNX Runtime, which the build downloads ready-made |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
 | `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop`, and the plugins (`plugins`, `installPlugins`, `makePlugin`, `suggestedServers`, `addServer`, `connectServer`, `removePlugin`) |
 | `crates/anvil-remote` without its `server` feature | Remote mode's client: pairing from the QR code, then the computer's chats over HTTPS, with its certificate pinned |
@@ -54,8 +55,14 @@ What the app does, as Anvil does on a computer:
   language that needs that isn't offered. The answer to a message you spoke is read aloud
   as it's written (work in a project, and your computer's answers, once they're done), without the
   code. Settings → Voice has it read never or always, and the speaker under an answer reads
-  any of them. In Silent Mode nothing is read by itself. A better voice comes from the
-  iPhone's own Settings, under Accessibility. It works for your computer's chats too.
+  any of them. In Silent Mode nothing is read by itself. It works for your computer's chats too.
+- **A natural voice**: Settings → Voice downloads one (about 400 MB, once), made on the phone by
+  a small model, [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), in 31 languages,
+  with ten voices to choose from. Its
+  [license](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE) forbids harmful
+  uses, such as pretending to be someone else, and asks that you're told: Settings does. It
+  takes some 450 MB of memory while it speaks. When the chat's model leaves it too little, and
+  in the languages it doesn't speak (such as Chinese), iOS's own voice reads instead.
 - **Hands-free**: the orange button with the sound waves, there while the message box is empty,
   starts a conversation, in this phone's own chats and in your computer's. Anvil sends what you
   said when you stop talking, reads the answer aloud, also in Silent Mode, and listens again.

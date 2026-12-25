@@ -30,6 +30,8 @@ targets:
       - sdk: MetalKit.framework
       - sdk: Accelerate.framework
       - sdk: Foundation.framework
+      # And ONNX Runtime, which runs the natural voice.
+      - sdk: CoreML.framework
     info:
       path: Anvil/Info.plist
       properties:

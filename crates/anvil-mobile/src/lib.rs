@@ -39,6 +39,7 @@ mod measure;
 mod plugins;
 mod remote;
 mod review;
+mod voice;
 use cards::Cards;
 pub use cards::{Card, CardState};
 pub use easing::{Easing, Heat, easing};
@@ -53,6 +54,7 @@ pub use plugins::{
     remove_plugin, search_servers, suggested_servers,
 };
 pub use review::{DiffLine, Hunk, LineKind, diff, merge};
+pub use voice::{NaturalSpeaker, NaturalVoiceInfo, natural_voice_info, natural_voice_speaks};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
