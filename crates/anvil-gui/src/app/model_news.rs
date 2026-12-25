@@ -248,7 +248,7 @@ pub(super) fn newer_note(ui: &mut Ui, update: &Update) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -291,7 +291,7 @@ mod tests {
     }
 
     /// A computer with 12 GB free, and the list that comes with Anvil.
-    fn computer(root: &Path) -> Assessment {
+    pub(crate) fn computer(root: &Path) -> Assessment {
         let device = Device {
             name: "Test computer".into(),
             chip: String::new(),

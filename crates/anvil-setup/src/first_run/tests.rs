@@ -1176,6 +1176,17 @@ fn outside_programs_are_read_correctly() {
     }
 }
 
+/// Where setup works, it finds out what the computer has.
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn a_computer_is_scanned() {
+    let root = tempfile::tempdir().unwrap();
+    let scan = Assessment::scan(root.path().into(), None, false).unwrap();
+    assert!(scan.ram > GIB && scan.available <= scan.ram, "{}", scan.ram);
+    assert!(scan.disk > 0 && !scan.phone);
+    assert!(scan.runtime.is_some() && !scan.list.models.is_empty());
+}
+
 /// Takes one file from the list through all of setup, for both purposes:
 ///
 /// ```text
