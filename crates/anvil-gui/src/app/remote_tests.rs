@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anvil_remote::protocol::{
     Answer, Asking, ChatView, Choices, FileDiff, Kept, Message, Mode, Status,
 };
-use anvil_remote::{Client, RemoteError};
+use anvil_remote::{Client, Computer, RemoteError};
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 
@@ -17,6 +17,7 @@ use crate::thread::Item;
 
 /// What the phone saw.
 struct Seen {
+    paired: Computer,
     computer: String,
     asked: String,
     end: ChatView,
@@ -34,6 +35,7 @@ async fn phone(link: String) -> Result<Seen, RemoteError> {
         text: "Fix the failing test".into(),
         mode: Mode::Agent,
         project: None,
+        heard: true,
     };
     let chat = client.send(&message).await?.chat;
     // Another one while it runs: the computer runs one at a time.
@@ -76,6 +78,7 @@ async fn phone(link: String) -> Result<Seen, RemoteError> {
     stranger.key = "not-a-key".into();
     let stranger = Client::new(stranger)?.chats().await.unwrap_err();
     Ok(Seen {
+        paired: client.computer(),
         computer: about.computer,
         asked: waiting.title,
         end: view,
@@ -143,6 +146,30 @@ fn a_phone_runs_a_task_here_and_answers_its_approval() {
         |item: &Item| matches!(item, Item::Note(note) if note == "Sent from your phone");
     assert!(app.tasks[0].thread.items.iter().any(from_phone));
     assert_eq!(app.remote.server().unwrap().phones()[0].name, "Test iPhone");
+    assert!(app.tasks[0].turns[0].heard, "you hear the answer");
+
+    // Asked which mode should do it, the phone picks one: what you said goes
+    // again, and you still hear the answer.
+    let (chat, paired) = (app.tasks[0].id, seen.paired);
+    let task = &mut harness.state_mut().tasks[0];
+    task.thread.items.push(Item::SwitchMode { answer: None });
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let answer = Answer::Choice("Agent".into());
+        let client = Client::new(paired).unwrap();
+        let _ = done.send(runtime.block_on(client.answer(chat, &answer)));
+    });
+    let start = Instant::now();
+    while harness.state().tasks[0].turns.len() < 2 {
+        if let Ok(Err(error)) = result.try_recv() {
+            panic!("{error}");
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "it never went");
+        std::thread::sleep(Duration::from_millis(20));
+        harness.step();
+    }
+    assert!(harness.state().tasks[0].turns[1].heard);
 }
 
 /// What to apply, as a phone says it.

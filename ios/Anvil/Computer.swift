@@ -31,6 +31,10 @@ final class ComputerSession {
     private(set) var settled = false
     var error: String?
     private(set) var sending = false
+    /// Words that didn't get there: they go back in the box.
+    var unsent: String?
+    /// It hasn't answered for a while. It's still tried.
+    private(set) var lost = false
     /// How a new message works there, with Developer mode on there.
     var mode: ChatSession.Mode = .agent
     /// For a new chat: a project's path, from `about`; nil, the computer's
@@ -42,6 +46,8 @@ final class ComputerSession {
     private var remote: Remote?
     private var revision: UInt64?
     private var watching: Task<Void, Never>?
+    /// You stopped it before the computer had your message.
+    private var stopsOnceSent = false
     /// Watches which network the phone is on.
     private var monitor: NWPathMonitor?
     /// The network it was on last: its interfaces; empty with none.
@@ -247,12 +253,19 @@ final class ComputerSession {
         watch()
     }
 
-    func send(_ text: String) {
+    /// `heard`: you said it, and hear the answer. If it doesn't get there,
+    /// it's `unsent`.
+    func send(_ text: String, heard: Bool = false) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let remote = connect() else {
+        guard !text.isEmpty else {
+            return
+        }
+        guard let remote = connect() else {
+            unsent = text
             return
         }
         sending = true
+        stopsOnceSent = false
         error = nil
         let chat = chatID
         let mode = self.mode.rawValue
@@ -260,7 +273,7 @@ final class ComputerSession {
         Task {
             do {
                 let id = try await Task.detached(priority: .userInitiated) {
-                    try remote.send(chat: chat, text: text, modeName: mode, project: project)
+                    try remote.send(chat: chat, text: text, modeName: mode, project: project, heard: heard)
                 }.value
                 if chatID != id {
                     newChat()
@@ -271,8 +284,13 @@ final class ComputerSession {
                 revision = nil
                 watch()
                 refresh()
+                sending = false
+                if stopsOnceSent {
+                    stop()
+                }
             } catch {
                 self.error = message(error)
+                unsent = text
             }
             sending = false
         }
@@ -299,6 +317,10 @@ final class ComputerSession {
     }
 
     func stop() {
+        if sending {
+            stopsOnceSent = true
+            return
+        }
         guard let remote = connect(), let chat = chatID else {
             return
         }
@@ -358,6 +380,7 @@ final class ComputerSession {
     /// changes, half a minute at most. It stops once the chat is done.
     private func watch() {
         watching?.cancel()
+        lost = false
         guard let remote = connect(), let chat = chatID else {
             return
         }
@@ -375,6 +398,7 @@ final class ComputerSession {
                     }
                     take(view)
                     failures = 0
+                    lost = false
                     error = nil
                     if !working && waiting == nil {
                         refresh()
@@ -385,6 +409,8 @@ final class ComputerSession {
                         return
                     }
                     failures += 1
+                    // After 20 seconds, and what each try took.
+                    lost = failures >= 5
                     self.error = message(error)
                     try? await Task.sleep(for: .seconds(min(10, 2 * failures)))
                 }
@@ -476,14 +502,42 @@ struct ComputerView: View {
     // In parts, for Swift's type checker.
     var body: some View {
         screen
+            .onAppear { takeBack() }
+            .onChange(of: computer.unsent) { takeBack() }
+            .onChange(of: computer.lost) {
+                // You'd wait for an answer that can't come.
+                if computer.lost && library.voice.conversing {
+                    library.voice.stop()
+                }
+            }
             // Its text may be written over by the answer's end: read then.
-            .talks(draft: draft, line: computer.lines.last, writing: computer.working, grows: false)
+            .talks(
+                draft: draft, line: computer.lines.last, writing: computer.working || computer.sending,
+                grows: false, asks: computer.waiting != nil
+            )
             .onChange(of: computer.chatID) { old, _ in
                 // From none: the new chat your message just made.
                 if old != nil {
                     library.voice.stop()
                 }
             }
+    }
+
+    /// Words that didn't reach the computer, back in the box, before what you
+    /// typed since. A conversation ends there: the screen says why.
+    private func takeBack() {
+        guard let words = computer.unsent else {
+            return
+        }
+        computer.unsent = nil
+        if library.voice.conversing {
+            library.voice.stop()
+        }
+        if draft.isEmpty || ChatView.leftOver(draft, after: words) {
+            draft = words
+        } else {
+            draft = words + "\n\n" + draft
+        }
     }
 
     private var screen: some View {
@@ -580,7 +634,14 @@ struct ComputerView: View {
                         computer.answer(said.isEmpty ? .no : .words(text: said))
                     }
                 case .choice:
-                    ChoiceCard(waiting: waiting) { computer.answer(.choice(choice: $0)) }
+                    ChoiceCard(waiting: waiting) { choice in
+                        // Another mode answers your message again: in a
+                        // conversation, that's read too.
+                        if library.voice.conversing && choice != "Chat" {
+                            library.voice.sent(after: computer.lines.last?.id)
+                        }
+                        computer.answer(.choice(choice: choice))
+                    }
                 }
             }
             .id("waiting")
@@ -650,6 +711,12 @@ struct ComputerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ReadingBar()
+            ConversationBar {
+                if computer.working || computer.sending {
+                    computer.stop()
+                }
+                library.voice.interrupt()
+            }
             composer
             HStack(spacing: 6) {
                 Image(systemName: "desktopcomputer").font(.system(size: 11))
@@ -772,6 +839,21 @@ struct ComputerView: View {
         .fixedSize()
     }
 
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !computer.sending
+    }
+
+    private func sendDraft() {
+        let sent = draft
+        let heard = library.voice.conversing
+        library.voice.sent(after: computer.lines.last?.id)
+        draft = ""
+        computer.send(sent, heard: heard)
+        // What the keyboard hands back after the box was cleared goes
+        // too: the message is sent.
+        DispatchQueue.main.async { draft = "" }
+    }
+
     @ViewBuilder
     private var send: some View {
         if computer.working {
@@ -786,16 +868,15 @@ struct ComputerView: View {
                     .background(Anvil.text, in: Circle())
             }
             .accessibilityLabel("Stop")
+        } else if !canSend && !computer.sending && library.voice.listening == .off && !library.voice.conversing {
+            ConverseButton {
+                typing = false
+                library.voice.converse(into: $draft) { sendDraft() }
+            }
         } else {
-            let ready = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !computer.sending
+            let ready = canSend
             Button {
-                let sent = draft
-                library.voice.sent(after: computer.lines.last?.id)
-                draft = ""
-                computer.send(sent)
-                // What the keyboard hands back after the box was cleared goes
-                // too: the message is sent.
-                DispatchQueue.main.async { draft = "" }
+                sendDraft()
             } label: {
                 Group {
                     if computer.sending {
@@ -866,6 +947,7 @@ struct ComputerChatsView: View {
                     }
                     ForEach(computer.chats, id: \.id) { chat in
                         Button {
+                            library.voice.stop()
                             computer.select(chat)
                             dismiss()
                         } label: {

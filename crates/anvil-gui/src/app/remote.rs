@@ -809,6 +809,7 @@ impl App {
             by_hand: prior
                 .map(|index| self.tasks[index].by_hand.clone())
                 .unwrap_or_default(),
+            heard: message.heard,
             ..Turn::default()
         };
         let mut task = if self.demo {
@@ -853,6 +854,7 @@ impl App {
                 _ => wire::Mode::Chat,
             };
             let task = &mut self.tasks[index];
+            let heard = task.turns.last().is_some_and(|turn| turn.heard);
             let asked = task.thread.items.iter().rev().find_map(|item| match item {
                 Item::User(text) => Some(text.clone()),
                 _ => None,
@@ -866,6 +868,7 @@ impl App {
                     text: asked,
                     mode,
                     project: None,
+                    heard,
                 };
                 self.remote_send(again, ctx)?;
             }

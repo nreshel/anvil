@@ -81,6 +81,10 @@ pub struct Message {
     pub mode: Mode,
     /// Where to work, as `Project::path`; None for the one open there.
     pub project: Option<String>,
+    /// You said it in a conversation, and hear the answer: a short one, to
+    /// listen to. An older Anvil ignores it, and answers as usual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

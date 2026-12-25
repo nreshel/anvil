@@ -561,6 +561,53 @@ final class AnvilTests: XCTestCase {
         talk.voice.stop()
     }
 
+    /// In your computer's chat an answer is read once it's done. If it asks
+    /// for another mode, the answer that gives is read too.
+    @MainActor
+    func testAConversationWithYourComputer() async {
+        func turn(_ text: String, _ outcome: String?) -> RemoteTurn {
+            RemoteTurn(you: "Fix it.", text: text, thinking: "", steps: [], outcome: outcome, note: nil)
+        }
+        let talk = Conversation()
+        func follow(_ turns: [RemoteTurn], writing: Bool, asks: Bool = false) {
+            let line = ComputerSession.lines(turns, chat: 7).last
+            talk.voice.follow(Voice.Now(line, writing: writing, grows: false, asks: asks))
+        }
+        await talk.start()
+        talk.say("Fix it.")
+        await talk.until { talk.sent.count == 1 }
+        follow([], writing: true)
+        XCTAssertEqual(talk.voice.turn, .working, "it's on its way there")
+        follow([turn("I would. Then", nil)], writing: true)
+        XCTAssertTrue(talk.utterances.isEmpty, "its text may still be replaced")
+        let first = turn("I would fix it.", "done")
+        follow([first], writing: false, asks: true)
+        XCTAssertEqual(talk.voice.turn, .speaking)
+        talk.heardAll()
+        XCTAssertEqual(talk.voice.turn, .needsYou)
+
+        // You chose Agent: your message goes again.
+        talk.voice.sent(after: ComputerSession.lines([first], chat: 7).last?.id)
+        follow([first], writing: false)
+        XCTAssertEqual(talk.voice.turn, .working)
+        follow([first, turn("", nil)], writing: true)
+        follow([first, turn("Fixed.", "done")], writing: false)
+        XCTAssertEqual(
+            talk.utterances.map(\.speechString), ["I would fix it.", "I need you at the screen.", "Fixed."]
+        )
+        XCTAssertEqual(talk.microphones.count, 1)
+        talk.heardAll()
+        await talk.listening(2)
+
+        // Cut short before the computer has it: it has to stop first.
+        talk.say("Now test it.")
+        await talk.until { talk.sent.count == 2 }
+        follow([], writing: true)
+        talk.voice.interrupt()
+        XCTAssertEqual(talk.voice.turn, .working)
+        talk.voice.stop()
+    }
+
     /// Typing ends it, and so does an answer that failed, or no microphone.
     @MainActor
     func testWhatEndsAConversation() async {
