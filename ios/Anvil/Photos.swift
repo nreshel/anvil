@@ -63,6 +63,55 @@ enum Photos {
     }
 }
 
+/// Why photos can't go with a message now, and so what puts it right.
+enum Unseen: Equatable {
+    /// The model sees, but Ask, Agent and Auto work from words.
+    case mode
+    /// The file that lets it see came after the model was loaded.
+    case reload
+    /// That file isn't here: its size.
+    case download(UInt64)
+    case downloading
+    /// No file lets this model see.
+    case model
+
+    /// Nil when photos can be sent. `sees`: the model sees them now; `able`:
+    /// it does in Chat; `here`: the file that lets it see is on the device;
+    /// `missing`: that file's size, to download; `coming`: it's on its way.
+    init?(sees: Bool, able: Bool, here: Bool, missing: UInt64?, coming: Bool) {
+        if sees {
+            return nil
+        }
+        if able {
+            self = .mode
+        } else if coming {
+            self = .downloading
+        } else if here {
+            self = .reload
+        } else if let missing {
+            self = .download(missing)
+        } else {
+            self = .model
+        }
+    }
+
+    func explained(_ name: String) -> String {
+        switch self {
+        case .mode:
+            "Photos work in Chat. Ask, Agent and Auto read words only."
+        case .reload:
+            "\(name) can see photos once it's loaded again. Your chat stays as it is."
+        case .download(let bytes):
+            "\(name) needs one more file to see photos, \(bytes.bytes). You can go on chatting while it "
+                + "downloads. Then add your photo again."
+        case .downloading:
+            "The file that lets \(name) see photos is still downloading. Add your photo again when it's here."
+        case .model:
+            "\(name) reads words only. Choose a model marked \u{201C}sees photos\u{201D} in the list of models."
+        }
+    }
+}
+
 /// A kept photo, small: in your message and in the box before you send it.
 struct PhotoThumb: View {
     let name: String
@@ -98,6 +147,40 @@ struct PhotoThumb: View {
                 }
                 .offset(x: 6, y: -6)
                 .accessibilityLabel("Remove photo")
+            }
+        }
+    }
+}
+
+/// The photos and files in the message box, each with a button that takes it
+/// out.
+struct AttachedRow: View {
+    @Binding var photos: [String]
+    @Binding var files: [ChatSession.Attached]
+
+    var body: some View {
+        if !photos.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(photos, id: \.self) { photo in
+                        PhotoThumb(name: photo, side: 56) {
+                            photos.removeAll { $0 == photo }
+                            Photos.forget([photo])
+                        }
+                    }
+                }
+                // Room for the remove buttons, which stick out.
+                .padding(.top, 6)
+                .padding(.trailing, 6)
+            }
+        }
+        if !files.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(files, id: \.self) { file in
+                        FileChip(name: file.name) { files.removeAll { $0 == file } }
+                    }
+                }
             }
         }
     }

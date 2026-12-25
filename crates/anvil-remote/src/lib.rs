@@ -7,17 +7,23 @@
 //! the QR code named, and signs in with a key of its own. Nothing goes
 //! through anyone else's servers.
 
+mod attachments;
 mod client;
 pub mod pairing;
 pub mod protocol;
+#[cfg(feature = "server")]
+mod received;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
 mod tailnet;
 mod tls;
 
+pub use attachments::{MOST_BYTES, MOST_FILES};
 pub use client::Client;
 pub use pairing::{Computer, Link, PORT};
+#[cfg(feature = "server")]
+pub use received::Received;
 #[cfg(feature = "server")]
 pub use server::{Call, Desk, Phone, Reply, Server, local_name};
 pub use tls::fingerprint;

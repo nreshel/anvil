@@ -199,7 +199,7 @@ impl Library {
     pub fn search(&self, query: &str) -> Result<Vec<Found>, IndexError> {
         self.freshen();
         let index = Index::open(&self.shared.index)?;
-        let hits = index.search(&words(query), FOUND * 10)?;
+        let hits = index.search(&wanted(query), FOUND * 10)?;
         Ok(self.best(hits, FOUND))
     }
 
@@ -207,8 +207,9 @@ impl Library {
     /// were found by. None, for most messages that have nothing to do with
     /// your documents.
     pub fn suggest(&self, message: &str) -> Result<(String, Vec<Found>), IndexError> {
-        // A long message has a word of everything.
-        let words = words(message);
+        // A long message has a word of everything, and "What does the attached
+        // file say?" none that tells what to look for.
+        let words = telling(words(message));
         if words.is_empty() || words.len() > 30 {
             return Ok(Default::default());
         }
@@ -589,9 +590,16 @@ fn words_of_name(name: &str) -> String {
 }
 
 /// What to look for: the query's words, in its order, without the ones every
-/// text or question has.
-fn words(query: &str) -> Vec<String> {
-    const EVERYWHERE: &str = "a about after all also am an and any anything are as at be been \
+/// text or question has, unless it has no others.
+fn wanted(query: &str) -> Vec<String> {
+    let all = words(query);
+    let telling = telling(all.clone());
+    if telling.is_empty() { all } else { telling }
+}
+
+/// Without the words every text or question has.
+fn telling(mut words: Vec<String>) -> Vec<String> {
+    const EVERYWHERE: &str = "a about after all also am an and any anything are as at attached be been \
         before but by can could did do does doing don done explain file files document documents \
         find for from get gets getting give go going got had has have he help her here him his \
         how i if in into is it its just know let like ll look make many may me might more much \
@@ -599,6 +607,13 @@ fn words(query: &str) -> Vec<String> {
         show so some something t tell than thanks that the their them then there these they \
         thing things think this those to too up us ve very want was we were what when where \
         which who why will with would write yes you your";
+    let everywhere: BTreeSet<_> = EVERYWHERE.split_whitespace().collect();
+    words.retain(|word| !everywhere.contains(word.as_str()));
+    words
+}
+
+/// The query's words in its order, each once.
+fn words(query: &str) -> Vec<String> {
     let mut all: Vec<String> = Vec::new();
     for word in apart(query)
         .to_lowercase()
@@ -608,10 +623,7 @@ fn words(query: &str) -> Vec<String> {
             all.push(word.to_string());
         }
     }
-    let everywhere: BTreeSet<_> = EVERYWHERE.split_whitespace().collect();
-    let telling = |word: &&String| !everywhere.contains(word.as_str());
-    let words: Vec<_> = all.iter().filter(telling).cloned().collect();
-    if words.is_empty() { all } else { words }
+    all
 }
 
 /// Which of `names` the model means: it may leave out the folder or the

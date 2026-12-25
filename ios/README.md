@@ -45,11 +45,15 @@ What the app does, as Anvil does on a computer:
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.
-- **Files**: the paperclip attaches text files, code and PDFs (their text).
+- **Files**: + attaches text files, code and PDFs (their text). They share what the model's
+  context has room for: a long one is cut, and says so. Without words, the model is asked what
+  they say.
 - **Photos**: with a model that sees photos (the list says *sees photos*, such as Qwen3.5 and
   gemma 3), + offers **Photo library** and **Take a photo**, in Chat. The model reads them on
   the phone, as it does your words. Its projector, the file that lets it see, downloads with it,
-  and **Add photos** gets it for a model downloaded before. It loads with your first photo, so
+  and **Add photos** gets it for a model downloaded before. When photos can't be sent (another
+  mode, that file missing, a model that reads words only), choosing one says why and offers what
+  helps. A picture chosen with **Attach files** is a photo too. The projector loads with your first photo, so
   chats in words don't use its memory. Photos are kept smaller (1024 pixels at most) beside
   your chats, and go when the chat does.
 - **Voice**: tap the microphone in the message box and talk: your words appear as you say
@@ -60,6 +64,15 @@ What the app does, as Anvil does on a computer:
   code. Settings → Voice has it read never or always, and the speaker under an answer reads
   any of them. In Silent Mode nothing is read by itself. A better voice comes from the
   iPhone's own Settings, under Accessibility. It works for your computer's chats too.
+- **Hands-free**: the orange button with the sound waves, there while the message box is empty,
+  starts a conversation, in this phone's own chats and in your computer's. Anvil sends what you
+  said when you stop talking, reads the answer aloud, also in Silent Mode, and listens again.
+  Your computer's answers are read once they're done; if it can't be reached, the conversation
+  ends, and a message that didn't get there goes back in the box. A line above the box says
+  whose turn it is, and **Interrupt** cuts an answer short. It asks the model for a few spoken
+  sentences, and says so when it needs a tap. It ends with **End**, "goodbye" or "stop" and
+  nothing else, typing, a call, 30 seconds without a word, or when you leave Anvil. The screen
+  stays on meanwhile: iOS lets no app use the GPU behind a locked screen.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
   A model that thinks in circles still answers: after a quarter of the reply's length (at least
   512 tokens) the thinking is ended for it, as llama-server does on a computer. **Answer now**,
@@ -100,6 +113,13 @@ What the app does, as Anvil does on a computer:
   the same network, or over Tailscale. When the computer's address changes, the app finds it
   by its name on the local network or on Tailscale (MagicDNS), and when the phone changes network it connects again at
   once. The pairing key stays in the keychain.
+  + sends photos and files with a message there too: **Photo library**, **Take a photo** and
+  **Attach files**, as with the phone's own models. The computer takes what its own window
+  does: 16 MiB per message, of which 24 KB is text (a PDF goes as its text), and photos when
+  its model sees pictures, in every mode. If its model doesn't, or its Anvil is too old, the
+  phone says so, and what you wrote stays in the box. The computer keeps what you send in a
+  folder it chooses (`~/.anvil/remote/received`, one for each chat; the phone's names are only
+  names) and deletes it with the chat. The phone doesn't keep a copy.
 
 On a phone the tuner keeps the context to 32K tokens at most, never uses the larger batch,
 and counts only what iOS gives this app: closing other apps doesn't give it more. The

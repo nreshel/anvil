@@ -838,12 +838,7 @@ impl App {
         };
         match started {
             Ok(mut task) => {
-                for path in &turn.files {
-                    task.thread.items.push(Item::Note(format!(
-                        "Attached {}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    )));
-                }
+                task.thread.items.extend(turn.attached_notes());
                 if !turn.by_hand.is_empty() {
                     let files = dialogs::list(&turn.by_hand);
                     let note = format!("Anvil knows you edited {files} yourself");
@@ -1575,6 +1570,7 @@ impl eframe::App for App {
         for task in &mut self.tasks {
             task.stop();
         }
+        self.forget_demo_files();
         // It doesn't listen or speak any more, whatever takes its time below.
         if let Some(runtime) = &self.runtime {
             self.voice.quit(runtime);

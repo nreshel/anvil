@@ -12,6 +12,8 @@ server = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio-rustls
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# Photos and files, inside the JSON.
+base64.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 rustls.workspace = true

@@ -44,6 +44,21 @@ pub struct Turn {
     pub heard: bool,
 }
 
+impl Turn {
+    /// The names of the files you attached.
+    pub fn attached(&self) -> impl Iterator<Item = String> + '_ {
+        let name = |path: &PathBuf| path.file_name().unwrap_or_default().to_owned();
+        let names = self.files.iter().map(name);
+        names.map(|name| name.to_string_lossy().into_owned())
+    }
+
+    /// What the thread says about them.
+    pub fn attached_notes(&self) -> impl Iterator<Item = Item> + '_ {
+        self.attached()
+            .map(|name| Item::Note(format!("Attached {name}")))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct SavedChat {
     project: PathBuf,
@@ -60,6 +75,8 @@ pub struct SavedChat {
     /// What you typed here and didn't send.
     #[serde(default)]
     draft: Draft,
+    #[serde(default)]
+    received: Option<String>,
 }
 
 /// Each chat's number, for the phone: it stays the chat's for its life.
@@ -104,6 +121,9 @@ pub struct Task {
     pub by_hand: Vec<String>,
     /// The run only reads: your files stay editable meanwhile.
     pub reads_only: bool,
+    /// The folder with what a phone sent to this chat, if it sent any
+    /// (`anvil_remote::Received`): deleted with the chat.
+    pub received: Option<String>,
     /// The thread's drawing state (the heights of its items).
     pub view: crate::view::ThreadView,
 }
@@ -160,6 +180,7 @@ impl Task {
             review: Review::default(),
             by_hand: Vec::new(),
             reads_only: false,
+            received: None,
             view: Default::default(),
             draft: Draft::default(),
         }
@@ -188,6 +209,7 @@ impl Task {
             applied: false,
             by_hand: vec![],
             draft: Draft::default(),
+            received: None,
         });
         task.sandbox = Some(sandbox);
         task.earlier = true;
@@ -219,6 +241,7 @@ impl Task {
             applied: self.applied,
             by_hand: self.by_hand.clone(),
             draft: self.draft.clone(),
+            received: self.received.clone(),
         }
     }
 
@@ -270,6 +293,7 @@ impl Task {
             review: Review::default(),
             by_hand: saved.by_hand,
             reads_only: false,
+            received: saved.received,
             view: Default::default(),
             draft: saved.draft,
         }
@@ -282,6 +306,7 @@ impl Task {
                 self.title = previous.title.clone();
             }
             self.turns = std::mem::take(&mut previous.turns);
+            self.received = self.received.take().or(previous.received.take());
             turn.index = previous.thread.items.len();
             previous.thread.items.append(&mut self.thread.items);
             self.thread.items = std::mem::take(&mut previous.thread.items);

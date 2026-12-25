@@ -74,8 +74,9 @@ struct SettingsView: View {
                 } header: {
                     SectionLabel(text: "Voice")
                 } footer: {
-                    Text("Tap the microphone in the message box and talk. Your voice stays on this device. "
-                        + "In Silent Mode answers aren't read by themselves: tap the speaker under one to hear it. "
+                    Text("Tap the microphone in the message box and talk, or the orange button to talk hands-free. "
+                        + "Your voice stays on this device. "
+                        + "In Silent Mode, answers are read by themselves only when you talk hands-free: tap the speaker under one to hear it. "
                         + "For a better voice, download one in the iPhone's Settings, under Accessibility.")
                 }
                 .listRowBackground(Anvil.surface)

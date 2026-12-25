@@ -136,6 +136,7 @@ fn only_messages_about_your_documents_bring_them_up() {
         ),
         ("car.md", "Winter tyres on in November. Pressure: 2.4 bar."),
         ("meeting.md", "The launch moves to 3 February."),
+        ("post.md", "What the attached files say: do file them."),
         (
             "insurance.md",
             "# Cover\nBicycles are covered when stolen from a locked room.",
@@ -161,6 +162,9 @@ fn only_messages_about_your_documents_bring_them_up() {
         "What should I cook tonight?",
         "Thanks!",
         "What can you do for me?",
+        // What Anvil asks for a file you send without words.
+        "What does the attached file say?",
+        "What do the attached files say?",
     ] {
         assert!(about(other).is_empty(), "{other}: {:?}", about(other));
     }

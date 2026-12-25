@@ -12,7 +12,7 @@ use crate::protocol::{
     About, Answer, Changes, ChatSummary, ChatView, Choices, Message, PairRequest, Paired, Refusal,
     Sent, VERSION,
 };
-use crate::{RemoteError, tls};
+use crate::{RemoteError, attachments, tls};
 
 /// How long to wait for a computer to answer at one address before trying
 /// the next.
@@ -22,6 +22,9 @@ const LONG_POLL: Duration = Duration::from_secs(40);
 const REQUEST: Duration = Duration::from_secs(20);
 /// Applying closes what runs in the sandbox and writes the files first.
 const APPLY: Duration = Duration::from_secs(40);
+/// Photos and files take a while to go up, more so from outside over
+/// Tailscale: a few minutes for the most a message takes.
+const UPLOAD: Duration = Duration::from_secs(5 * 60);
 /// The most addresses kept for a computer: each one that doesn't answer
 /// costs `CONNECT`.
 const MOST_HOSTS: usize = 8;
@@ -141,7 +144,23 @@ impl Client {
 
     /// Starts a chat, or the next turn of one.
     pub async fn send(&self, message: &Message) -> Result<Sent, RemoteError> {
-        self.call(reqwest::Method::POST, "/v1/chats", Some(message), REQUEST)
+        let mut timeout = REQUEST;
+        if !message.attachments.is_empty() {
+            attachments::check(&message.attachments).map_err(RemoteError::Refused)?;
+            // An older Anvil would leave them out, and answer as if you had
+            // sent only words. Asked each time: it's the computer's Anvil now
+            // that counts.
+            let about = self.about().await?;
+            if !about.attachments {
+                return Err(RemoteError::Refused(format!(
+                    "Anvil on {} is too old to take photos and files: update it there, or send \
+                     this without them.",
+                    about.computer
+                )));
+            }
+            timeout = UPLOAD;
+        }
+        self.call(reqwest::Method::POST, "/v1/chats", Some(message), timeout)
             .await
     }
 
@@ -209,7 +228,7 @@ impl Client {
     }
 
     /// Tries the address that answered last, then the others.
-    async fn call<B: Serialize, T: DeserializeOwned>(
+    pub(crate) async fn call<B: Serialize, T: DeserializeOwned>(
         &self,
         method: reqwest::Method,
         path: &str,

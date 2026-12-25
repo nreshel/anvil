@@ -176,6 +176,69 @@ it with the iPhone.
       **You should see** your words as you say them, and hear the answer read aloud.
 - [ ] Do the same with the phone in Silent Mode.
       **You should** hear nothing.
+- [ ] Empty the box, tap the orange button with the sound waves, and ask something.
+      **You should see** it sent soon after you stop talking, hear a short answer (also in
+      Silent Mode), and then see "Listening" again. From your last word to the answer's
+      first: ______ s
+- [ ] Stop in the middle of a sentence to think, for two seconds, then go on.
+      How often it cut you off in ten tries: ______
+- [ ] Let it finish an answer and say nothing.
+      **You should see** that it doesn't write down its own voice, that the screen stays on, and
+      that it ends after 30 seconds.
+- [ ] Tap **Interrupt** while it speaks, then say "goodbye".
+      **You should** hear it stop and see it listen, and then see the conversation end.
+- [ ] Do it with AirPods or other Bluetooth headphones, with the phone in another room or a
+      pocket.
+      **You should see** all your words, also the first ones of each turn: ______
+- [ ] Open a chat on your computer from the phone (C3), tap the orange button there, and ask for
+      something that takes a command, such as "run the tests".
+      **You should** hear that it needs you at the screen and, once you allowed it, a short
+      answer when it's done. Then it listens again.
+- [ ] While it listens there, quit Anvil on the computer, and say something.
+      **You should see** the conversation end, why, and what you said back in the box.
+
+### C5. Photos and files
+
+You need a model marked **sees photos** in the list on the Models screen.
+
+- [ ] In **Chat**, tap **+**, choose **Photo library** and pick a photo. Ask what's in it.
+      **You should see** the photo in your message, and an answer about what it shows. The first
+      photo takes longest: ______ s
+- [ ] Do the same with **Take a photo**, of a page with some large text on it.
+      **You should see** the answer get the text right, or nearly: ______
+- [ ] Tap **+**, choose **Attach files**, and pick a PDF with text in it. Send it without
+      writing anything.
+      **You should see** the answer say what the file is about.
+- [ ] Pick a Word document the same way.
+      **You should see** that it can't be read, and that a PDF would work.
+- [ ] Load a model that isn't marked **sees photos**, tap **+** and choose **Photo library**.
+      **You should see** why it can't, and a button that helps, such as **Choose a model** or
+      **Download**.
+- [ ] Close the app, open it again, and go back to the chat with the photo.
+      **You should see** the photo still there.
+
+### C6. Photos and files to your computer
+
+Pair first (C3). On the computer, update Anvil and choose a model that says **Sees pictures** in
+**Settings → Models**.
+
+- [ ] Open your computer's chats on the phone, start a new one, tap **+** and choose **Photo
+      library**. Pick a photo and ask what's in it.
+      **You should see** an answer about what it shows. In your message there's the photo's name,
+      not the photo. From sending to the answer's first word: ______ s
+- [ ] Look at the same chat in Anvil's window on the computer.
+      **You should see** your message, with **Attached Photo.jpg** and **Sent from your phone**.
+- [ ] Send two photos and a PDF with text in it in one message, and ask about all three.
+      **You should see** an answer that knows all of them.
+- [ ] Add a photo and write something, quit Anvil on the computer, then send it.
+      **You should see** that the computer can't be reached, with your words and the photo back in
+      the box. Open Anvil there again and send it: now it goes.
+- [ ] On the computer, choose a model that doesn't say **Sees pictures**. On the phone, pull down
+      the list of chats to refresh it, then tap **+** and choose **Photo library**.
+      **You should see** **Its model can't see photos**, before you pick one.
+- [ ] Look in `.anvil/remote/received` in your home folder on the computer, then delete one of
+      these chats there.
+      **You should see** a folder for each chat you sent something to, and that chat's folder go.
 
 ## When something is off
 

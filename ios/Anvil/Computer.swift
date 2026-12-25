@@ -2,8 +2,10 @@ import AVFoundation
 import Foundation
 import Network
 import Observation
+import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Remote mode: Anvil on your computer, over your network or Tailscale. The
 /// chats run there, with its models, projects and approvals, and are in its
@@ -31,6 +33,14 @@ final class ComputerSession {
     private(set) var settled = false
     var error: String?
     private(set) var sending = false
+    /// For the next message: photos, as `Photos` keeps them, and files. Kept
+    /// here, so they're still in the box when you come back to it.
+    var photos: [String] = []
+    var files: [ChatSession.Attached] = []
+    /// Words that didn't get there: they go back in the box.
+    var unsent: String?
+    /// It hasn't answered for a while. It's still tried.
+    private(set) var lost = false
     /// How a new message works there, with Developer mode on there.
     var mode: ChatSession.Mode = .agent
     /// For a new chat: a project's path, from `about`; nil, the computer's
@@ -42,6 +52,8 @@ final class ComputerSession {
     private var remote: Remote?
     private var revision: UInt64?
     private var watching: Task<Void, Never>?
+    /// You stopped it before the computer had your message.
+    private var stopsOnceSent = false
     /// Watches which network the phone is on.
     private var monitor: NWPathMonitor?
     /// The network it was on last: its interfaces; empty with none.
@@ -86,8 +98,10 @@ final class ComputerSession {
     static func lines(_ turns: [RemoteTurn], chat: UInt64) -> [ChatSession.Line] {
         var lines: [ChatSession.Line] = []
         for (index, turn) in turns.enumerated() {
-            if !turn.you.isEmpty {
+            if !turn.you.isEmpty || !turn.attached.isEmpty {
                 var you = ChatSession.Line(role: .user, text: turn.you)
+                // The files themselves are on the computer.
+                you.files = turn.attached.map { ChatSession.Attached(name: $0, text: "") }
                 you.id = Self.id(chat, index, 0)
                 lines.append(you)
             }
@@ -142,6 +156,9 @@ final class ComputerSession {
         about = nil
         chats = []
         newChat()
+        Photos.forget(photos)
+        photos = []
+        files = []
     }
 
     // MARK: Using it
@@ -247,12 +264,29 @@ final class ComputerSession {
         watch()
     }
 
-    func send(_ text: String) {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let remote = connect() else {
+    /// Sends your words with the photos and files in the box. If they don't
+    /// get there, all of it goes back in the box. `heard`: you said it, and
+    /// hear the answer.
+    func send(_ words: String, heard: Bool = false) {
+        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (photos, files) = (self.photos, self.files)
+        let text = Self.asked(words, files: files, photos: photos.count)
+        guard !text.isEmpty, !sending else {
             return
         }
+        guard let attachments = Self.attachments(photos: photos, files: files) else {
+            unsent = words
+            error = "A photo couldn't be read: take it out, and add it again."
+            return
+        }
+        guard let remote = connect() else {
+            unsent = words
+            return
+        }
+        self.photos = []
+        self.files = []
         sending = true
+        stopsOnceSent = false
         error = nil
         let chat = chatID
         let mode = self.mode.rawValue
@@ -260,8 +294,13 @@ final class ComputerSession {
         Task {
             do {
                 let id = try await Task.detached(priority: .userInitiated) {
-                    try remote.send(chat: chat, text: text, modeName: mode, project: project)
+                    try remote.send(
+                        chat: chat, text: text, modeName: mode, project: project, attachments: attachments,
+                        heard: heard
+                    )
                 }.value
+                // The computer has them now.
+                Photos.forget(photos)
                 if chatID != id {
                     newChat()
                     chatID = id
@@ -271,10 +310,43 @@ final class ComputerSession {
                 revision = nil
                 watch()
                 refresh()
+                sending = false
+                if stopsOnceSent {
+                    stop()
+                }
             } catch {
                 self.error = message(error)
+                self.photos = photos + self.photos
+                self.files = files + self.files
+                unsent = words
             }
             sending = false
+        }
+    }
+
+    /// Your words, or, for photos and files sent without any, a question
+    /// about them.
+    static func asked(_ words: String, files: [ChatSession.Attached], photos: Int) -> String {
+        guard words.isEmpty, photos > 0 else {
+            return ChatSession.asked(words, files: files)
+        }
+        if !files.isEmpty {
+            return "What's in the attached photos and files?"
+        }
+        return photos == 1 ? "What's in this photo?" : "What's in these photos?"
+    }
+
+    /// What goes to the computer. Nil if a photo's file can't be read.
+    static func attachments(photos: [String], files: [ChatSession.Attached]) -> [RemoteAttachment]? {
+        // The computer numbers those with the same name.
+        let pictures = photos.compactMap(Photos.data).map { RemoteAttachment(name: "Photo.jpg", data: $0) }
+        guard pictures.count == photos.count else {
+            return nil
+        }
+        return pictures + files.map { file in
+            // It's the PDF's text, not a PDF any more.
+            let isPDF = file.name.lowercased().hasSuffix(".pdf")
+            return RemoteAttachment(name: isPDF ? file.name + ".txt" : file.name, data: Data(file.text.utf8))
         }
     }
 
@@ -299,6 +371,10 @@ final class ComputerSession {
     }
 
     func stop() {
+        if sending {
+            stopsOnceSent = true
+            return
+        }
         guard let remote = connect(), let chat = chatID else {
             return
         }
@@ -358,6 +434,7 @@ final class ComputerSession {
     /// changes, half a minute at most. It stops once the chat is done.
     private func watch() {
         watching?.cancel()
+        lost = false
         guard let remote = connect(), let chat = chatID else {
             return
         }
@@ -375,6 +452,7 @@ final class ComputerSession {
                     }
                     take(view)
                     failures = 0
+                    lost = false
                     error = nil
                     if !working && waiting == nil {
                         refresh()
@@ -385,6 +463,8 @@ final class ComputerSession {
                         return
                     }
                     failures += 1
+                    // After 20 seconds, and what each try took.
+                    lost = failures >= 5
                     self.error = message(error)
                     try? await Task.sleep(for: .seconds(min(10, 2 * failures)))
                 }
@@ -459,6 +539,46 @@ extension RemoteStatus {
     }
 }
 
+/// Why the computer won't take what you want to add, known before you add it.
+/// (It says so too, if you send it anyway.)
+enum Untaken: Equatable {
+    /// Its Anvil is from before it took photos and files.
+    case old
+    /// Its model can't see pictures.
+    case blind
+
+    /// Nil when it takes them, or hasn't said yet.
+    init?(_ about: RemoteAbout?, photo: Bool) {
+        guard let about else {
+            return nil
+        }
+        if !about.attachments {
+            self = .old
+        } else if photo && about.blind {
+            self = .blind
+        } else {
+            return nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .old: "Update Anvil on your computer"
+        case .blind: "Its model can't see photos"
+        }
+    }
+
+    func explained(_ computer: String) -> String {
+        switch self {
+        case .old:
+            "Anvil on \(computer) is too old to take photos and files. Update it there, then try again."
+        case .blind:
+            "The model on \(computer) reads words only. There, choose one that \u{201C}Sees pictures\u{201D} "
+                + "in Settings, Models."
+        }
+    }
+}
+
 // MARK: - The computer's screen
 
 /// Chatting with Anvil on your computer: the thread as it is there, what it
@@ -470,20 +590,165 @@ struct ComputerView: View {
     @FocusState private var typing: Bool
     /// Its changes on screen, to apply or discard.
     @State private var reviewing = false
+    @State private var attaching = false
+    @State private var pickingPhotos = false
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var takingPhoto = false
+    @State private var unreadable: String?
+    /// Why what you wanted to add can't be, to say so.
+    @State private var untaken: Untaken?
 
     private var computer: ComputerSession { library.computer }
 
     // In parts, for Swift's type checker.
     var body: some View {
-        screen
+        withPhotos
+            .onAppear { takeBack() }
+            .onChange(of: computer.unsent) { takeBack() }
+            .onChange(of: computer.lost) {
+                // You'd wait for an answer that can't come.
+                if computer.lost && library.voice.conversing {
+                    library.voice.stop()
+                }
+            }
             // Its text may be written over by the answer's end: read then.
-            .talks(draft: draft, line: computer.lines.last, writing: computer.working, grows: false)
+            .talks(
+                draft: draft, line: computer.lines.last, writing: computer.working || computer.sending,
+                grows: false, asks: computer.waiting != nil
+            )
             .onChange(of: computer.chatID) { old, _ in
                 // From none: the new chat your message just made.
                 if old != nil {
                     library.voice.stop()
                 }
             }
+    }
+
+    /// Words that didn't reach the computer, back in the box, before what you
+    /// typed since. A conversation ends there: the screen says why.
+    private func takeBack() {
+        guard let words = computer.unsent else {
+            return
+        }
+        computer.unsent = nil
+        if library.voice.conversing {
+            library.voice.stop()
+        }
+        if draft.isEmpty || ChatView.leftOver(draft, after: words) {
+            draft = words
+        } else if !words.isEmpty {
+            draft = words + "\n\n" + draft
+        }
+    }
+
+    /// Attaching files.
+    private var withFiles: some View {
+        let failed: Binding<Bool> = Binding(get: { unreadable != nil }, set: { if !$0 { unreadable = nil } })
+        return screen
+            .fileImporter(
+                isPresented: $attaching,
+                allowedContentTypes: [.text, .pdf, .sourceCode, .json, .xml, .html, .commaSeparatedText, .data],
+                allowsMultipleSelection: true
+            ) { picked in
+                attach(picked)
+            }
+            .alert("That file can't be read", isPresented: failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(ChatView.cannotRead(unreadable ?? ""))
+            }
+    }
+
+    /// Adding photos, or why the computer won't take them.
+    private var withPhotos: some View {
+        let refused: Binding<Bool> = Binding(get: { untaken != nil }, set: { if !$0 { untaken = nil } })
+        return withFiles
+            .alert(untaken?.title ?? "", isPresented: refused, presenting: untaken) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { why in
+                Text(why.explained(computer.name))
+            }
+            .photosPicker(isPresented: $pickingPhotos, selection: $picked, maxSelectionCount: 4, matching: .images)
+            .onChange(of: picked) {
+                let items = picked
+                picked = []
+                Task {
+                    for item in items {
+                        if let data = try? await item.loadTransferable(type: Data.self),
+                           let name = await Task.detached(operation: { Photos.keep(data: data) }).value {
+                            computer.photos.append(name)
+                        }
+                    }
+                }
+            }
+            .fullScreenCover(isPresented: $takingPhoto) {
+                Camera { image in
+                    takingPhoto = false
+                    if let image, let name = Photos.keep(image) {
+                        computer.photos.append(name)
+                    }
+                }
+                .ignoresSafeArea()
+            }
+    }
+
+    private func attach(_ picked: Result<[URL], Error>) {
+        switch picked {
+        case .success(let urls):
+            for url in urls {
+                if ChatView.isPhoto(url) {
+                    // A photo kept in Files: as one from the library.
+                    ifTaken(photo: true) {
+                        if let photo = ChatView.readPhoto(url) {
+                            computer.photos.append(photo)
+                        } else {
+                            unreadable = url.lastPathComponent
+                        }
+                    }
+                } else if let file = ChatView.read(url) {
+                    computer.files.append(file)
+                } else {
+                    unreadable = url.lastPathComponent
+                }
+            }
+        case .failure(let error):
+            computer.error = error.localizedDescription
+        }
+    }
+
+    /// Goes on if the computer takes it; otherwise says why not, and asks the
+    /// computer again: you may be about to put it right there.
+    private func ifTaken(photo: Bool, _ choose: () -> Void) {
+        if let why = Untaken(computer.about, photo: photo) {
+            untaken = why
+            computer.refresh()
+        } else {
+            choose()
+        }
+    }
+
+    /// What you add to a message, as with this phone's own models.
+    private var add: some View {
+        Menu {
+            Button("Photo library", systemImage: "photo.on.rectangle") {
+                ifTaken(photo: true) { pickingPhotos = true }
+            }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Take a photo", systemImage: "camera") {
+                    ifTaken(photo: true) { takingPhoto = true }
+                }
+            }
+            Button("Attach files", systemImage: "doc") {
+                ifTaken(photo: false) { attaching = true }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17))
+                .foregroundStyle(Anvil.text2)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Add photos or files")
     }
 
     private var screen: some View {
@@ -580,7 +845,14 @@ struct ComputerView: View {
                         computer.answer(said.isEmpty ? .no : .words(text: said))
                     }
                 case .choice:
-                    ChoiceCard(waiting: waiting) { computer.answer(.choice(choice: $0)) }
+                    ChoiceCard(waiting: waiting) { choice in
+                        // Another mode answers your message again: in a
+                        // conversation, that's read too.
+                        if library.voice.conversing && choice != "Chat" {
+                            library.voice.sent(after: computer.lines.last?.id)
+                        }
+                        computer.answer(.choice(choice: choice))
+                    }
                 }
             }
             .id("waiting")
@@ -650,6 +922,12 @@ struct ComputerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ReadingBar()
+            ConversationBar {
+                if computer.working || computer.sending {
+                    computer.stop()
+                }
+                library.voice.interrupt()
+            }
             composer
             HStack(spacing: 6) {
                 Image(systemName: "desktopcomputer").font(.system(size: 11))
@@ -691,7 +969,9 @@ struct ComputerView: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        @Bindable var session = library.computer
+        return VStack(alignment: .leading, spacing: 10) {
+            AttachedRow(photos: $session.photos, files: $session.files)
             HStack(alignment: .bottom, spacing: 4) {
                 TextField(
                     "Message", text: $draft,
@@ -706,6 +986,7 @@ struct ComputerView: View {
                     .frame(height: 20)
             }
             HStack(spacing: 6) {
+                add
                 if computer.about?.developer == true {
                     modes
                     if computer.chatID == nil, let projects = computer.about?.projects, !projects.isEmpty {
@@ -715,6 +996,8 @@ struct ComputerView: View {
                 Spacer(minLength: 4)
                 send
             }
+            // The + under the text's first letter.
+            .padding(.leading, -8)
         }
         .padding(EdgeInsets(top: 13, leading: 16, bottom: 10, trailing: 10))
         .background(Anvil.surface, in: RoundedRectangle(cornerRadius: 16))
@@ -753,12 +1036,13 @@ struct ComputerView: View {
                 }
             }
         } label: {
-            pill(icon: "folder", text: chosen?.name ?? "Project")
+            pill(icon: "folder", text: chosen?.name ?? "Project", shrinks: true)
         }
         .accessibilityLabel("Project: \(chosen?.name ?? "its current one")")
     }
 
-    private func pill(icon: String, text: String) -> some View {
+    /// `shrinks`: a long text is cut where the row has no room for it.
+    private func pill(icon: String, text: String, shrinks: Bool = false) -> some View {
         HStack(spacing: 5) {
             Image(systemName: icon).font(.system(size: 13))
             Text(text).font(.inter(14)).lineLimit(1)
@@ -769,7 +1053,28 @@ struct ComputerView: View {
         .frame(height: 30)
         .background(Anvil.surface, in: RoundedRectangle(cornerRadius: Anvil.radius))
         .overlay(RoundedRectangle(cornerRadius: Anvil.radius).stroke(Anvil.borderStrong))
-        .fixedSize()
+        .fixedSize(horizontal: !shrinks, vertical: true)
+    }
+
+    private var canSend: Bool {
+        let something = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !computer.photos.isEmpty || !computer.files.isEmpty
+        return something && !computer.sending
+    }
+
+    private func sendDraft() {
+        let sent = draft
+        let heard = library.voice.conversing
+        library.voice.sent(after: computer.lines.last?.id)
+        draft = ""
+        computer.send(sent, heard: heard)
+        // What the keyboard hands back after the box was cleared goes
+        // too: the message is sent. If it couldn't be, the words are back.
+        DispatchQueue.main.async {
+            if computer.sending {
+                draft = ""
+            }
+        }
     }
 
     @ViewBuilder
@@ -786,16 +1091,15 @@ struct ComputerView: View {
                     .background(Anvil.text, in: Circle())
             }
             .accessibilityLabel("Stop")
+        } else if !canSend && !computer.sending && library.voice.listening == .off && !library.voice.conversing {
+            ConverseButton {
+                typing = false
+                library.voice.converse(into: $draft) { sendDraft() }
+            }
         } else {
-            let ready = !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !computer.sending
+            let ready = canSend
             Button {
-                let sent = draft
-                library.voice.sent(after: computer.lines.last?.id)
-                draft = ""
-                computer.send(sent)
-                // What the keyboard hands back after the box was cleared goes
-                // too: the message is sent.
-                DispatchQueue.main.async { draft = "" }
+                sendDraft()
             } label: {
                 Group {
                     if computer.sending {
@@ -866,6 +1170,7 @@ struct ComputerChatsView: View {
                     }
                     ForEach(computer.chats, id: \.id) { chat in
                         Button {
+                            library.voice.stop()
                             computer.select(chat)
                             dismiss()
                         } label: {

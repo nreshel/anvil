@@ -117,8 +117,27 @@ final class Library {
             self.device = device
             recommendations = found.models
             listDate = found.listDate
+            noteSight()
         } catch {
             self.error = message(error)
+        }
+    }
+
+    /// The model in use, as the tuner lists it. Nil for none, or one it
+    /// doesn't list.
+    var current: Recommendation? {
+        guard chat.model != nil, let file = LastModel.saved?.file else {
+            return nil
+        }
+        return recommendations.first { $0.onDevice && Self.file(of: $0.path, in: models) == file }
+    }
+
+    /// The file that lets the model in use see may come after it was loaded:
+    /// it's opened with it the next time.
+    private func noteSight() {
+        if let seeing = current?.seeing, var last = LastModel.saved, last.projector == nil {
+            last.projector = Self.file(of: seeing, in: models)
+            last.save()
         }
     }
 
@@ -127,7 +146,9 @@ final class Library {
     func refreshList() async {
         let age = (try? list.resourceValues(forKeys: [.contentModificationDateKey]))?
             .contentModificationDate.map { -$0.timeIntervalSinceNow } ?? .infinity
-        guard age > 12 * 60 * 60, let url = URL(string: listUrl()) else {
+        // A list from before photos marks no model that sees: a newer one does.
+        let marked = recommendations.contains { $0.projector != nil }
+        guard age > 12 * 60 * 60 || !marked, let url = URL(string: listUrl()) else {
             return
         }
         do {
@@ -431,6 +452,8 @@ final class Library {
 
     /// Back to choosing a model.
     func unload() {
+        // You came from there, and the list of models has none.
+        sidebar = false
         chat.unload()
         LastModel.forget()
         UserDefaults.standard.removeObject(forKey: Self.lastModel)
