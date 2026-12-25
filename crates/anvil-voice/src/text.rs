@@ -58,7 +58,7 @@ pub(crate) fn pieces(text: &str, code: &str) -> Vec<String> {
 /// (supertonic's `UnicodeProcessor`).
 pub(crate) fn prepare(piece: &str, code: &str) -> String {
     let mut plain = String::new();
-    for c in piece.nfkd() {
+    for c in crate::spoken::out(piece, code).nfkd() {
         match c {
             '–' | '‑' | '—' | '\u{2010}' => plain.push('-'),
             '“' | '”' => plain.push('"'),
@@ -69,11 +69,6 @@ pub(crate) fn prepare(piece: &str, code: &str) -> String {
             '♥' | '☆' | '♡' | '©' | '\\' => {}
             _ => plain.push(c),
         }
-    }
-    if code == "en" {
-        plain = plain
-            .replace("e.g.,", "for example, ")
-            .replace("i.e.,", "that is, ");
     }
     let mut text = String::new();
     for word in plain.split_whitespace() {

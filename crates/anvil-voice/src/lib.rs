@@ -7,6 +7,7 @@
 //! steps, and the last makes the sound. This follows the model's own code
 //! (github.com/supertone-inc/supertonic, MIT).
 
+mod spoken;
 mod text;
 
 use std::collections::HashMap;
