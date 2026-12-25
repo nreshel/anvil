@@ -17,8 +17,8 @@ unicode-normalization.workspace = true
 [target.'cfg(target_os = "ios")'.dependencies]
 ort = { workspace = true, features = ["coreml", "download-binaries", "tls-rustls"] }
 
-# Elsewhere nothing uses this yet but its tests: they load the library that
-# ORT_DYLIB_PATH names, and the build downloads nothing.
+# On a computer Anvil downloads the library with the voice (anvil-setup's
+# `Natural`), and loads it then: the build downloads nothing.
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 ort = { workspace = true, features = ["load-dynamic"] }
 

@@ -5,4 +5,5 @@
 pub mod aloud;
 pub mod listening;
 pub mod microphone;
+pub mod natural;
 pub mod spoken;

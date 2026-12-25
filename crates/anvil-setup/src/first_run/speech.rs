@@ -74,13 +74,7 @@ impl Speech {
                 file.bytes.saturating_sub(part)
             })
             .sum();
-        let free = free_disk(&self.root)?;
-        ensure!(
-            free >= missing + SPARE,
-            "It needs {:.1} GB of free disk space, and there are {:.1} GB",
-            (missing + SPARE) as f64 / GIB as f64,
-            free as f64 / GIB as f64
-        );
+        room(&self.root, missing + SPARE)?;
         for file in &self.files {
             if !self.have(file) {
                 install::fetch(&dir, file, cancel, &status).await?;
@@ -180,6 +174,18 @@ impl Speech {
         }
         Ok(())
     }
+}
+
+/// Fails if the disk with `root` has less than `needed` bytes free.
+pub(super) fn room(root: &Path, needed: u64) -> Result<()> {
+    let free = free_disk(root)?;
+    ensure!(
+        free >= needed,
+        "It needs {:.1} GB of free disk space, and there are {:.1} GB",
+        needed as f64 / GIB as f64,
+        free as f64 / GIB as f64
+    );
+    Ok(())
 }
 
 /// The running model. It stops when this goes.

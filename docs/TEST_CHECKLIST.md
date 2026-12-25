@@ -104,6 +104,12 @@ You need a microphone, and sound.
       **You should see** the message go with all your words, and hear the answer.
 - [ ] While it reads, press Esc.
       **You should** hear it stop at once.
+- [ ] In **Settings → Voice**, choose **Get it…**, then **Download**.
+      **You should** hear "Hi, I'm Anvil" when it's done, in a voice like a person's. Try the
+      other voices in the list. The one you like best: ______
+- [ ] Click the speaker under a long answer in English.
+      **You should** hear it start within a second or two, without gaps between sentences.
+      Press Esc: it stops at once.
 - [ ] Ask for an answer in another language, and click the speaker under it.
       **You should** hear a voice for that language, if your computer has one.
 - [ ] Click the microphone and say nothing.
