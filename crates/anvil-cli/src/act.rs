@@ -188,6 +188,7 @@ fn approved(call: &ToolCall, project: &Path) -> Result<bool> {
         | ToolCall::Plugin(_)
         | ToolCall::Memory(_)
         | ToolCall::Documents(_)
+        | ToolCall::Reminders(_)
         | ToolCall::Extra(_)
         | ToolCall::Delegate(_) => {
             return Ok(false);

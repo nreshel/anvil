@@ -19,9 +19,10 @@ use anvil_docs::Library;
 use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
+use anvil_reminders::Reminders;
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError,
-    ToolOutput, Toolbox, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, RemindersCall, ToolCall,
+    ToolError, ToolOutput, Toolbox, WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -35,6 +36,7 @@ use crate::helpers::{self, Helper};
 use crate::memory::Memory;
 use crate::plugins::{self, Change, Plugin, PluginError, Store};
 use crate::project::Project;
+use crate::reminders;
 use crate::running::RunningServers;
 use crate::{Events, prompt};
 
@@ -102,6 +104,10 @@ pub(crate) struct Extras {
     /// It has, in this run: from then on you're asked before it searches the
     /// web, since a search can carry what it read.
     read_documents: AtomicBool,
+    /// Your reminders and tasks, which it may read and change.
+    reminders: Option<Reminders>,
+    /// What the user said, which has the time for one if the model forgot it.
+    message: String,
     /// The model may hand a job to a helper: these are your own agents
     /// (there's always a general one). None: it may not.
     helpers: Option<Vec<Helper>>,
@@ -494,6 +500,39 @@ impl Extras {
         self.documents = documents.filter(|library| !library.folders().is_empty());
     }
 
+    /// Lets the assistant read and change your reminders.
+    pub(crate) fn offer_reminders(&mut self, reminders: Option<Reminders>, message: &str) {
+        self.reminders = reminders;
+        self.message = message.to_string();
+    }
+
+    /// What's on your list that `message` may be about: see `reminders::about`.
+    pub(crate) fn reminders_about(&self, message: &str) -> Option<String> {
+        reminders::about(self.reminders.as_ref()?, message)
+    }
+
+    /// Carries out a message that plainly asks for a reminder.
+    pub(crate) fn set_reminder(&self) -> Option<(ToolCall, ToolOutput)> {
+        let reminders = self.reminders.as_ref()?;
+        let call = reminders::plainly_asked(&self.message)?;
+        // What goes wrong is the model's to sort out.
+        let output = reminders::run(reminders, &call, &self.message).ok()?;
+        Some((ToolCall::Reminders(call), output))
+    }
+
+    /// The message asks for a reminder, and `used` has none.
+    pub(crate) fn left_reminders_alone(&self, used: &[ToolCall]) -> bool {
+        let change = |call: &ToolCall| {
+            matches!(
+                call,
+                ToolCall::Reminders(
+                    RemindersCall::AddReminder { .. } | RemindersCall::ChangeReminder { .. }
+                )
+            )
+        };
+        self.reminders.is_some() && reminders::wanted(&self.message) && !used.iter().any(change)
+    }
+
     /// What your documents say about `message`: see `documents::suggest`.
     pub(crate) async fn suggest(
         &self,
@@ -529,6 +568,9 @@ impl Extras {
         }
         if let Some(library) = &self.documents {
             text.push_str(&documents::guidance(library));
+        }
+        if self.reminders.is_some() {
+            text.push_str(reminders::GUIDANCE);
         }
         if self.web.is_some() {
             text.push_str(prompt::ASSISTANT_WEB);
@@ -576,6 +618,7 @@ impl Extras {
                     | ToolCall::Plugin(_)
                     | ToolCall::Memory(_)
                     | ToolCall::Documents(_)
+                    | ToolCall::Reminders(_)
                     | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
@@ -592,9 +635,15 @@ impl Extras {
         let memory = memory.and_then(|_| schema_of::<MemoryCall>().ok());
         let documents = self.documents.as_ref();
         let documents = documents.and_then(|_| schema_of::<DocumentsCall>().ok());
+        let reminders = self.reminders.as_ref();
+        let reminders = reminders.and_then(|_| schema_of::<RemindersCall>().ok());
         let delegate = self.helpers.as_ref();
         let delegate = delegate.and_then(|_| schema_of::<DelegateCall>().ok());
-        let schemas = memory.into_iter().chain(documents).chain(web);
+        let schemas = memory
+            .into_iter()
+            .chain(documents)
+            .chain(reminders)
+            .chain(web);
         let schemas = schemas.chain(plugin).chain(delegate);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
@@ -630,6 +679,12 @@ impl Extras {
         if self.documents.is_some() && ["search_documents", "read_document"].contains(&name) {
             let call = DocumentsCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Documents(call)));
+        }
+        if self.reminders.is_some()
+            && ["add_reminder", "list_reminders", "change_reminder"].contains(&name)
+        {
+            let call = RemindersCall::deserialize(&value).map_err(words)?;
+            return Ok(Action::Tool(ToolCall::Reminders(call)));
         }
         if let Some(helpers) = &self.helpers
             && name == "delegate"
@@ -817,6 +872,13 @@ impl Extras {
                 let library = self.documents.clone()?;
                 self.read_documents.store(true, Ordering::Relaxed);
                 return Some(documents::run(library, call.clone(), cancel).await);
+            }
+            ToolCall::Reminders(call) => {
+                return Some(reminders::run(
+                    self.reminders.as_ref()?,
+                    call,
+                    &self.message,
+                ));
             }
             ToolCall::Extra(call) => {
                 let offered = self.offered.iter().find(|o| o.name == call.name)?;

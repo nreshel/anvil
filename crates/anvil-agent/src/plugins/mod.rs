@@ -33,7 +33,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use anvil_tools::{DocumentsCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{DocumentsCall, PluginCall, RemindersCall, ToolCall, WebCall};
 use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -264,6 +264,9 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Memory(_) => &["remember"],
         ToolCall::Documents(DocumentsCall::SearchDocuments { .. }) => &["search_documents"],
         ToolCall::Documents(DocumentsCall::ReadDocument { .. }) => &["read_document"],
+        ToolCall::Reminders(RemindersCall::AddReminder { .. }) => &["add_reminder"],
+        ToolCall::Reminders(RemindersCall::ListReminders {}) => &["list_reminders"],
+        ToolCall::Reminders(RemindersCall::ChangeReminder { .. }) => &["change_reminder"],
         ToolCall::Delegate(_) => &["Task", "Agent", "delegate"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],

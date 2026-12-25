@@ -8,6 +8,8 @@ edition.workspace = true
 anvil-context.workspace = true
 # Your documents: what the assistant finds in the folders you chose.
 anvil-docs.workspace = true
+# Your reminders and tasks, and the date where you are.
+anvil-reminders.workspace = true
 anvil-llm.workspace = true
 # Web search, and the tools of the servers that plugins bring.
 anvil-mcp.workspace = true

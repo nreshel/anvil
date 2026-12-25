@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use call::{
     DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, PluginChange, PluginPart,
-    ToolCall, WebCall,
+    ReminderChange, RemindersCall, ToolCall, WebCall,
 };
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;
@@ -188,6 +188,7 @@ impl Toolbox {
             | ToolCall::Plugin(_)
             | ToolCall::Memory(_)
             | ToolCall::Documents(_)
+            | ToolCall::Reminders(_)
             | ToolCall::Extra(_)
             | ToolCall::Delegate(_) => Err(ToolError::Rejected(format!(
                 "{} isn't available here",

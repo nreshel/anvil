@@ -27,6 +27,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 # the grammar makes the model write fields in schema order, and the model should
 # write "tool" first, then the arguments (decide, then fill in).
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# The date and time where you are, for reminders. rmcp already uses it.
+jiff = { version = "1.1", features = ["serde"] }
 # Parses anvil.toml.
 toml = "1.2.3"
 # Precise error enums for the library crates.
@@ -164,6 +166,7 @@ anvil-config = { path = "crates/anvil-config" }
 anvil-engine = { path = "crates/anvil-engine" }
 anvil-context = { path = "crates/anvil-context" }
 anvil-docs = { path = "crates/anvil-docs" }
+anvil-reminders = { path = "crates/anvil-reminders" }
 anvil-eval = { path = "crates/anvil-eval" }
 anvil-sandbox = { path = "crates/anvil-sandbox" }
 anvil-setup = { path = "crates/anvil-setup" }

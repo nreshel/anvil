@@ -24,6 +24,7 @@ use anvil_llm::{
     Sampling, Strategy, StreamEvent, StructuredError, chat_form,
 };
 use anvil_mcp::Web;
+use anvil_reminders::Reminders;
 use anvil_sandbox::Sandbox;
 use anvil_tools::{PluginCall, ToolCall, ToolError, Toolbox, WebCall};
 use serde_json::{Map, Value};
@@ -177,6 +178,8 @@ pub struct Agent<B> {
     memory: Option<Memory>,
     /// For the assistant: your documents.
     documents: Option<Library>,
+    /// For the assistant: your reminders and tasks.
+    reminders: Option<Reminders>,
     /// For the assistant: how you want it to answer, in your words.
     instructions: String,
     /// The model may hand jobs to helpers (`delegate`). Not a helper itself.
@@ -257,6 +260,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             skills: String::new(),
             memory: None,
             documents: None,
+            reminders: None,
             instructions: String::new(),
             delegation: true,
             role: String::new(),
@@ -334,6 +338,14 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
     /// since you chose the folders. Only the assistant uses them.
     pub fn with_documents(mut self, documents: Option<Library>) -> Self {
         self.documents = documents;
+        self
+    }
+
+    /// Your reminders and tasks: the assistant may read, add and change them
+    /// without asking, since that's easy to take back. Only the assistant
+    /// uses them.
+    pub fn with_reminders(mut self, reminders: Option<Reminders>) -> Self {
+        self.reminders = reminders;
         self
     }
 
@@ -439,6 +451,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         if self.assistant {
             self.extras.offer_memory(self.memory.take());
             self.extras.offer_documents(self.documents.take());
+            self.extras.offer_reminders(self.reminders.take(), &asked);
         } else if self.delegation {
             // Yours, in the folder it works in and your home folder.
             let root = self.toolbox.project().to_owned();
@@ -1502,6 +1515,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             }
             // A helper asks for each change it makes, as this agent would.
             (_, ToolCall::Delegate(_)) => false,
+            // You see what it did, and can take it back in the list.
+            (_, ToolCall::Reminders(_)) => false,
             // Its texts are yours, or ones you added.
             (_, ToolCall::Plugin(PluginCall::ReadPlugin { .. })) => false,
             // It changes what the model is told from now on, in other tasks too.

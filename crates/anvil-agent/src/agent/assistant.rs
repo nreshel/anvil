@@ -57,8 +57,19 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             ));
         }
         let mut used: Vec<ToolCall> = Vec::new();
+        // One that leaves nothing to guess is done before the model is asked.
+        let reminder = self.extras.set_reminder();
+        let mut done = String::new();
+        if let Some((call, output)) = reminder {
+            done = prompt::done_already(&output.text);
+            let action = Action::Tool(call.clone());
+            send(events, AgentEvent::Step { number: 1, action });
+            used.push(call.clone());
+            let result = Ok(output);
+            send(events, AgentEvent::ToolResult { call, result });
+        }
         // With a file attached, the message is about that one.
-        let found = if self.attachments.is_empty() {
+        let found = if self.attachments.is_empty() && done.is_empty() {
             self.extras.suggest(task, cancel).await
         } else {
             None
@@ -73,7 +84,13 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         }
         // Anvil's own step, if it took one: the model's come after it.
         let own = u32::from(!used.is_empty());
+        if done.is_empty()
+            && let Some(list) = self.extras.reminders_about(task)
+        {
+            message.push_str(&list);
+        }
         message.push_str(task);
+        message.push_str(&done);
         if self.heard {
             message.push_str(prompt::HEARD);
         }
@@ -91,7 +108,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         } else {
             MOST
         };
-        if let Some(form) = &form {
+        // Nothing is left to do for a reminder that's set.
+        if let Some(form) = form.as_ref().filter(|_| done.is_empty()) {
             for step in 1..=most {
                 let chars: usize = request.messages.iter().map(|m| m.content.len()).sum();
                 // The budget is the prompt's alone: the reply has room next to it.
@@ -150,6 +168,9 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         }
         if used.len() > own as usize {
             add(&mut request, prompt::ANSWER_WITH_RESULTS);
+        }
+        if self.extras.left_reminders_alone(&used) {
+            add(&mut request, prompt::NO_REMINDER);
         }
         if self.extras.left_plugins_alone() {
             add(&mut request, prompt::NO_PLUGIN_CHANGED);

@@ -1,0 +1,18 @@
+[package]
+name = "anvil-reminders"
+description = "Your reminders and tasks: kept on this device, and when they're due"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# The clock where you are, and days that aren't 24 hours long.
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The file is replaced whole, or not at all.
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

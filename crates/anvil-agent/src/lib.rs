@@ -28,6 +28,7 @@ mod plugins;
 mod project;
 mod prompt;
 mod quick_check;
+mod reminders;
 mod running;
 mod sort;
 
@@ -42,6 +43,8 @@ pub use anvil_context::MapSettings;
 pub use anvil_docs::{Library, Status as DocumentsStatus};
 /// Re-exported: what web search is made with, for `Agent::with_web`.
 pub use anvil_mcp::{Connection, Provider, ServerSpec, Web};
+/// Re-exported: the user's reminders, for `Agent::with_reminders`.
+pub use anvil_reminders::Reminders;
 /// Re-exported: callers hand one to `Agent::with_sandbox`.
 pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};

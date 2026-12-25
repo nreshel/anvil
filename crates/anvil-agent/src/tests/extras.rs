@@ -402,7 +402,7 @@ async fn the_web_is_searched_and_only_new_addresses_ask() {
     // The model knows what day it is, and that it can search.
     let system = &run.requests[0].messages[0].content;
     assert!(system.contains("web_search finds pages"), "{system}");
-    assert!(system.contains("Today is 20"), "{system}");
+    assert!(system.contains("day 20"), "{system}");
 }
 
 #[tokio::test]
@@ -1089,6 +1089,86 @@ async fn the_assistant_reads_what_it_knows_and_remembers_more_when_you_agree() {
         system.contains("You know nothing about the user yet"),
         "{system}"
     );
+}
+
+#[tokio::test]
+async fn the_assistant_adds_a_reminder_without_asking() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let mine = crate::Reminders::at(home.path());
+    let (script, requests) = script(vec![
+        // The wrong words for when: it's told how, and tries again.
+        says(r#"{"tool": "add_reminder", "text": "Call the bank", "when": "soon"}"#),
+        says(r#"{"tool": "add_reminder", "text": "Call the bank", "when": "tomorrow at 10"}"#),
+        says(r#"{"tool": "answer"}"#),
+        says("I'll remind you tomorrow at 10:00."),
+    ]);
+    let agent = Agent::new(script, toolbox(project.path()), settings())
+        .with_reminders(Some(mine.clone()))
+        .as_assistant(true);
+    // Not plain enough for Anvil to do it by itself.
+    let task = "I have to call the bank tomorrow at 10, don't let me forget";
+    let run = listen(agent, task, requests, yes()).await;
+    assert_eq!(
+        run.log,
+        [
+            "step 1 add_reminder",
+            "result add_reminder error",
+            "step 2 add_reminder",
+            "result add_reminder ok",
+            "step 3 done",
+            "done Finished { summary: \"I'll remind you tomorrow at 10:00.\" }",
+        ]
+    );
+    let tools = [
+        "add_reminder",
+        "list_reminders",
+        "change_reminder",
+        "answer",
+    ];
+    assert_eq!(offered(&run, 0), tools);
+    let system = &run.requests[0].messages[0].content;
+    assert!(system.contains("- add_reminder tells the user"), "{system}");
+    assert!(run.told(1).contains("in 20 minutes"), "{}", run.told(1));
+    assert!(run.told(2).contains("I'll remind you tomorrow at 10:00"));
+    let open = mine.open().unwrap();
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].text, "Call the bank");
+}
+
+#[tokio::test]
+async fn a_plain_request_for_a_reminder_needs_no_model() {
+    let home = tempfile::tempdir().unwrap();
+    let mine = crate::Reminders::at(home.path());
+    let run = async |task: &str, replies: Vec<ChatResponse>| {
+        let project = tempfile::tempdir().unwrap();
+        let (script, requests) = script(replies);
+        let agent = Agent::new(script, toolbox(project.path()), settings())
+            .with_reminders(Some(mine.clone()))
+            .as_assistant(true);
+        listen(agent, task, requests, yes()).await
+    };
+    let task = "Remind me to call the bank tomorrow at 10";
+    let one = run(task, vec![says("OK, tomorrow at 10:00.")]).await;
+    let log = [
+        "step 1 add_reminder",
+        "result add_reminder ok",
+        "step 2 done",
+    ];
+    assert_eq!(one.log[..3], log);
+    let told = one.told(0);
+    assert!(told.contains(task) && told.contains("I'll remind you tomorrow at 10:00"));
+    assert_eq!(mine.open().unwrap()[0].text, "Call the bank");
+
+    // It says it will, and does nothing: it's told before it answers.
+    let replies = vec![says(r#"{"tool": "answer"}"#), says("When?")];
+    let two = run("Remind me to call Ana", replies).await;
+    assert!(
+        two.told(1).contains("No reminder was set"),
+        "{}",
+        two.told(1)
+    );
+    assert_eq!(mine.open().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -12,7 +12,8 @@ use anvil_agent::{
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, RemindersCall, ToolCall,
+    WebCall,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -333,6 +334,9 @@ impl Thread {
                         }
                         ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => {
                             format!("{} {}", call.name(), code(query))
+                        }
+                        ToolCall::Reminders(RemindersCall::AddReminder { text, .. }) => {
+                            format!("{} {}", call.name(), code(text))
                         }
                         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
                             let who = agent.as_deref().unwrap_or("helper");

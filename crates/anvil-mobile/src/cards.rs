@@ -8,7 +8,8 @@
 
 use anvil_agent::{AgentEvent, ServerNews, describe_call};
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, RemindersCall, ToolCall,
+    WebCall,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -327,6 +328,7 @@ fn started(call: &ToolCall) -> Card {
         ToolCall::Memory(MemoryCall::Remember { fact }) => code(fact),
         ToolCall::Web(WebCall::WebSearch { query })
         | ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => code(query),
+        ToolCall::Reminders(RemindersCall::AddReminder { text, .. }) => code(text),
         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => {
             format!(
                 "the {} {}",
@@ -362,6 +364,9 @@ fn started_verb(tool: &str) -> &'static str {
         "read_plugin" => "Reading plugin",
         "change_plugin" => "Changing plugin",
         "remember" => "Remembering",
+        "add_reminder" => "Adding",
+        "list_reminders" => "Looking at your reminders",
+        "change_reminder" => "Changing reminder",
         "delegate" => "Asking",
         _ => "Using",
     }
@@ -382,6 +387,9 @@ fn failed_verb(call: &ToolCall) -> &'static str {
         ToolCall::Plugin(PluginCall::ReadPlugin { .. }) => "Couldn't read plugin",
         ToolCall::Plugin(PluginCall::ChangePlugin { .. }) => "Couldn't change plugin",
         ToolCall::Memory(_) => "Couldn't remember",
+        ToolCall::Reminders(RemindersCall::AddReminder { .. }) => "Couldn't add",
+        ToolCall::Reminders(RemindersCall::ListReminders {}) => "Couldn't look at your reminders",
+        ToolCall::Reminders(RemindersCall::ChangeReminder { .. }) => "Couldn't change reminder",
         ToolCall::Documents(DocumentsCall::SearchDocuments { .. }) => {
             "Couldn't search your documents for"
         }
