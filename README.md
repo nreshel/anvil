@@ -499,10 +499,12 @@ passages. The model can search again with other words, or read a whole document.
 - Once the model has read some of your documents, a web search asks first, and shows you the
   words it would send.
 - It finds words, not meanings: *bike* doesn't find *bicycle* by itself. A scanned PDF has no
-  text to find, and files over 50 MB or with a password can't be read: Settings lists those. On
-  a Mac, files that are only in iCloud are left out until they're downloaded.
+  text to find, and files over 50 MB or with a password can't be read: Settings lists those.
+  Files that are only in iCloud are read once they're downloaded: Settings says how many.
 - It's for the everyday assistant, also from your phone in remote mode. Developer mode has the
   project's own files instead.
+- The iPhone app has it too, without your computer: folders from Files or iCloud Drive, with an
+  index of its own on the phone.
 
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
