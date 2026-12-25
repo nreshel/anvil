@@ -9,7 +9,9 @@
 
 use std::borrow::Cow;
 
-use anvil_tools::{DelegateCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall};
+use anvil_tools::{
+    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -148,6 +150,24 @@ pub fn describe_call(call: &ToolCall) -> String {
             _ => format!("web_read {url}"),
         },
         ToolCall::Plugin(PluginCall::AddPlugin { name, .. }) => format!("add_plugin {name}"),
+        ToolCall::Plugin(PluginCall::ReadPlugin { plugin, name }) => match name {
+            Some(name) => format!("read_plugin {plugin}: {name}"),
+            None => format!("read_plugin {plugin}"),
+        },
+        ToolCall::Plugin(PluginCall::ChangePlugin { plugin, change, .. }) => {
+            match change.what.as_str() {
+                // It can't be done, which is what the model hears.
+                "" => format!("change_plugin {plugin}"),
+                what => format!("change_plugin {plugin}: {what}"),
+            }
+        }
+        ToolCall::Documents(DocumentsCall::SearchDocuments { query }) => {
+            format!("search_documents \"{query}\"")
+        }
+        ToolCall::Documents(DocumentsCall::ReadDocument { file, page }) => match page {
+            Some(page) if *page > 1 => format!("read_document {file} (from page {page})"),
+            _ => format!("read_document {file}"),
+        },
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("remember \"{fact}\""),
         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => match agent {
             Some(agent) => format!("delegate to {agent}: \"{task}\""),

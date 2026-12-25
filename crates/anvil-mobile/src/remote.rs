@@ -337,6 +337,7 @@ impl Remote {
 
     /// Sends a message: the next turn of `chat`, or a new chat in `project`
     /// (a path from `about`). `mode`: "chat", "ask", "agent" or "auto".
+    /// `heard`: you said it, and hear the answer, so it's to be a short one.
     /// Gives the chat's id.
     pub fn send(
         &self,
@@ -344,12 +345,14 @@ impl Remote {
         text: String,
         mode_name: String,
         project: Option<String>,
+        heard: bool,
     ) -> Result<u64, MobileError> {
         let message = wire::Message {
             chat,
             text,
             mode: mode(&mode_name),
             project,
+            heard,
         };
         let sent = runtime()?
             .block_on(self.client.send(&message))

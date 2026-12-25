@@ -19,7 +19,7 @@ use crate::{AgentEvent, Events};
 
 /// Characters of standing instructions from all plugins together, of one
 /// skill, and of the list the model picks skills from.
-const ALWAYS: usize = 6000;
+pub(super) const ALWAYS: usize = 6000;
 pub(super) const SKILL: usize = 12_000;
 const OFFERS: usize = 2000;
 /// A skill this short comes whole in the prompt, up to this much in all.
@@ -695,8 +695,9 @@ fn input(moment: Moment, call: Option<&ToolCall>, detail: &str, toolbox: &Toolbo
             ),
             ToolCall::Web(WebCall::WebSearch { query }) => ("WebSearch", json!({"query": query})),
             ToolCall::Web(WebCall::WebRead { url, .. }) => ("WebFetch", json!({"url": url})),
-            ToolCall::Plugin(call) => ("add_plugin", json!(call)),
+            ToolCall::Plugin(plugin) => (call.name(), json!(plugin)),
             ToolCall::Memory(call) => ("remember", json!(call)),
+            ToolCall::Documents(documents) => (call.name(), json!(documents)),
             ToolCall::Delegate(call) => ("Task", json!(call)),
             ToolCall::Extra(call) => {
                 extra = format!("mcp__{}", call.name);

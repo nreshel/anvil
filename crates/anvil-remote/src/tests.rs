@@ -241,9 +241,19 @@ async fn a_paired_phone_follows_a_chat_and_answers_it() {
         text: "test it".into(),
         mode: Mode::Agent,
         project: Some("/src/anvil".into()),
+        heard: true,
     };
     assert_eq!(phone.send(&message).await.unwrap(), Sent { chat: 7 });
     assert_eq!(window.lock().unwrap().sent[0], message);
+    // One you typed is as an older computer knows it, and an older phone's
+    // is one you typed.
+    let typed = Message {
+        heard: false,
+        ..message.clone()
+    };
+    let sent = serde_json::to_string(&typed).unwrap();
+    assert!(!sent.contains("heard"), "{sent}");
+    assert_eq!(serde_json::from_str::<Message>(&sent).unwrap(), typed);
     let empty = Message {
         text: String::new(),
         ..message

@@ -84,7 +84,7 @@ pub enum ToolCall {
         /// The command line to run.
         command: String,
     },
-    // `skip`: the last four aren't in this type's schema, and serde never reads
+    // `skip`: the last ones aren't in this type's schema, and serde never reads
     // one. A run offers them only if you switched them on (or ask for a plugin);
     // then the agent adds their schemas and reads them itself.
     #[serde(skip)]
@@ -93,6 +93,8 @@ pub enum ToolCall {
     Plugin(PluginCall),
     #[serde(skip)]
     Memory(MemoryCall),
+    #[serde(skip)]
+    Documents(DocumentsCall),
     #[serde(skip)]
     Extra(ExtraCall),
     #[serde(skip)]
@@ -121,6 +123,7 @@ impl Serialize for ToolCall {
             Self::Web(call) => return call.serialize(serializer),
             Self::Plugin(call) => return call.serialize(serializer),
             Self::Memory(call) => return call.serialize(serializer),
+            Self::Documents(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
             Self::Delegate(call) => return call.serialize(serializer),
         };
@@ -169,10 +172,87 @@ pub enum PluginCall {
         /// What the skill is for and when to use it, in one sentence. You pick
         /// skills by this later.
         description: String,
-        /// The whole skill, in Markdown: orders to yourself for when it's used,
-        /// like "Translate what the user writes", step by step.
+        /// The whole skill, in Markdown: orders to yourself for when it's used
+        /// ("Ask the user ..."), as numbered steps. Leave out commands like
+        /// /quiz and what goes for every message: those are parts of their
+        /// own, for change_plugin.
         instructions: String,
     },
+    /// Show what is in a plugin Anvil has, with its texts. Do this before you
+    /// change one.
+    ReadPlugin {
+        /// The plugin's name.
+        plugin: String,
+        /// Only this skill or command of it. Leave out for all.
+        #[serde(
+            default,
+            deserialize_with = "empty_as_none",
+            skip_serializing_if = "Option::is_none"
+        )]
+        name: Option<String>,
+    },
+    /// Put one part into a plugin Anvil has, or replace that part if it's in
+    /// there. One part per call. The user sees the change and decides.
+    ChangePlugin {
+        /// The plugin's name.
+        plugin: String,
+        part: PluginPart,
+        /// What the skill or command is called, or which server it is. For
+        /// "always", write "always".
+        name: String,
+        /// What the skill or command is for and when to use it, in one
+        /// sentence. Empty keeps the one it has.
+        description: String,
+        /// The whole new text, in Markdown, not only what's different: orders
+        /// to yourself ("Ask the user ..."), never a description of the part.
+        /// Empty keeps the one it has, and is right for a server.
+        text: String,
+        /// What it comes to, for the user. Anvil fills it in, never the model.
+        #[serde(skip)]
+        change: PluginChange,
+    },
+}
+
+/// A part of a plugin the model can write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginPart {
+    /// A how-to you pick yourself when a task needs it.
+    Skill,
+    /// A shortcut the user types as /name. $ARGUMENTS in its text is what they
+    /// type after it.
+    Command,
+    /// Instructions for every message. Keep them short.
+    Always,
+    /// Tools from one of the servers listed in your instructions.
+    Server,
+}
+
+/// What a `change_plugin` does, in words for the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginChange {
+    /// "the command /quiz"
+    pub what: String,
+    /// It wasn't in the plugin yet.
+    pub new: bool,
+    /// All of it if it's new; otherwise the lines that change, with - and +.
+    pub shown: String,
+}
+
+impl PluginCall {
+    /// The question to the user before it's carried out.
+    pub fn question(&self) -> String {
+        match self {
+            Self::AddPlugin { name, .. } => format!("Add the plugin {name} to Anvil?"),
+            Self::ReadPlugin { plugin, .. } => format!("Read the plugin {plugin}?"),
+            Self::ChangePlugin { plugin, change, .. } if change.new => {
+                format!("Add {} to {plugin}?", change.what)
+            }
+            Self::ChangePlugin { plugin, change, .. } => {
+                format!("Change {} in {plugin}?", change.what)
+            }
+        }
+    }
 }
 
 /// Handing part of the task to a helper: another agent, with a context of
@@ -208,6 +288,28 @@ pub enum MemoryCall {
     },
 }
 
+/// The user's own documents, in the folders they chose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DocumentsCall {
+    /// Search the user's own documents, by the words in them and in their
+    /// names. Gives the passages that fit best, and which file each is from.
+    SearchDocuments {
+        /// A few words the text would have in it, like "rent deposit". Add
+        /// other words for the same thing.
+        query: String,
+    },
+    /// Show the text of one of the user's documents.
+    ReadDocument {
+        /// The file's name, as a search gave it or the user wrote it.
+        file: String,
+        /// Which page to start at. Leave out for the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1))]
+        page: Option<u32>,
+    },
+}
+
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraCall {
@@ -236,7 +338,11 @@ impl ToolCall {
             Self::Web(WebCall::WebSearch { .. }) => "web_search",
             Self::Web(WebCall::WebRead { .. }) => "web_read",
             Self::Plugin(PluginCall::AddPlugin { .. }) => "add_plugin",
+            Self::Plugin(PluginCall::ReadPlugin { .. }) => "read_plugin",
+            Self::Plugin(PluginCall::ChangePlugin { .. }) => "change_plugin",
             Self::Memory(MemoryCall::Remember { .. }) => "remember",
+            Self::Documents(DocumentsCall::SearchDocuments { .. }) => "search_documents",
+            Self::Documents(DocumentsCall::ReadDocument { .. }) => "read_document",
             Self::Extra(call) => &call.name,
             Self::Delegate(DelegateCall::Delegate { .. }) => "delegate",
         }
@@ -319,7 +425,15 @@ impl ToolCall {
                 require_text("description", description)?;
                 require_text("instructions", instructions)
             }
+            // What the part needs besides, the plugin's store says.
+            Self::Plugin(
+                PluginCall::ReadPlugin { plugin, .. } | PluginCall::ChangePlugin { plugin, .. },
+            ) => require_text("plugin", plugin),
             Self::Memory(MemoryCall::Remember { fact }) => require_text("fact", fact),
+            Self::Documents(DocumentsCall::SearchDocuments { query }) => {
+                require_text("query", query)
+            }
+            Self::Documents(DocumentsCall::ReadDocument { file, .. }) => require_text("file", file),
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
             Self::Delegate(DelegateCall::Delegate { task, .. }) => require_text("task", task),

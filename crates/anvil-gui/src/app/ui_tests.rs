@@ -1435,6 +1435,91 @@ fn anvil_asks_before_it_remembers_and_settings_shows_what_it_knows() {
 }
 
 #[test]
+fn your_documents_are_in_settings_and_a_search_says_where_it_looked() {
+    use anvil_agent::Action;
+    use anvil_tools::{DocumentsCall, ToolCall, ToolOutput, WebCall};
+    use tokio::sync::oneshot;
+
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let papers = home.path().join("Papers");
+    std::fs::create_dir(&papers).unwrap();
+    std::fs::write(papers.join("lease.md"), "The rent is 900 euros.").unwrap();
+    std::fs::write(papers.join("broken.pdf"), "%PDF-1.4").unwrap();
+    let library = anvil_agent::Library::at(home.path());
+    library.set_folders(std::slice::from_ref(&papers));
+    assert!(library.wait(Duration::from_secs(30)));
+
+    let mut h = demo(project.path());
+    h.state_mut().own = home.path().join("workspace");
+    h.state_mut().set_developer(false);
+    h.state_mut().documents = Some(library.clone());
+    h.state_mut().prefs.documents = vec![papers.clone()];
+    h.state_mut().settings_open = true;
+    frames(&mut h, 3);
+    h.get_by_label("1 document to ask about.");
+    h.get_by_label("1 file couldn't be read").click();
+    frames(&mut h, 20);
+    assert!(
+        h.query_by_label_contains("broken.pdf: it's damaged")
+            .is_some()
+    );
+    h.get_by_label("Add a folder…").scroll_to_me();
+    frames(&mut h, 20);
+    picture(&mut h, "documents-settings");
+    h.get_by_label("Remove Papers").click();
+    frames(&mut h, 3);
+    assert!(h.state().prefs.documents.is_empty());
+    assert!(library.wait(Duration::from_secs(30)));
+    assert_eq!(library.status().files, 0);
+    h.state_mut().settings_open = false;
+
+    // A search of them, and then one of the web, which asks.
+    let ctx = h.ctx.clone();
+    let run = move |events: anvil_agent::Events, _| async move {
+        let send = |event| events.send(event).unwrap();
+        let documents = ToolCall::Documents(DocumentsCall::SearchDocuments {
+            query: "rent".into(),
+        });
+        let web = ToolCall::Web(WebCall::WebSearch {
+            query: "average rent in Delft".into(),
+        });
+        let step = |number, call: &ToolCall| AgentEvent::Step {
+            number,
+            action: Action::Tool(call.clone()),
+        };
+        send(step(1, &documents));
+        send(AgentEvent::ToolResult {
+            call: documents,
+            result: Ok(ToolOutput {
+                summary: "Found in lease.md".into(),
+                text: "--- lease.md ---\nThe rent is 900 euros.".into(),
+                exit_code: None,
+            }),
+        });
+        send(step(2, &web));
+        let (answer, response) = oneshot::channel();
+        send(AgentEvent::ApprovalNeeded { call: web, answer });
+        assert!(!response.await.unwrap());
+        Ok(Outcome::Finished {
+            summary: String::new(),
+        })
+    };
+    let app = h.state_mut();
+    let own = app.own.clone();
+    let task = Task::start("Is my rent high?", own, None, run, &app.handle, &ctx);
+    app.tasks.push(task);
+    app.current = Some(0);
+    wait_for(&mut h, "the question", |h| {
+        h.query_by_label("Search the web for this?").is_some()
+    });
+    frames(&mut h, 10);
+    picture(&mut h, "documents-web-approval");
+    h.get_by_label("Deny").click();
+    wait_for(&mut h, "the end", |h| !h.state().tasks[0].running());
+}
+
+#[test]
 fn a_project_from_github_sends_its_changes_back() {
     let project = tempfile::tempdir().unwrap();
     std::fs::create_dir(project.path().join(".anvil")).unwrap();

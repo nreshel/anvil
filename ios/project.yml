@@ -40,7 +40,7 @@ targets:
         # it on your network. The camera also takes photos to ask about.
         NSCameraUsageDescription: Anvil scans the QR code your computer shows, to pair with it, and takes photos you ask the model about.
         # Talking instead of typing. iOS makes the words on the device.
-        NSMicrophoneUsageDescription: Anvil listens while the microphone in the message box is on, to write down what you say.
+        NSMicrophoneUsageDescription: Anvil listens while the microphone in the message box is on or you talk hands-free, to write down what you say.
         NSSpeechRecognitionUsageDescription: Anvil turns what you say into your message, on this device. Your voice isn't sent to anyone.
         NSLocalNetworkUsageDescription: Anvil reaches Anvil on your computer, on your network, to use its models and projects.
         # anvil://pair links: the Camera app opens Anvil with a pairing QR code.

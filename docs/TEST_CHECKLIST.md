@@ -176,6 +176,26 @@ it with the iPhone.
       **You should see** your words as you say them, and hear the answer read aloud.
 - [ ] Do the same with the phone in Silent Mode.
       **You should** hear nothing.
+- [ ] Empty the box, tap the orange button with the sound waves, and ask something.
+      **You should see** it sent soon after you stop talking, hear a short answer (also in
+      Silent Mode), and then see "Listening" again. From your last word to the answer's
+      first: ______ s
+- [ ] Stop in the middle of a sentence to think, for two seconds, then go on.
+      How often it cut you off in ten tries: ______
+- [ ] Let it finish an answer and say nothing.
+      **You should see** that it doesn't write down its own voice, that the screen stays on, and
+      that it ends after 30 seconds.
+- [ ] Tap **Interrupt** while it speaks, then say "goodbye".
+      **You should** hear it stop and see it listen, and then see the conversation end.
+- [ ] Do it with AirPods or other Bluetooth headphones, with the phone in another room or a
+      pocket.
+      **You should see** all your words, also the first ones of each turn: ______
+- [ ] Open a chat on your computer from the phone (C3), tap the orange button there, and ask for
+      something that takes a command, such as "run the tests".
+      **You should** hear that it needs you at the screen and, once you allowed it, a short
+      answer when it's done. Then it listens again.
+- [ ] While it listens there, quit Anvil on the computer, and say something.
+      **You should see** the conversation end, why, and what you said back in the box.
 
 ## When something is off
 
