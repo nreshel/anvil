@@ -1,0 +1,26 @@
+[package]
+name = "anvil-voice"
+description = "Reads text aloud in a natural voice, on the device: Supertonic 3, run by ONNX Runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+
+# On an iPhone, ONNX Runtime comes built for it and goes into the app: the
+# build downloads it, and checks its checksum. "coreml" is only the name of
+# the build that there is; Anvil runs the voice on the processor.
+[target.'cfg(target_os = "ios")'.dependencies]
+ort = { workspace = true, features = ["coreml", "download-binaries", "tls-rustls"] }
+
+# Elsewhere nothing uses this yet but its tests: they load the library that
+# ORT_DYLIB_PATH names, and the build downloads nothing.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+ort = { workspace = true, features = ["load-dynamic"] }
+
+[lints]
+workspace = true

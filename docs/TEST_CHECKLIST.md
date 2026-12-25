@@ -176,6 +176,14 @@ it with the iPhone.
       **You should see** your words as you say them, and hear the answer read aloud.
 - [ ] Do the same with the phone in Silent Mode.
       **You should** hear nothing.
+- [ ] In **Settings → Voice**, tap **Get a natural voice**, leave Anvil while it downloads, and
+      come back. Then choose a few of its voices.
+      **You should** hear each one say a sentence, like a person rather than a machine.
+- [ ] Have a long answer read with it, from the biggest model your phone runs.
+      **You should** hear no gaps between sentences, and the same voice to the end. From sending
+      to the first word: ______ s. Any gaps, or the iPhone's own voice instead: ______
+- [ ] Ask for an answer in another language you know, such as Spanish or French.
+      **You should** hear the natural voice read it in that language.
 - [ ] Empty the box, tap the orange button with the sound waves, and ask something.
       **You should see** it sent soon after you stop talking, hear a short answer (also in
       Silent Mode), and then see "Listening" again. From your last word to the answer's

@@ -214,6 +214,9 @@ final class Library {
     }
 
     private func heard(_ event: Downloader.Event) {
+        if voice.natural.heard(event) {
+            return
+        }
         switch event {
         case .found(let name, let bytes):
             inFlight[name] = UInt64(max(bytes, 0))
@@ -259,6 +262,7 @@ final class Library {
         checking model: Recommendation? = nil
     ) async {
         chat.unload()
+        voice.natural.letGo()
         loading = name
         error = nil
         next = nil

@@ -843,6 +843,7 @@ crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the re
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
 crates/anvil-docs      your documents: reads the folders you chose, and finds the passages that fit
 crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
+crates/anvil-voice     a natural voice for the iPhone app: text into sound, on the device
 crates/anvil-setup     anvil.toml to settings, what each model offers, and which model a task gets (opens and closes models); for both binaries
 crates/anvil-agent     the agent loop: plan, act, verify (with condensed errors), as a stream of events
 crates/anvil-cli       the `anvil` command: run, map, check, sandbox, undo, eval, chat, act, probe, profiles, model

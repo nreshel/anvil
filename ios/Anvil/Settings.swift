@@ -70,13 +70,11 @@ struct SettingsView: View {
                             Text(choice.name).tag(choice)
                         }
                     }
+                    NaturalVoiceRows()
                 } header: {
                     SectionLabel(text: "Voice")
                 } footer: {
-                    Text("Tap the microphone in the message box and talk, or the orange button to talk hands-free. "
-                        + "Your voice stays on this device. "
-                        + "In Silent Mode, answers are read by themselves only when you talk hands-free: tap the speaker under one to hear it. "
-                        + "For a better voice, download one in the iPhone's Settings, under Accessibility.")
+                    Text(NaturalVoiceRows.note(voice.natural))
                 }
                 .listRowBackground(Anvil.surface)
                 Section {
