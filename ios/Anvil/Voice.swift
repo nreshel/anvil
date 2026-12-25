@@ -468,6 +468,7 @@ final class Voice {
 
         init(_ line: ChatSession.Line?, writing: Bool, grows: Bool, asks: Bool = false) {
             self.asks = asks
+            self.writing = writing
             guard let line else {
                 return
             }
@@ -475,7 +476,6 @@ final class Voice {
             answer = line.role == .assistant
             text = line.text
             failed = line.outcome == "failed"
-            self.writing = writing
             self.grows = grows && line.project == nil
         }
     }

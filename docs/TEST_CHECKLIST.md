@@ -190,6 +190,12 @@ it with the iPhone.
 - [ ] Do it with AirPods or other Bluetooth headphones, with the phone in another room or a
       pocket.
       **You should see** all your words, also the first ones of each turn: ______
+- [ ] Open a chat on your computer from the phone (C3), tap the orange button there, and ask for
+      something that takes a command, such as "run the tests".
+      **You should** hear that it needs you at the screen and, once you allowed it, a short
+      answer when it's done. Then it listens again.
+- [ ] While it listens there, quit Anvil on the computer, and say something.
+      **You should see** the conversation end, why, and what you said back in the box.
 
 ## When something is off
 
