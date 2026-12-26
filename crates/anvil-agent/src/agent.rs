@@ -563,6 +563,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         // Next to the task, where small models heed it: at the end of the
         // system prompt, a coding agent's habits won over it.
         context.push_str(&self.project.at_hand);
+        // Their request again takes an eighth of the budget at most.
+        context.push_str(&self.extras.plugin_at_hand(task, budget / 2));
         context.push_str(&prompt::task(task, &pins.texts));
         // The earlier conversation, first in the message, gets what's left of
         // half the budget, its latest part: the steps need the other half.
@@ -1187,7 +1189,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     return Ok(Reply::Cancelled);
                 }
                 Err(StructuredError::Unfinished(_)) => {
-                    "it was cut off at the token limit; think less and answer sooner".to_string()
+                    "it was cut off at the token limit; think less and write something shorter"
+                        .to_string()
                 }
                 Err(StructuredError::NoAnswer { expected, response }) => {
                     // Seen with gpt-oss on Ollama: a call to a made-up tool
@@ -1230,12 +1233,17 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
     ) -> Option<(String, Option<String>)> {
         // The conversation of the last request, so the server reuses it,
         // unless done and the question after it need more room: then shorter.
+        let mut question = prompt::ANSWER.to_string();
+        // Files it wrote instead read like a plugin to a small model.
+        if self.extras.left_plugins_alone() {
+            question.push_str(prompt::NO_PLUGIN_MADE);
+        }
         let extra = history.count(&self.backend, done).await
-            + history.count(&self.backend, prompt::ANSWER).await
+            + history.count(&self.backend, &question).await
             + 2 * MESSAGE_OVERHEAD;
         let mut messages = history.prompt(&self.backend, extra).await.messages;
         messages.push(Message::assistant(done.to_string()));
-        messages.push(Message::user(prompt::ANSWER.to_string()));
+        messages.push(Message::user(question));
         let request = ChatRequest {
             messages,
             max_tokens: Some(self.settings.reply_max_tokens),

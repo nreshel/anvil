@@ -46,6 +46,7 @@ pub use anvil_mcp::{Connection, Provider, ServerSpec, Web};
 pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
 pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
+pub use extras::is_about_making_a_plugin;
 pub use lookup::look_up;
 pub use memory::Memory;
 pub use plugins::{

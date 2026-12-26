@@ -1157,24 +1157,24 @@ async fn assist<B: Backend + Sync>(
 /// Whether Auto can answer `task` in words, as the desktop asks: one short
 /// question to the model. Anything going wrong means no: the agent can do
 /// all that words can.
+#[allow(clippy::too_many_arguments)]
 async fn words_will_do<B: Backend + Sync>(
     engine: &B,
     task: &str,
     conversation: &[ChatMessage],
     plugins: &[anvil_agent::Plugin],
+    store: Option<&anvil_agent::Store>,
     settings: &anvil_agent::Settings,
     folder: &Path,
     cancel: &CancellationToken,
 ) -> bool {
-    if anvil_agent::needs_tools_anyway(task, folder) {
+    let earlier = earlier(conversation);
+    if anvil_agent::needs_tools_anyway(task, folder)
+        || store.is_some_and(|store| anvil_agent::is_about_making_a_plugin(task, &earlier, store))
+    {
         return false;
     }
-    let request = anvil_agent::needs_request(
-        task,
-        &earlier(conversation),
-        plugins,
-        settings.sampling.clone(),
-    );
+    let request = anvil_agent::needs_request(task, &earlier, plugins, settings.sampling.clone());
     anvil_agent::needs(engine, &request, settings.strategy, cancel)
         .await
         .is_ok_and(|weighed| weighed.needs == anvil_agent::Needs::Words)
@@ -1289,6 +1289,7 @@ async fn work<B: Backend + Sync>(
             &task,
             conversation,
             &plugins,
+            store.as_ref(),
             &settings,
             folder,
             cancel,
@@ -1311,24 +1312,17 @@ async fn work<B: Backend + Sync>(
     // As many characters as the budget has tokens: about a third of it. The
     // project and the steps need the rest.
     let files = attached(&options.attachments, settings.budget_tokens);
-    let mut earlier = earlier(conversation);
-    if !earlier.is_empty() {
-        earlier.push('\n');
-    }
-    earlier.push_str(
-        "Note: this runs on an iPhone, which runs no other programs: run_command isn't \
-         available. Read, search and edit files only.",
-    );
     let agent = Agent::new(engine, toolbox, settings)
         .with_project(folder)
         .with_plugins(plugins, choices)
-        .with_store(store.filter(|_| options.edits))
+        // In Ask it can only say which mode adds one.
+        .with_store(store)
         .with_web(
             options
                 .web
                 .map(|search| web(search, options.web_key.as_ref())),
         )
-        .with_context(earlier, files);
+        .with_context(earlier(conversation), files);
     let (events, mut heard) = tokio::sync::mpsc::unbounded_channel();
     let working = agent.run(task, events, cancel.clone());
     let telling = async {
@@ -2586,6 +2580,185 @@ mod tests {
                 .push(asked.collect::<Vec<_>>().join("\n"));
             self.1.chat(request, cancel, on)
         }
+    }
+
+    /// The chat from the phone: a file written out in Chat, "Try again", then
+    /// "Keep going". Auto goes to work without asking whether words will do,
+    /// and the bundle is added a part at a time, each once you say yes.
+    #[test]
+    fn a_bundle_is_made_in_the_chat() {
+        let say = |role, text: &str| ChatMessage {
+            role,
+            text: text.into(),
+            pictures: Vec::new(),
+        };
+        let mut conversation = vec![
+            say(
+                Role::User,
+                "Build a bundle called \"Japanese Tutor\" for this app.",
+            ),
+            say(
+                Role::Assistant,
+                "Install it: add_plugin japanese_tutor_chat.json",
+            ),
+        ];
+        for task in ["Try again and I put you in agent mode", "Keep going"] {
+            let home = tempfile::tempdir().unwrap();
+            let project = tempfile::tempdir().unwrap();
+            let folder: String = home.path().to_string_lossy().into();
+            let model = Overheard(
+                std::sync::Mutex::default(),
+                Script(std::sync::Mutex::new(vec![
+                    r#"{"steps": ["add the conversation skill", "add vocabulary"]}"#,
+                    r#"{"tool": "add_plugin", "name": "Japanese Tutor", "description":
+                        "Role-play in Japanese.", "instructions": "Reply in Japanese."}"#,
+                    r#"{"tool": "change_plugin", "plugin": "japanese-tutor", "part": "skill",
+                        "name": "vocabulary", "description": "Flashcards.",
+                        "text": "Show one word."}"#,
+                    r#"{"tool": "done", "summary": "made it"}"#,
+                    "The Japanese Tutor is on.",
+                ])),
+            );
+            let options = WorkOptions {
+                edits: true,
+                auto: true,
+                plugins: Some(PluginsOn {
+                    folder: folder.clone(),
+                    names: Vec::new(),
+                    adding: true,
+                }),
+                ..WorkOptions::default()
+            };
+            let steps = Arc::new(Steps::default());
+            let (work, _) = runtime()
+                .unwrap()
+                .block_on(work(
+                    &model,
+                    32768,
+                    project.path(),
+                    task.into(),
+                    &conversation,
+                    &options,
+                    &steps,
+                    &CancellationToken::new(),
+                ))
+                .unwrap();
+            assert_eq!(work.summary, "The Japanese Tutor is on.", "{task}");
+            assert!(work.changes.is_empty());
+            let made = plugins(folder);
+            assert_eq!(made.len(), 1, "{task}");
+            assert_eq!(made[0].name, "japanese-tutor");
+            assert_eq!(made[0].skills, ["japanese-tutor", "vocabulary"]);
+            let questions = steps.0.lock().unwrap().clone();
+            assert_eq!(questions.len(), 2, "{questions:?}");
+            assert!(
+                questions[0].starts_with("Add this plugin?"),
+                "{questions:?}"
+            );
+            let asked = model.0.lock().unwrap()[0].clone();
+            assert!(asked.contains("run_command isn't available"), "{asked}");
+            // It read this as "make files", and planned four of them.
+            assert!(!asked.contains("edit files only"), "{asked}");
+            // Stopped before it said anything.
+            conversation.push(say(Role::User, task));
+            conversation.push(say(Role::Assistant, ""));
+        }
+    }
+
+    /// The same with a real model: ANVIL_TEST_MODEL, such as Qwen3.5 4B, the
+    /// one this went wrong with. ANVIL_TEST_TASK is what you say last.
+    #[test]
+    #[ignore = "runs a model for minutes: set ANVIL_TEST_MODEL to a GGUF file"]
+    fn a_real_model_makes_a_bundle_in_the_chat() {
+        /// Says each step as it comes, and yes to every question.
+        struct Aloud;
+        impl WorkListener for Aloud {
+            fn text(&self, piece: String) {
+                print!("{piece}");
+            }
+            fn thinking(&self, _: String) {}
+            fn card(&self, _: u32, card: Card) {
+                let (state, verb, rest, detail) = (card.state, card.verb, card.rest, card.detail);
+                println!("{state:?} {verb} {rest}\n{detail}\n");
+            }
+            fn ask(&self, question: String, detail: String) -> bool {
+                println!("{question}\n{detail}\n");
+                true
+            }
+            fn answer(&self, question: String) -> String {
+                println!("{question}\n");
+                "Yes, go ahead.".into()
+            }
+        }
+        let Ok(path) = std::env::var("ANVIL_TEST_MODEL") else {
+            return;
+        };
+        let task = std::env::var("ANVIL_TEST_TASK").unwrap_or_else(|_| "Keep going".into());
+        let settings = LoadSettings {
+            context: 16384,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let folder: String = home.path().to_string_lossy().into();
+        let say = |role, text: &str| ChatMessage {
+            role,
+            text: text.into(),
+            pictures: Vec::new(),
+        };
+        let conversation = vec![
+            say(
+                Role::User,
+                "Build a bundle called \"Japanese Tutor\" for this app, with two skills: \
+                 conversation (role-play in Japanese, 1-3 sentences, then correct at most 2 \
+                 mistakes) and vocabulary (flashcards with word, reading and meaning).",
+            ),
+            say(
+                Role::Assistant,
+                "Here is the plugin file: {\"id\": \"japanese_tutor_chat\"}. Install it using \
+                 add_plugin japanese_tutor_chat.json.",
+            ),
+            say(Role::User, "Try again and I put you in agent mode"),
+            say(Role::Assistant, ""),
+        ];
+        let options = WorkOptions {
+            thinking: Some("off".into()),
+            edits: true,
+            auto: true,
+            plugins: Some(PluginsOn {
+                folder: folder.clone(),
+                names: Vec::new(),
+                adding: true,
+            }),
+            ..WorkOptions::default()
+        };
+        let work = model
+            .work(
+                project.path().to_string_lossy().into(),
+                task,
+                conversation,
+                options,
+                Box::new(Aloud),
+                Stop::new(),
+            )
+            .unwrap();
+        println!("{:#?}\n{work:#?}", plugins(folder.clone()));
+        assert!(work.changes.is_empty(), "it made files instead");
+        let made = plugins(folder);
+        assert_eq!(made.len(), 1, "{made:?}");
+        // In one skill or two: a small model puts it all in the first.
+        let store = anvil_agent::Store::at(home.path());
+        let plugin = store.list().remove(0);
+        let texts = plugin
+            .skills
+            .iter()
+            .map(|skill| std::fs::read_to_string(plugin.dir.join(&skill.path)).unwrap())
+            .collect::<String>()
+            .to_lowercase();
+        assert!(
+            texts.contains("role-play") && texts.contains("flashcard"),
+            "{texts}"
+        );
     }
 
     #[test]

@@ -9,8 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anvil_tools::{ToolCall, ToolError, ToolOutput};
 
 /// The system prompt for a run.
+///
+/// An empty `shell`: this device runs no other programs (a phone).
 pub fn system(shell: &[String], verify_command: Option<&str>, read_only: bool) -> String {
-    let shell = shell_name(shell);
+    let commands = if shell.is_empty() {
+        "run_command isn't available: this device runs no other programs. Use your other tools."
+            .to_string()
+    } else {
+        let shell = shell_name(shell);
+        format!("run_command runs one command line with {shell}, in the project folder.")
+    };
     let verify = match verify_command {
         Some(command) => format!(
             "\n- After every edit, Anvil runs `{command}` and shows you the result. You \
@@ -38,7 +46,7 @@ pub fn system(shell: &[String], verify_command: Option<&str>, read_only: bool) -
          - edit replaces one exact piece of a file's text. Copy the search text from \
            read_file output, without the line numbers. An empty search creates a new \
            file.\n\
-         - run_command runs one command line with {shell}, in the project folder.{verify}\n\
+         - {commands}{verify}\n\
          - If a call fails, read the error: it says what to do. Never repeat a call \
            that failed; change something.\n\
          - When the task is complete, use done. If the task is a question, look up \
@@ -167,7 +175,8 @@ pub fn plugins(installed: &str, servers: &str) -> String {
         "{ADD_PLUGIN}\n- Most plugins need one skill and nothing else. If the user wants more in \
          one, call add_plugin first, then change_plugin once for each other part: another skill, a \
          command they type as /name, instructions for every message, or the tools of one of these \
-         servers: {servers}. To change a plugin Anvil has, look at it with read_plugin, then use \
+         servers: {servers}. Keep each text under 2,000 characters: a big plugin gets \
+         several skills, not one long one. To change a plugin Anvil has, look at it with read_plugin, then use \
          change_plugin with the whole new text; keep what the user didn't ask to change. You can't \
          remove a part or a plugin, or add a program: the user does that under Plugins. Plugins \
          Anvil has: {there}."
@@ -182,7 +191,16 @@ const ADD_PLUGIN: &str = "\n- The user can add plugins to Anvil, the app you run
      says. A plugin for another program is ordinary work in the project. A plugin you make \
      for Anvil is only ever words, no code. If the user describes one as a feature with screens, \
      storage or code, write the skill that makes you act that way, and don't ask for a \
-     repository or files.";
+     repository or files. When you're done, tell them what words alone can't do of it, such as \
+     saving scores or working out dates.";
+/// Right before a task that's about a plugin, for an agent with a project:
+/// there, a small model planned files ("create tutor_config.json").
+pub const PLUGIN_AT_HAND: &str = "If this is about a plugin or bundle for Anvil, make it with your \
+     tools for that, not with files: a file in the project is never a plugin, and neither is one \
+     that was only written out earlier in the chat. Your plan is then add_plugin with its first \
+     skill, for one thing only, change_plugin once for each other part, and done. There's nothing to look up in the \
+     project first, unless the user names a file. If they want to see a plan before you build, and \
+     haven't agreed to one yet, show it with ask_user.\n\n";
 /// The same, in a task that may not change anything.
 pub const NO_PLUGIN: &str = "\n- You can't add or change a plugin of Anvil in this mode. If the user wants that, \
      tell them to choose Agent or Auto below the message box and ask again.";
@@ -191,13 +209,25 @@ pub const NO_PLUGIN: &str = "\n- You can't add or change a plugin of Anvil in th
 pub const NOT_A_PLUGIN: &str = "\nThis file is not a plugin in Anvil, and Anvil doesn't read it. To add \
      a plugin, use add_plugin with the skill's text.";
 
+/// What the user asked for earlier in the chat, before `PLUGIN_AT_HAND`.
+pub fn asked_before(request: &str) -> String {
+    format!(
+        "The plugin the user asked for, in their words:\n<request>\n{request}\n</request>\n\
+         Anvil has none of it yet, except what's under \"Plugins Anvil has\".\n"
+    )
+}
+
 /// A file that looks like a plugin's skill, outside the folders where a
 /// project keeps its own skills.
 pub fn looks_like_a_plugin(path: &str) -> bool {
     let path = path.trim().replace('\\', "/").to_lowercase();
     let own = [".agents/skills/", ".codex/skills/"];
     let name = path.rsplit('/').next().unwrap_or_default();
-    (name == "skill.md" || path.split('/').any(|part| part == "plugins"))
+    // "japanese_tutor_bundle.json"
+    let ends = [".json", ".md", ".txt", ".toml", ".yaml", ".yml"];
+    let called = ["plugin", "bundle"].iter().any(|word| name.contains(word))
+        && ends.iter().any(|end| name.ends_with(end));
+    (name == "skill.md" || called || path.split('/').any(|part| part == "plugins"))
         && !own.iter().any(|folder| path.contains(folder))
 }
 
@@ -205,6 +235,10 @@ pub fn looks_like_a_plugin(path: &str) -> bool {
 pub const NO_PLUGIN_CHANGED: &str = "Note: no plugin was added or changed in this answer. If the \
      user asked for that, say it isn't done yet and why, or ask what you need to know. Never say \
      it was done.";
+
+/// The same for an agent with a project, after what it's asked for its reply.
+pub const NO_PLUGIN_MADE: &str = "\n\nNote: no plugin was added to Anvil or changed there in this \
+     task. If the user asked for that, say it isn't done yet and why. A file you made isn't one.";
 
 /// The model wants to add one that's there.
 pub fn plugin_there(name: &str, missing: &[String]) -> String {

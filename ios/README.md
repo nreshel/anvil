@@ -40,7 +40,9 @@ What the app does, as Anvil does on a computer:
   your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by its
   address. Or ask in the chat: the model makes one, with more skills, `/commands` and
   instructions for every message if you want them, or changes one you have. You see each part
-  first, or the lines that change, and it's done only if you agree. It asks before it connects
+  first, or the lines that change, and it's done only if you agree. If it stopped halfway, say
+  *keep going*. A plugin made this way is words only: it can't save scores or work out dates.
+  It asks before it connects
   to a site and before each use of a tool, unless you said Always; keys go to the keychain.
   Hooks, and servers that are programs, need a computer.
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a

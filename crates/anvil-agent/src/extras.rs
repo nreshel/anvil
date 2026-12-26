@@ -117,13 +117,131 @@ pub(crate) struct Extras {
 /// making something (or again), and it or the chat so far is about plugins.
 /// Talk about a plugin that's there already isn't: offered the tool then, a
 /// small model took the plugin for something to make or run. Or they ask for a
-/// change in one, and say so: `names` are the ones there are.
+/// change in one, and say so: `names` are the ones there are. Or they only say
+/// "keep going" where the chat is making one.
 pub(crate) fn wants_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool {
+    asks_for_a_plugin(asked, conversation, names)
+        || goes_ahead(asked) && making_one(conversation, names)
+}
+
+/// Whether a message needs the tools for plugins, so words alone won't do:
+/// Auto needn't ask the model. In words, a small one writes the plugin out as
+/// a file that nothing can install.
+pub fn is_about_making_a_plugin(asked: &str, conversation: &str, store: &Store) -> bool {
+    wants_a_plugin(asked, conversation, &store.names())
+}
+
+/// "OK", "Keep going", "Yes, do that": a yes to what the chat was doing, with
+/// nothing new in it.
+fn goes_ahead(asked: &str) -> bool {
+    const MOST_WORDS: usize = 8;
+    const YES: &[&str] = &[
+        "ok",
+        "okay",
+        "yes",
+        "yep",
+        "yeah",
+        "sure",
+        "great",
+        "perfect",
+        "good",
+        "continue",
+        "proceed",
+        "next",
+        "approved",
+        "go on",
+        "go ahead",
+        "go for it",
+        "keep going",
+        "carry on",
+        "do it",
+        "do that",
+        "looks good",
+        "sounds good",
+        "please continue",
+        "please do",
+    ];
+    let asked = asked.to_lowercase();
+    let words: Vec<&str> = asked
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.len() <= MOST_WORDS
+        && YES.iter().any(|yes| {
+            let yes: Vec<&str> = yes.split(' ').collect();
+            words.starts_with(&yes)
+        })
+}
+
+/// The user's messages in the chat so far, and what came after the last one.
+fn said(conversation: &str) -> (Vec<String>, String) {
+    let mut asked: Vec<String> = Vec::new();
+    let mut answer = String::new();
+    let mut theirs = false;
+    for line in conversation.lines() {
+        if let Some(text) = line.strip_prefix("User: ") {
+            theirs = true;
+            answer.clear();
+            asked.push(text.to_string());
+        } else if let Some(text) = line.strip_prefix("Assistant: ") {
+            theirs = false;
+            answer.push_str(text);
+        } else if ["Tool: ", "Run: ", "Note: "]
+            .iter()
+            .any(|own| line.starts_with(own))
+        {
+            // Anvil's own news.
+        } else if theirs {
+            if let Some(last) = asked.last_mut() {
+                last.push('\n');
+                last.push_str(line);
+            }
+        } else {
+            answer.push('\n');
+            answer.push_str(line);
+        }
+    }
+    (asked, answer)
+}
+
+/// Whether the chat so far is making a plugin: the user asked for one, and the
+/// last answer is about it, or never came (it was stopped). Not once it has
+/// moved on, to practising with the plugin for example.
+fn making_one(conversation: &str, names: &[String]) -> bool {
+    let (asked, answer) = said(conversation);
+    let answer = answer.to_lowercase();
+    let on_it = answer.trim().is_empty()
+        || ABOUT.iter().any(|word| answer.contains(word))
+        || names.iter().any(|name| answer.contains(name.as_str()));
+    on_it
+        && asked
+            .iter()
+            .any(|asked| asks_for_a_plugin(asked, "", names))
+}
+
+/// What the user wants of the plugin. "Try again" and "Keep going" don't say:
+/// then it's what they asked for before, too.
+fn whole_request(asked: &str, conversation: &str, names: &[String]) -> String {
+    if asks_for_a_plugin(asked, "", names) {
+        return asked.to_string();
+    }
+    let (before, _) = said(conversation);
+    let before = before
+        .iter()
+        .rfind(|asked| asks_for_a_plugin(asked, "", names));
+    match before {
+        Some(before) => format!("{before}\n{asked}"),
+        None => asked.to_string(),
+    }
+}
+
+const ABOUT: &[&str] = &["plugin", "plug-in", "skill", "bundle"];
+
+fn asks_for_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool {
     let has = |text: &str, words: &[&str]| {
         let text = text.to_lowercase();
         words.iter().any(|word| text.contains(word))
     };
-    const ABOUT: &[&str] = &["plugin", "plug-in", "skill", "bundle"];
     const MAKE: &[&str] = &[
         "add",
         "design",
@@ -255,7 +373,7 @@ impl Extras {
         let names = store.as_ref().map(Store::names).unwrap_or_default();
         if store.is_some() && wants_a_plugin(asked, conversation, &names) {
             self.look_only = read_only;
-            self.asked = asked.to_string();
+            self.asked = whole_request(asked, conversation, &names);
             self.store = store.filter(|_| !read_only);
         }
     }
@@ -308,6 +426,25 @@ impl Extras {
     /// The model may add and change plugins in this run.
     pub(crate) fn adds_plugins(&self) -> bool {
         self.store.is_some()
+    }
+
+    /// What goes right before a task about plugins, at most `most` characters
+    /// of it the user's own. Empty for any other.
+    pub(crate) fn plugin_at_hand(&self, task: &str, most: usize) -> String {
+        if !self.adds_plugins() {
+            return String::new();
+        }
+        // After "Keep going", what they want is far up in the chat.
+        let before = self.asked.strip_suffix(task).unwrap_or_default().trim();
+        let before: String = before.chars().take(most).collect();
+        match before.is_empty() {
+            true => prompt::PLUGIN_AT_HAND.to_string(),
+            false => format!(
+                "{}{}",
+                prompt::asked_before(&before),
+                prompt::PLUGIN_AT_HAND
+            ),
+        }
     }
 
     /// Why this plugin can't be added or changed, or this fact kept. You're only asked

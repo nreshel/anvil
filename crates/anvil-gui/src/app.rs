@@ -1066,6 +1066,7 @@ impl App {
                             &client,
                             &message,
                             &plugins,
+                            new_plugins.as_ref(),
                             &settings,
                             stops_thinking,
                             &cancel,

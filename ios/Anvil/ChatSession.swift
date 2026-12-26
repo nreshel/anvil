@@ -872,9 +872,10 @@ final class ChatSession {
             line.note = message(error)
             line.outcome = "failed"
         }
-        // A step still going when it ended didn't finish.
+        // A step still going when it ended didn't finish, nor did the plan:
+        // its steps get their checkmarks only when the work is done.
         for index in line.cards.indices where ["running", "waiting"].contains(line.cards[index].state) {
-            line.cards[index].state = line.cards[index].tool == "plan" ? "done" : "failed"
+            line.cards[index].state = "failed"
         }
     }
 

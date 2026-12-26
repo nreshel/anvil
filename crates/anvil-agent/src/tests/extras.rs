@@ -616,6 +616,8 @@ async fn a_skill_written_into_the_project_is_not_taken_for_a_plugin() {
     );
     assert!(crate::prompt::looks_like_a_plugin("japanese/skill.md"));
     assert!(!crate::prompt::looks_like_a_plugin("docs/skills.md"));
+    assert!(crate::prompt::looks_like_a_plugin("tutor_bundle.json"));
+    assert!(!crate::prompt::looks_like_a_plugin("src/plugin.rs"));
 }
 
 #[tokio::test]
@@ -712,6 +714,120 @@ fn the_tool_to_add_a_plugin_is_offered_when_one_is_wanted() {
     assert!(wants_a_plugin("shorten the Spanish tutor", ""));
     assert!(!wants_a_plugin("Fix the time zone bug", ""));
     assert!(!wants_a_plugin("Fix the bug", about));
+}
+
+/// "Keep going" says nothing about plugins, but the chat does.
+#[test]
+fn a_yes_goes_on_with_the_plugin_the_chat_is_making() {
+    let wants = |asked: &str, chat: &str| {
+        crate::extras::wants_a_plugin(asked, chat, &["spanish-tutor".to_string()])
+    };
+    // As on the phone: stopped twice, so there was no answer.
+    let stopped = "User: Build a bundle called \"Japanese Tutor\" for this app.\nShow me your \
+                   plan first.\nAssistant: Here is the plugin file.\nUser: Try again and I put \
+                   you in agent mode\nAssistant: ";
+    // As on a computer.
+    let desktop = "User: Make a Japanese bundle\nTool: Listed .\nRun: Stopped.";
+    let planned = "User: Make a Japanese bundle\nAssistant: I'd write two skills.\n\nOK?";
+    for yes in ["Keep going", "ok", "Yes, do that!", "Go on.", "Great"] {
+        for chat in [stopped, desktop, planned] {
+            assert!(wants(yes, chat), "{yes} after {chat}");
+        }
+        assert!(!wants(yes, ""), "{yes}");
+        assert!(!wants(yes, "User: Fix the bug\nAssistant: "), "{yes}");
+        // It's there, and the chat has moved on to using it.
+        let using = format!("{planned}\nUser: Quiz me\nAssistant: 駅はどこですか。");
+        assert!(!wants(yes, &using), "{yes}");
+        // The user only asked about one.
+        let talk = "User: how can you help me with this plugin\nAssistant: ";
+        assert!(!wants(yes, talk), "{yes}");
+    }
+    assert!(!wants("Fix the bug", stopped));
+    assert!(!wants("Google the weather", stopped));
+    // Nor one that starts with a yes and goes on to something else.
+    let other = "Yes, but first tell me what time it is in Tokyo now";
+    assert!(!wants(other, stopped));
+}
+
+/// Told only "Keep going", it still hears what the user asked for at first.
+#[tokio::test]
+async fn what_is_missing_comes_from_the_first_request() {
+    const SKILL: &str = r#"{"tool": "change_plugin", "plugin": "learn-japanese",
+        "part": "skill", "name": "Kanji", "description": "Teaches kanji.",
+        "text": "Show one kanji."}"#;
+    let play = async |chat: &str| {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let (script, requests) =
+            script(vec![says(PLAN), says(NEW_PLUGIN), says(SKILL), says(DONE)]);
+        let agent = Agent::new(script, toolbox(project.path()), settings())
+            .with_store(Some(crate::Store::at(home.path())))
+            .with_context(chat.into(), String::new());
+        listen(agent, "Keep going", requests, yes()).await
+    };
+    let run = play("User: Make a Japanese plugin with /quiz\nAssistant: ").await;
+    let first = run.told(0);
+    assert!(
+        first.contains("<request>\nMake a Japanese plugin with /quiz\n</request>"),
+        "{first}"
+    );
+    assert!(run.told(2).contains("the command /quiz"), "{}", run.told(2));
+    // One skill is all a plugin needs.
+    let run = play("User: Make a Japanese plugin\nAssistant: ").await;
+    assert!(!run.told(2).contains("NOT DONE YET"), "{}", run.told(2));
+}
+
+/// In a project, a small model planned a file for each part of a bundle, and
+/// said it was made. It's told what makes one, and that none was.
+#[tokio::test]
+async fn an_agent_is_told_that_files_are_no_plugin() {
+    let home = tempfile::tempdir().unwrap();
+    let file = r#"{"tool": "edit", "path": "japanese_tutor_bundle.json", "search": "",
+        "replace": "{}"}"#;
+    let project = tempfile::tempdir().unwrap();
+    let play = async |task: &str, replies: Vec<ChatResponse>| {
+        let (script, requests) = script(replies);
+        let settings = Settings {
+            approval: Approval::Auto,
+            write_answer: true,
+            ..settings()
+        };
+        let agent = Agent::new(script, toolbox(project.path()), settings)
+            .with_store(Some(crate::Store::at(home.path())));
+        listen(agent, task, requests, yes()).await
+    };
+    let replies = vec![says(PLAN), says(file), says(DONE), says("Not made yet.")];
+    let run = play("Build a Japanese bundle", replies).await;
+    let first = run.told(0);
+    assert!(first.contains("Your plan is then add_plugin"), "{first}");
+    assert!(first.contains("Task: Build a Japanese bundle"), "{first}");
+    // It's in the task: not twice.
+    assert!(!first.contains("<request>"), "{first}");
+    assert!(
+        run.told(2).contains("not a plugin in Anvil"),
+        "{}",
+        run.told(2)
+    );
+    assert!(
+        run.told(3).contains("no plugin was added"),
+        "{}",
+        run.told(3)
+    );
+
+    let replies = vec![says(PLAN), says(NEW_PLUGIN), says(DONE), says("Made.")];
+    let run = play("Build a Japanese bundle", replies).await;
+    assert!(
+        !run.told(3).contains("no plugin was added"),
+        "{}",
+        run.told(3)
+    );
+
+    // Any other task hears none of it.
+    let replies = vec![says(PLAN), says(DONE), says("Fixed.")];
+    let run = play("Fix the bug", replies).await;
+    for n in 0..run.requests.len() {
+        assert!(!run.told(n).contains("plugin"), "{}", run.told(n));
+    }
 }
 
 /// A bundle in one go: the plugin, then each other part, all of them asked
