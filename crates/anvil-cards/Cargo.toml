@@ -1,0 +1,23 @@
+[package]
+name = "anvil-cards"
+description = "Your flashcards: kept on this device, and when each comes back"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+# Days on the calendar: month ends and leap days.
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The file is replaced whole, or not at all.
+tempfile.workspace = true
+thiserror.workspace = true
+# が is one letter or two (か and ゛): kept as one, so the same word is the same.
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+# Your cards stay when the plugin they came with is removed.
+anvil-agent.workspace = true
+
+[lints]
+workspace = true

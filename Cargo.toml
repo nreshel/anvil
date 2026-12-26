@@ -27,6 +27,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 # the grammar makes the model write fields in schema order, and the model should
 # write "tool" first, then the arguments (decide, then fill in).
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+# The date and time where you are, for reminders. rmcp already uses it.
+jiff = { version = "1.1", features = ["serde"] }
 # Parses anvil.toml.
 toml = "1.2.3"
 # Precise error enums for the library crates.
@@ -67,7 +69,8 @@ llama-cpp-2 = { version = "0.1.161", default-features = false }
 # ONNX Runtime: runs the voice that reads answers aloud (anvil-voice). llama.cpp can't.
 # "api-22": the oldest ONNX Runtime it may load.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "api-22"] }
-# Letters and their accents apart, as that voice reads them.
+# Letters and their accents apart, as that voice reads them, or together, as
+# flashcards keep them.
 unicode-normalization = "0.1"
 # Swift and Kotlin bindings for the phone apps (anvil-mobile).
 uniffi = "0.33"
