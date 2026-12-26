@@ -284,6 +284,7 @@ fn draw(
                 About::Tool { title, .. } => title,
                 About::Plugin { name, .. } => name,
                 About::PluginPart { part, .. } => part,
+                About::Flashcards { cards, .. } => cards,
                 _ => command.as_ref().unwrap_or(what),
             };
             let (asked, what) = (what, short);
@@ -299,6 +300,9 @@ fn draw(
                 Some(true) if let About::PluginPart { new, .. } = about => {
                     let did = if *new { "added" } else { "changed" };
                     answered(ui, Icon::Check, t.good, &format!("You {did} {what}"))
+                }
+                Some(true) if matches!(about, About::Flashcards { .. }) => {
+                    answered(ui, Icon::Check, t.good, &format!("You added {what}"))
                 }
                 Some(true) if *about == About::Memory => {
                     answered(ui, Icon::Check, t.good, &format!("Anvil remembers: {what}"))
@@ -774,6 +778,8 @@ pub(crate) fn headline(card: &Card) -> Headline {
             ("read_document", _, true) => "Couldn't read",
             ("web_read", _, false) => "Opening",
             ("web_read", _, true) => "Couldn't open",
+            ("add_flashcards", _, false) => "Adding",
+            ("add_flashcards", _, true) => "Couldn't add",
             ("add_plugin", _, false) => "Adding plugin",
             ("add_plugin", _, true) => "Couldn't add plugin",
             ("read_plugin", _, false) => "Reading plugin",
@@ -808,6 +814,7 @@ fn wanted(tool: &str) -> &'static str {
         "edit" => "Wants to edit",
         "web_read" => "Wants to open",
         "web_search" => "Wants to search the web for",
+        "add_flashcards" => "Wants to add",
         "add_plugin" => "Wants to add plugin",
         "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
@@ -889,6 +896,7 @@ pub fn tool_icon(tool: &str) -> Icon {
         "run_command" => Icon::Terminal,
         "web_search" | "web_read" => Icon::Globe,
         "hook" | "add_plugin" | "read_plugin" | "change_plugin" => Icon::Plug,
+        "add_flashcards" => Icon::Cards,
         // "github__create_issue"
         tool if tool.contains("__") => Icon::Plug,
         _ => Icon::Bullet,
@@ -1145,6 +1153,12 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             "For this answer, Anvil read some of your documents. The search engine sees these \
              words, so check that nothing private is in there.",
         ),
+        About::Flashcards { title, .. } => (
+            Icon::Cards,
+            title.clone(),
+            "Check that they're right: a model gets a word wrong now and then. You can correct or \
+             delete a card later, under Flashcards.",
+        ),
         About::PluginPart { title, new, .. } => (
             Icon::Plug,
             title.clone(),
@@ -1178,7 +1192,14 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
         ScrollArea::vertical()
             .id_salt("what it's given")
             .max_height(220.0)
-            .show(ui, |ui| widgets::code_line(ui, what));
+            .show(ui, |ui| {
+                if matches!(about, About::Flashcards { .. }) {
+                    let cards = Label::new(RichText::new(what).size(14.0));
+                    widgets::text(ui, cards.selectable(true).wrap());
+                } else {
+                    widgets::code_line(ui, what);
+                }
+            });
     }
     ui.add_space(12.0);
     ui.horizontal(|ui| {
@@ -1186,6 +1207,7 @@ fn outside(ui: &mut Ui, what: &str, about: &About) -> Option<Click> {
             About::Plugin { .. } => "Add plugin",
             About::PluginPart { new: true, .. } => "Add it",
             About::PluginPart { new: false, .. } => "Change it",
+            About::Flashcards { .. } => "Add them",
             About::Memory => "Remember",
             About::WebSearch => "Search",
             _ => "Allow once",

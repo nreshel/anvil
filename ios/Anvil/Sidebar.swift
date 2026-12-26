@@ -12,6 +12,8 @@ struct Sidebar: View {
     @State private var showingProjects = false
     @State private var showingFiles = false
     @State private var showingPlugins = false
+    @State private var showingFlashcards = false
+    @State private var flashcards = FlashcardShelf()
     @State private var renaming: SavedChat?
     @State private var name = ""
 
@@ -45,12 +47,21 @@ struct Sidebar: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(Anvil.border).frame(width: 1).ignoresSafeArea()
         }
-        .task { chats = SavedChat.all() }
+        .task {
+            chats = SavedChat.all()
+            flashcards.refresh()
+        }
         .onChange(of: chat.chatID) { chats = SavedChat.all() }
-        .onChange(of: chat.replying) { chats = SavedChat.all() }
+        .onChange(of: chat.replying) {
+            chats = SavedChat.all()
+            // The model may have added some.
+            flashcards.refresh()
+        }
+        .onChange(of: library.sidebar) { flashcards.refresh() }
         .sheet(isPresented: $showingSettings) { SettingsView() }
         .sheet(isPresented: $showingProjects) { ProjectsView() }
         .sheet(isPresented: $showingPlugins) { PluginsView() }
+        .sheet(isPresented: $showingFlashcards) { FlashcardsView(shelf: flashcards) }
         .sheet(isPresented: $showingFiles) {
             if let project = chat.project, let folder = chat.folder {
                 NavigationStack {
@@ -203,9 +214,31 @@ struct Sidebar: View {
         }
     }
 
-    /// Plugins, Settings and the theme: as the desktop's sidebar ends.
+    /// Flashcards, Plugins, Settings and the theme: as the desktop's sidebar
+    /// ends.
     private var footer: some View {
         VStack(alignment: .leading, spacing: 0) {
+            Button {
+                showingFlashcards = true
+            } label: {
+                HStack {
+                    Label("Flashcards", systemImage: "rectangle.on.rectangle.angled")
+                        .font(.inter(15))
+                        .foregroundStyle(Anvil.text)
+                    Spacer()
+                    if flashcards.today > 0 {
+                        Text("\(flashcards.today)")
+                            .font(.inter(13))
+                            .foregroundStyle(Anvil.accent)
+                            .accessibilityLabel("\(flashcards.today) to do today")
+                    }
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 6)
             Button {
                 showingPlugins = true
             } label: {
@@ -218,7 +251,6 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.top, 6)
             settingsRow
         }
         .padding(.horizontal, 10)

@@ -14,14 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use anvil_cards::Decks;
 use anvil_context::TokenCounts;
 use anvil_docs::Library;
 use anvil_llm::structured::schema_of;
 use anvil_llm::{Backend, CancellationToken, Form, StructuredError};
 use anvil_mcp::{Connection, Limits, McpError, Server, Web};
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, ToolError,
-    ToolOutput, Toolbox, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, FlashcardsCall, MemoryCall, PluginCall, ToolCall,
+    ToolError, ToolOutput, Toolbox, WebCall,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -31,6 +32,7 @@ use tokio::task::JoinSet;
 use crate::action::Action;
 use crate::documents;
 use crate::event::{AgentEvent, ServerNews};
+use crate::flashcards;
 use crate::helpers::{self, Helper};
 use crate::memory::Memory;
 use crate::plugins::{self, Change, Plugin, PluginError, Store};
@@ -97,6 +99,14 @@ pub(crate) struct Extras {
     look_only: bool,
     /// What the assistant knows about you, which it may add to.
     memory: Option<Memory>,
+    /// Your flashcards, if the message or a skill is about them.
+    flashcards: Option<flashcards::Offer>,
+    /// It added some.
+    cards_added: AtomicBool,
+    /// Anvil keeps flashcards here, whether this run may add any or not.
+    keeps_flashcards: bool,
+    /// The message is about them, but this run may not change anything.
+    cards_look_only: bool,
     /// Your documents, which it may search and read.
     documents: Option<Library>,
     /// It has, in this run: from then on you're asked before it searches the
@@ -117,13 +127,137 @@ pub(crate) struct Extras {
 /// making something (or again), and it or the chat so far is about plugins.
 /// Talk about a plugin that's there already isn't: offered the tool then, a
 /// small model took the plugin for something to make or run. Or they ask for a
-/// change in one, and say so: `names` are the ones there are.
+/// change in one, and say so: `names` are the ones there are. Or they only say
+/// "keep going" where the chat is making one.
 pub(crate) fn wants_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool {
+    asks_for_a_plugin(asked, conversation, names)
+        || goes_ahead(asked) && making_one(conversation, names)
+}
+
+/// Whether a message needs the tools for plugins, so words alone won't do:
+/// Auto needn't ask the model. In words, a small one writes the plugin out as
+/// a file that nothing can install.
+pub fn is_about_making_a_plugin(asked: &str, conversation: &str, store: &Store) -> bool {
+    wants_a_plugin(asked, conversation, &store.names())
+}
+
+/// "OK", "Keep going", "Yes, do that": a yes to what the chat was doing, with
+/// nothing new in it.
+pub(crate) fn goes_ahead(asked: &str) -> bool {
+    const MOST_WORDS: usize = 8;
+    const YES: &[&str] = &[
+        "ok",
+        "okay",
+        "yes",
+        "yep",
+        "yeah",
+        "sure",
+        "great",
+        "perfect",
+        "good",
+        "continue",
+        "proceed",
+        "next",
+        "approved",
+        "go on",
+        "go ahead",
+        "go for it",
+        "keep going",
+        "carry on",
+        "do it",
+        "do that",
+        "looks good",
+        "sounds good",
+        "please continue",
+        "please do",
+    ];
+    let words = words_of(asked);
+    words.len() <= MOST_WORDS && YES.iter().any(|yes| words.starts_with(&words_of(yes)))
+}
+
+/// The words of a text, in small letters.
+pub(crate) fn words_of(text: &str) -> Vec<String> {
+    (text.to_lowercase().split(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The user's messages in the chat so far, and what came after the last one.
+pub(crate) fn said(conversation: &str) -> (Vec<String>, String) {
+    let mut asked: Vec<String> = Vec::new();
+    let mut answer = String::new();
+    let mut theirs = false;
+    for line in conversation.lines() {
+        if let Some(text) = line.strip_prefix("User: ") {
+            theirs = true;
+            answer.clear();
+            asked.push(text.to_string());
+        } else if let Some(text) = line.strip_prefix("Assistant: ") {
+            theirs = false;
+            answer.push_str(text);
+        } else if ["Tool: ", "Run: ", "Note: "]
+            .iter()
+            .any(|own| line.starts_with(own))
+        {
+            // Anvil's own news.
+        } else if theirs {
+            if let Some(last) = asked.last_mut() {
+                last.push('\n');
+                last.push_str(line);
+            }
+        } else {
+            answer.push('\n');
+            answer.push_str(line);
+        }
+    }
+    (asked, answer)
+}
+
+/// Whether the chat so far is making a plugin: the user asked for one, and the
+/// last answer is about it, or never came (it was stopped). Not once it has
+/// moved on, to practising with the plugin for example.
+pub(crate) fn making_one(conversation: &str, names: &[String]) -> bool {
+    let (asked, answer) = said(conversation);
+    let answer = answer.to_lowercase();
+    let on_it = answer.trim().is_empty()
+        || ABOUT.iter().any(|word| answer.contains(word))
+        || names.iter().any(|name| answer.contains(name.as_str()));
+    on_it
+        && asked
+            .iter()
+            .any(|asked| asks_for_a_plugin(asked, "", names))
+}
+
+/// What the user wants of the plugin. "Try again" and "Keep going" don't say:
+/// then it's what they asked for before, too.
+fn whole_request(asked: &str, conversation: &str, names: &[String]) -> String {
+    if asks_for_a_plugin(asked, "", names) {
+        return asked.to_string();
+    }
+    let (before, _) = said(conversation);
+    let before = before
+        .iter()
+        .rfind(|asked| asks_for_a_plugin(asked, "", names));
+    match before {
+        Some(before) => format!("{before}\n{asked}"),
+        None => asked.to_string(),
+    }
+}
+
+const ABOUT: &[&str] = &["plugin", "plug-in", "skill", "bundle"];
+
+/// The text says "plugin", or another word for one.
+pub(crate) fn about_plugins(text: &str) -> bool {
+    let text = text.to_lowercase();
+    ABOUT.iter().any(|word| text.contains(word))
+}
+
+fn asks_for_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool {
     let has = |text: &str, words: &[&str]| {
         let text = text.to_lowercase();
         words.iter().any(|word| text.contains(word))
     };
-    const ABOUT: &[&str] = &["plugin", "plug-in", "skill", "bundle"];
     const MAKE: &[&str] = &[
         "add",
         "design",
@@ -243,10 +377,51 @@ impl Extras {
         extras
     }
 
+    /// Lets the model add plugins, or flashcards to `decks`: whichever the
+    /// message is about. `in_a_skill`: a skill that's on uses flashcards.
+    pub(crate) fn offer(
+        &mut self,
+        store: Option<Store>,
+        decks: Option<Decks>,
+        (asked, conversation): (&str, &str),
+        in_a_skill: bool,
+        read_only: bool,
+    ) {
+        let names = store.as_ref().map(Store::names).unwrap_or_default();
+        let (plugin, cards) = flashcards::which(asked, conversation, &names, decks.as_ref());
+        let plugin = plugin && store.is_some();
+        self.keeps_flashcards = decks.is_some();
+        if plugin {
+            self.offer_plugins(store, (asked, conversation), read_only);
+        }
+        if read_only {
+            self.cards_look_only = cards;
+        } else if let Some(decks) = decks
+            && (cards || in_a_skill && !plugin)
+        {
+            self.flashcards = Some(flashcards::Offer::new(decks, cards));
+        }
+    }
+
+    /// What the model hears about the flashcards before its answer: that it
+    /// saved some, or that the user asked for some and it saved none.
+    pub(crate) fn flashcards_so_far(&self) -> Option<&'static str> {
+        let offer = self.flashcards.as_ref()?;
+        if self.cards_added.load(Ordering::Relaxed) {
+            return Some(prompt::FLASHCARDS_ADDED);
+        }
+        offer.asked.then_some(prompt::NO_FLASHCARD_ADDED)
+    }
+
+    /// The model may add flashcards in this run.
+    pub(crate) fn adds_flashcards(&self) -> bool {
+        self.flashcards.is_some()
+    }
+
     /// Lets the model add a plugin to `store`, if one of `texts` is about
     /// plugins. Any other task does without: a tool is part of every request,
     /// and a small model uses what it's offered.
-    pub(crate) fn offer_plugins(
+    fn offer_plugins(
         &mut self,
         store: Option<Store>,
         (asked, conversation): (&str, &str),
@@ -255,7 +430,7 @@ impl Extras {
         let names = store.as_ref().map(Store::names).unwrap_or_default();
         if store.is_some() && wants_a_plugin(asked, conversation, &names) {
             self.look_only = read_only;
-            self.asked = asked.to_string();
+            self.asked = whole_request(asked, conversation, &names);
             self.store = store.filter(|_| !read_only);
         }
     }
@@ -310,6 +485,33 @@ impl Extras {
         self.store.is_some()
     }
 
+    /// What goes right before a task about plugins or flashcards, at most
+    /// `most` characters of it the user's own. Empty for any other.
+    pub(crate) fn at_hand(&self, task: &str, most: usize) -> String {
+        let mut text = self.plugin_at_hand(task, most);
+        if self.adds_flashcards() {
+            text.push_str(prompt::FLASHCARDS_AT_HAND);
+        }
+        text
+    }
+
+    fn plugin_at_hand(&self, task: &str, most: usize) -> String {
+        if !self.adds_plugins() {
+            return String::new();
+        }
+        // After "Keep going", what they want is far up in the chat.
+        let before = self.asked.strip_suffix(task).unwrap_or_default().trim();
+        let before: String = before.chars().take(most).collect();
+        match before.is_empty() {
+            true => prompt::PLUGIN_AT_HAND.to_string(),
+            false => format!(
+                "{}{}",
+                prompt::asked_before(&before),
+                prompt::PLUGIN_AT_HAND
+            ),
+        }
+    }
+
     /// Why this plugin can't be added or changed, or this fact kept. You're only asked
     /// about what can be.
     pub(crate) fn wont_add(&self, call: &ToolCall) -> Option<ToolError> {
@@ -317,6 +519,13 @@ impl Extras {
         if let ToolCall::Memory(MemoryCall::Remember { fact }) = call {
             let memory = self.memory.as_ref()?;
             return memory.check(fact).err().map(ToolError::Rejected);
+        }
+        if let ToolCall::Flashcards(cards) = call {
+            let why = match call.check() {
+                Ok(()) => self.flashcards.as_ref()?.refuse(cards),
+                Err(why) => Some(why),
+            };
+            return why.map(ToolError::Rejected);
         }
         let ToolCall::Plugin(plugin) = call else {
             return None;
@@ -460,6 +669,7 @@ impl Extras {
         } else if self.look_only {
             text.push_str(prompt::NO_PLUGIN);
         }
+        text.push_str(&self.flashcards_guidance());
         if !self.offered.is_empty() {
             let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
             text.push_str(&prompt::extra_tools(&names));
@@ -468,6 +678,19 @@ impl Extras {
             text.push_str(&helpers::guidance(helpers));
         }
         text
+    }
+
+    fn flashcards_guidance(&self) -> String {
+        if let Some(offer) = &self.flashcards {
+            offer.guidance()
+        } else if self.cards_look_only {
+            prompt::NO_FLASHCARDS.into()
+        } else if self.store.is_some() && self.keeps_flashcards {
+            // A tutor's skill can count on them.
+            prompt::FLASHCARDS_IN_A_PLUGIN.into()
+        } else {
+            String::new()
+        }
     }
 
     /// Lets the model hand a job to a helper (`delegate`): a general one, or
@@ -536,6 +759,7 @@ impl Extras {
         if let Some(store) = &self.store {
             text.push_str(&prompt::plugins(&store.overview(), &plugins::servers()));
         }
+        text.push_str(&self.flashcards_guidance());
         if !self.offered.is_empty() {
             let names: Vec<_> = self.offered.iter().map(|o| o.name.as_str()).collect();
             text.push_str(&prompt::assistant_tools(&names));
@@ -576,6 +800,7 @@ impl Extras {
                     | ToolCall::Plugin(_)
                     | ToolCall::Memory(_)
                     | ToolCall::Documents(_)
+                    | ToolCall::Flashcards(_)
                     | ToolCall::Extra(_)),
                 ) => Ok(Some(call)),
                 _ => Err("Use one of the tools listed, or answer.".into()),
@@ -594,8 +819,10 @@ impl Extras {
         let documents = documents.and_then(|_| schema_of::<DocumentsCall>().ok());
         let delegate = self.helpers.as_ref();
         let delegate = delegate.and_then(|_| schema_of::<DelegateCall>().ok());
+        let flashcards = self.flashcards.as_ref();
+        let flashcards = flashcards.and_then(|_| schema_of::<FlashcardsCall>().ok());
         let schemas = memory.into_iter().chain(documents).chain(web);
-        let schemas = schemas.chain(plugin).chain(delegate);
+        let schemas = schemas.chain(plugin).chain(flashcards).chain(delegate);
         schemas
             .flat_map(|schema| schema["oneOf"].as_array().cloned().unwrap_or_default())
             .collect()
@@ -630,6 +857,13 @@ impl Extras {
         if self.documents.is_some() && ["search_documents", "read_document"].contains(&name) {
             let call = DocumentsCall::deserialize(&value).map_err(words)?;
             return Ok(Action::Tool(ToolCall::Documents(call)));
+        }
+        if let Some(offer) = &self.flashcards
+            && name == "add_flashcards"
+        {
+            let mut call = FlashcardsCall::deserialize(&value).map_err(words)?;
+            offer.settle(&mut call);
+            return Ok(Action::Tool(ToolCall::Flashcards(call)));
         }
         if let Some(helpers) = &self.helpers
             && name == "delegate"
@@ -817,6 +1051,11 @@ impl Extras {
                 let library = self.documents.clone()?;
                 self.read_documents.store(true, Ordering::Relaxed);
                 return Some(documents::run(library, call.clone(), cancel).await);
+            }
+            ToolCall::Flashcards(call) => {
+                let added = self.flashcards.as_ref()?.run(call);
+                (self.cards_added).fetch_or(added.is_ok(), Ordering::Relaxed);
+                return Some(added);
             }
             ToolCall::Extra(call) => {
                 let offered = self.offered.iter().find(|o| o.name == call.name)?;

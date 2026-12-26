@@ -210,6 +210,7 @@ impl Manager {
 
 impl App {
     pub(super) fn show_plugins(&mut self) {
+        self.leave_pages();
         self.plugins.open = true;
         self.plugins.selected = None;
         self.plugins.refresh();
@@ -1169,7 +1170,8 @@ impl App {
                 if let Some(answer) = dialogs::confirm(
                     ctx,
                     &format!("Remove {name}?"),
-                    "This deletes the installed copy and its plugin data for every project.",
+                    "This deletes the installed copy and its plugin data for every project. Your \
+                     flashcards stay: you delete a deck under Flashcards.",
                     "Remove plugin",
                     None,
                     true,

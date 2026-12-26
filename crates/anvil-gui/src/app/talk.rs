@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use anvil_agent::{
-    Action, AgentError, AgentEvent, Events, Finish, Needs, Outcome, Plugin, Settings, Web,
+    Action, AgentError, AgentEvent, Events, Finish, Needs, Outcome, Plugin, Settings, Store, Web,
 };
 use anvil_config::Profile;
 use anvil_llm::{Backend, CancellationToken, FinishReason, OpenAiClient, StreamEvent};
@@ -32,11 +32,16 @@ pub(super) async fn words_will_do(
     client: &OpenAiClient,
     message: &Message<'_>,
     plugins: &[Plugin],
+    store: Option<&Store>,
     settings: &Settings,
     stops_thinking: bool,
     cancel: &CancellationToken,
 ) -> bool {
-    if anvil_agent::needs_tools_anyway(message.task, message.project) {
+    if anvil_agent::needs_tools_anyway(message.task, message.project)
+        || store.is_some_and(|store| {
+            anvil_agent::is_about_making_a_plugin(message.task, message.earlier, store)
+        })
+    {
         return false;
     }
     let mut sampling = settings.sampling.clone();

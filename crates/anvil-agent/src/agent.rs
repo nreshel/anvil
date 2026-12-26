@@ -39,6 +39,7 @@ use crate::plugins::{self, Choice, Moment, Plugin, Store};
 use crate::project::{self, Decision};
 use crate::prompt;
 use crate::running::RunningServers;
+use anvil_cards::Decks;
 
 mod assistant;
 mod delegate;
@@ -175,6 +176,7 @@ pub struct Agent<B> {
     skills: String,
     /// For the assistant: what it knows about you.
     memory: Option<Memory>,
+    flashcards: Option<Decks>,
     /// For the assistant: your documents.
     documents: Option<Library>,
     /// For the assistant: how you want it to answer, in your words.
@@ -256,6 +258,7 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             heard: false,
             skills: String::new(),
             memory: None,
+            flashcards: None,
             documents: None,
             instructions: String::new(),
             delegation: true,
@@ -330,6 +333,13 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         self
     }
 
+    /// Your flashcards: asked for some, the model may add them, once you say
+    /// yes.
+    pub fn with_flashcards(mut self, decks: Option<Decks>) -> Self {
+        self.flashcards = decks;
+        self
+    }
+
     /// Your documents: the assistant may search and read them, without asking,
     /// since you chose the folders. Only the assistant uses them.
     pub fn with_documents(mut self, documents: Option<Library>) -> Self {
@@ -401,6 +411,11 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             }
         }
         let asked = task.clone();
+        // An agent with a project has other things to do with a skill that
+        // happens to be on.
+        let in_a_skill = self.assistant
+            && self.flashcards.is_some()
+            && crate::flashcards::in_a_skill(&self.plugins);
         if !self.plugins.is_empty() {
             let plugins = std::mem::take(&mut self.plugins);
             let choices = std::mem::take(&mut self.choices);
@@ -434,8 +449,9 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         )
         .await;
         let texts = (asked.as_str(), self.conversation.as_str());
+        let (store, decks) = (self.store.take(), self.flashcards.take());
         self.extras
-            .offer_plugins(self.store.take(), texts, !writable);
+            .offer(store, decks, texts, in_a_skill, !writable);
         if self.assistant {
             self.extras.offer_memory(self.memory.take());
             self.extras.offer_documents(self.documents.take());
@@ -563,6 +579,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         // Next to the task, where small models heed it: at the end of the
         // system prompt, a coding agent's habits won over it.
         context.push_str(&self.project.at_hand);
+        // Their request again takes an eighth of the budget at most.
+        context.push_str(&self.extras.at_hand(task, budget / 2));
         context.push_str(&prompt::task(task, &pins.texts));
         // The earlier conversation, first in the message, gets what's left of
         // half the budget, its latest part: the steps need the other half.
@@ -1187,7 +1205,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
                     return Ok(Reply::Cancelled);
                 }
                 Err(StructuredError::Unfinished(_)) => {
-                    "it was cut off at the token limit; think less and answer sooner".to_string()
+                    "it was cut off at the token limit; think less and write something shorter"
+                        .to_string()
                 }
                 Err(StructuredError::NoAnswer { expected, response }) => {
                     // Seen with gpt-oss on Ollama: a call to a made-up tool
@@ -1230,12 +1249,21 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
     ) -> Option<(String, Option<String>)> {
         // The conversation of the last request, so the server reuses it,
         // unless done and the question after it need more room: then shorter.
+        let mut question = prompt::ANSWER.to_string();
+        // Files it wrote instead read like a plugin to a small model.
+        if self.extras.left_plugins_alone() {
+            question.push_str(prompt::NO_PLUGIN_MADE);
+        }
+        if let Some(note) = self.extras.flashcards_so_far() {
+            question.push_str("\n\n");
+            question.push_str(note);
+        }
         let extra = history.count(&self.backend, done).await
-            + history.count(&self.backend, prompt::ANSWER).await
+            + history.count(&self.backend, &question).await
             + 2 * MESSAGE_OVERHEAD;
         let mut messages = history.prompt(&self.backend, extra).await.messages;
         messages.push(Message::assistant(done.to_string()));
-        messages.push(Message::user(prompt::ANSWER.to_string()));
+        messages.push(Message::user(question));
         let request = ChatRequest {
             messages,
             max_tokens: Some(self.settings.reply_max_tokens),
@@ -1506,6 +1534,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
             (_, ToolCall::Plugin(PluginCall::ReadPlugin { .. })) => false,
             // It changes what the model is told from now on, in other tasks too.
             (_, ToolCall::Plugin(_) | ToolCall::Memory(_)) => true,
+            // They're yours to learn from: you see each one first.
+            (_, ToolCall::Flashcards(_)) => true,
             (Approval::Full, _) => false,
             // You chose the folders. What's in them stays here.
             (_, ToolCall::Documents(_)) => false,

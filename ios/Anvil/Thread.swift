@@ -149,6 +149,8 @@ struct AnswerView: View {
         if line.project != nil, let outcome = line.outcome {
             switch outcome {
             case "done": Ended(text: "Done.", icon: "checkmark", color: Anvil.good)
+            case "stopped" where line.note?.hasPrefix("paused") == true:
+                Ended(text: "Paused while you were away: say go on.", icon: "pause.fill", color: Anvil.warn)
             case "stopped": Ended(text: "Stopped.", icon: "stop.fill", color: Anvil.bad)
             case "length": Ended(text: "Stopped at its steps: say go on.", icon: "exclamationmark.triangle", color: Anvil.warn)
             default: Text(line.note ?? "That didn't work.").font(.inter(14)).foregroundStyle(Anvil.bad)
@@ -385,6 +387,7 @@ struct ToolRow: View {
         case "read_document": "doc.text"
         case "add_plugin", "server": "powerplug"
         case "remember": "brain"
+        case "add_flashcards": "rectangle.on.rectangle.angled"
         case "skill": "sparkles"
         case "note": "info.circle"
         default: "wrench.and.screwdriver"
@@ -474,6 +477,9 @@ struct ApprovalCard: View {
         let title = question.title
         if title.hasPrefix("Remember") {
             return "brain"
+        }
+        if title.hasPrefix("Add"), title.contains(" flashcard") {
+            return "rectangle.on.rectangle.angled"
         }
         if title.hasPrefix("Add") || title.hasPrefix("Change") {
             return "powerplug"

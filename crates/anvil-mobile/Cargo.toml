@@ -13,6 +13,8 @@ crate-type = ["lib", "staticlib", "cdylib"]
 [dependencies]
 # Web search in a chat, the way the desktop's Chat mode does it.
 anvil-agent.workspace = true
+# Your flashcards, and when each comes back.
+anvil-cards.workspace = true
 anvil-engine.workspace = true
 # A project from a GitHub repository, and a pull request back.
 anvil-github.workspace = true
