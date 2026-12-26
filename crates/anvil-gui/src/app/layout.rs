@@ -91,7 +91,7 @@ impl App {
         let on_task = self.current.is_some_and(|index| index < self.tasks.len());
         let room = ui.available_width();
         self.narrow = room < THREAD_MIN + PANEL_MIN;
-        if !self.narrow && !self.plugins.open && self.prefs.developer {
+        if !self.narrow && !self.on_page() && self.prefs.developer {
             let mut show = *self.panel_shown();
             egui::Panel::right("side-panel")
                 .resizable(true)
@@ -110,6 +110,8 @@ impl App {
             .show(ui, |ui| {
                 if self.plugins.open {
                     self.plugin_page(ui);
+                } else if self.flashcards.open {
+                    self.flashcard_page(ui);
                 } else if self.narrow && self.panel_over && self.prefs.developer {
                     self.workspace_panel(ui);
                 } else if on_task {
@@ -289,6 +291,7 @@ impl App {
             .show_separator_line(false)
             .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
             .show(ui, |ui| {
+                self.flashcard_link(ui);
                 self.plugin_link(ui);
                 ui.horizontal(|ui| {
                     let settings = (widgets::atom(Icon::Gear, 15.0), "Settings");
@@ -485,7 +488,7 @@ impl App {
                     if &task.project != project {
                         continue;
                     }
-                    let selected = !self.plugins.open && self.current == Some(index);
+                    let selected = !self.on_page() && self.current == Some(index);
                     match task_row(ui, task, selected, super::drafts::can_delete(task)) {
                         Some(RowClick::Open) => select = Some(index),
                         Some(RowClick::Delete) => delete = Some(index),
@@ -500,7 +503,7 @@ impl App {
         }
         {
             if select.is_some() {
-                self.plugins.open = false;
+                self.leave_pages();
             }
             if let Some(index) = select {
                 self.select_chat(index);

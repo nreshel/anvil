@@ -12,7 +12,8 @@ use anvil_agent::{
 use anvil_llm::Stats;
 use anvil_setup::SWITCH_MODE;
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, FlashcardsCall, MemoryCall, PluginCall, ToolCall,
+    WebCall,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -91,6 +92,13 @@ pub enum About {
         part: String,
         new: bool,
     },
+    /// New flashcards. What's asked about is all of them.
+    Flashcards {
+        /// "Add 5 flashcards to Japanese?"
+        title: String,
+        /// "5 flashcards to Japanese"
+        cards: String,
+    },
     /// Something the assistant would remember about you. What's asked
     /// about is the fact.
     Memory,
@@ -164,6 +172,8 @@ pub struct Thread {
     pub plugins: Vec<String>,
     /// It changed one that was there: the Plugins page reads them again.
     pub plugins_changed: bool,
+    /// It added some: the Flashcards page reads them again.
+    pub flashcards_changed: bool,
     /// Set by a new snapshot: the Changes panel should reload.
     pub changes_stale: bool,
     pub outcome: Option<Outcome>,
@@ -398,6 +408,14 @@ impl Thread {
                             new: change.new,
                         },
                     ),
+                    ToolCall::Flashcards(new) => {
+                        let FlashcardsCall::AddFlashcards { deck, .. } = new;
+                        let about = About::Flashcards {
+                            title: new.question(),
+                            cards: format!("{} to {deck}", new.count()),
+                        };
+                        (new.shown(), about)
+                    }
                     _ => (describe_call(&call), About::Project),
                 };
                 let command = match call {
@@ -437,6 +455,8 @@ impl Thread {
                 }
                 self.plugins_changed |= result.is_ok()
                     && matches!(&call, ToolCall::Plugin(PluginCall::ChangePlugin { .. }));
+                self.flashcards_changed |=
+                    result.is_ok() && matches!(&call, ToolCall::Flashcards(_));
                 if let Some(card) = self.running_card() {
                     match result {
                         Ok(output) => {

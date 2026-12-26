@@ -451,6 +451,7 @@ name = "anvil-gui"
 version = "0.1.0"
 dependencies = [
  "anvil-agent",
+ "anvil-cards",
  "anvil-config",
  "anvil-context",
  "anvil-github",
@@ -469,6 +470,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "ignore",
+ "jiff",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

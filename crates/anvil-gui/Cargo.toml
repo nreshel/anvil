@@ -6,6 +6,8 @@ edition.workspace = true
 
 [dependencies]
 anvil-agent.workspace = true
+# Your flashcards, and when each comes back.
+anvil-cards.workspace = true
 anvil-config.workspace = true
 # The grammars and the definitions behind the editor's outline.
 anvil-context.workspace = true
@@ -28,6 +30,8 @@ eframe.workspace = true
 egui.workspace = true
 # The Changes panel's diffs (already used by the edit tool).
 similar.workspace = true
+# Which day it is where you are, for the flashcards.
+jiff.workspace = true
 # The project's files for the composer's @ suggestions, skipping what git ignores.
 ignore.workspace = true
 # The editor's code colors, with the same parser and grammars as the repo map.

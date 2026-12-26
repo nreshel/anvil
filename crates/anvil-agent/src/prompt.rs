@@ -263,7 +263,7 @@ pub const FLASHCARDS_AT_HAND: &str = "If the user wants flashcards, save them wi
 
 /// In a task that may not change anything.
 pub const NO_FLASHCARDS: &str = "\n- You can't save flashcards in this mode. If the user wants \
-     that, tell them to choose Chat or Agent below the message box and ask again.";
+     that, tell them to choose Agent or Auto below the message box and ask again.";
 
 /// While it makes a plugin, which may be a tutor.
 pub const FLASHCARDS_IN_A_PLUGIN: &str = "\n- Anvil itself keeps flashcards, asks the user about \
@@ -284,7 +284,8 @@ pub const FLASHCARDS_ADDED: &str = "Note: the user has seen the new flashcards, 
 /// After `add_flashcards`.
 pub fn cards_added(deck: &str, words: &[&str]) -> String {
     format!(
-        "Saved in the deck {deck}: {}. The user finds them under Flashcards in the sidebar.",
+        "Saved in the deck {deck}: {}. The user finds them under Flashcards in the sidebar. If \
+         that's all they asked for, stop here: add no more than they wanted.",
         words.join(", ")
     )
 }

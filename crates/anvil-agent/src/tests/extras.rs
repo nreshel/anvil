@@ -1546,7 +1546,11 @@ async fn an_agent_saves_flashcards_but_not_when_it_only_reads() {
         let run = listen(agent, "Make flashcards", requests, yes()).await;
         let may = approval == Approval::Full;
         let system = &run.requests[0].messages[0].content;
-        assert_eq!(system.contains("choose Chat or Agent"), !may, "{system}");
+        assert_eq!(
+            system.contains("can't save flashcards in this mode"),
+            !may,
+            "{system}"
+        );
         assert_eq!(run.told(0).contains("not in a file"), may);
         // Asked about, even where everything else is allowed.
         let asked = run.log.contains(&"approval add_flashcards".to_string());

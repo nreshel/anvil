@@ -343,7 +343,8 @@ pub struct Flashcard {
     pub reading: String,
     /// What it means, in the user's own language, in a few words.
     pub meaning: String,
-    /// A short, simple sentence with the word in it.
+    /// A short, simple sentence with the word in it, in the word's own
+    /// language: a Japanese one for a Japanese word.
     pub example: String,
 }
 

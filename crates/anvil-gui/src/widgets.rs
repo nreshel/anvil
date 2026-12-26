@@ -16,6 +16,8 @@ use crate::thread::Status;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
+    /// Two cards, one behind the other.
+    Cards,
     Plug,
     Plus,
     Minus,
@@ -94,6 +96,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
     };
     match icon {
+        Icon::Cards => {
+            closed(&[(0.1, 0.34), (0.72, 0.34), (0.72, 0.84), (0.1, 0.84)]);
+            line(&[(0.28, 0.16), (0.9, 0.16), (0.9, 0.66)]);
+        }
         Icon::Plug => {
             line(&[(0.37, 0.09), (0.37, 0.33)]);
             line(&[(0.64, 0.09), (0.64, 0.33)]);

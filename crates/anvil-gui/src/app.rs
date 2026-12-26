@@ -14,6 +14,7 @@ mod dialogs;
 mod documents;
 mod drafts;
 mod files;
+mod flashcards;
 mod github;
 mod kept_models;
 mod layout;
@@ -139,6 +140,8 @@ pub struct Prefs {
     pub always: Vec<String>,
     plugins: plugins::Preferences,
     web: web::Preferences,
+    /// A flashcard shows its reading before you turn it.
+    card_readings: bool,
     /// Developer mode: projects, the coding modes, the sandbox and its
     /// changes, files and the terminal, and the settings for them. Off,
     /// Anvil is an everyday assistant, and chats need no folder.
@@ -191,6 +194,7 @@ impl Default for Prefs {
             always: Vec::new(),
             plugins: Default::default(),
             web: Default::default(),
+            card_readings: false,
             developer: false,
             remember: true,
             documents: Vec::new(),
@@ -338,6 +342,7 @@ pub struct App {
     explicit_config: bool,
     project_config: Option<(Config, PathBuf)>,
     plugins: plugins::Manager,
+    flashcards: flashcards::Page,
     /// Open from GitHub, or Send to GitHub.
     github: github::Dialog,
     /// The latest problem, shown above the thread until dismissed.
@@ -506,6 +511,7 @@ impl App {
             explicit_config,
             project_config,
             plugins: plugins::Manager::new(anvil_agent::Store::home()),
+            flashcards: flashcards::Page::new(anvil_agent::Decks::home()),
             github: github::Dialog::Closed,
             error: None,
             models,
@@ -641,7 +647,7 @@ impl App {
     }
 
     fn open_project(&mut self, path: PathBuf) {
-        self.plugins.open = false;
+        self.leave_pages();
         if !path.is_dir() {
             self.error = Some(format!("{} is not a folder", path.display()));
             return;
@@ -718,9 +724,19 @@ impl App {
             let shown = *self.panel_shown() && self.workspace.panel != workspace::Panel::Changes;
             self.workspace.on_new_chat = shown;
         }
-        self.plugins.open = false;
+        self.leave_pages();
         self.current = None;
         self.panel_over = false;
+    }
+
+    /// Plugins or Flashcards is where the chat would be.
+    fn on_page(&self) -> bool {
+        self.plugins.open || self.flashcards.open
+    }
+
+    fn leave_pages(&mut self) {
+        self.plugins.open = false;
+        self.flashcards.open = false;
     }
 
     fn current_task(&mut self) -> Option<&mut Task> {
@@ -968,6 +984,7 @@ impl App {
         let enabled = prefs.plugins.on_in(&project);
         let store = self.plugins.store.clone();
         let new_plugins = store.clone();
+        let decks = self.flashcards.decks.clone();
         let servers = self.servers.clone();
         let source = project.clone();
         let memory = self.memory.clone();
@@ -1035,7 +1052,7 @@ impl App {
             let client = client_for(profile)
                 .map_err(failed)?
                 .with_images(attached.images);
-            let plugins = if enabled.is_empty() {
+            let mut plugins: Vec<anvil_agent::Plugin> = if enabled.is_empty() {
                 Vec::new()
             } else {
                 tokio::task::spawn_blocking(move || {
@@ -1058,9 +1075,28 @@ impl App {
                 project: &source,
                 heard,
             };
+            // Words alone save no flashcard. In Chat the assistant takes it:
+            // like Chat it has none of the project's tools, but it can add
+            // cards.
+            let on_cards = decks
+                .as_ref()
+                .is_some_and(|decks| anvil_agent::is_about_flashcards(&task_text, &context, decks))
+                && !new_plugins.as_ref().is_some_and(|store| {
+                    anvil_agent::is_about_making_a_plugin(&task_text, &context, store)
+                });
+            let cards_in_chat = on_cards && prefs.developer && prefs.mode == Mode::Chat;
+            if cards_in_chat {
+                settings.approval = Approval::Ask;
+                // Chat follows a plugin's skills, not its tools and hooks.
+                for plugin in &mut plugins {
+                    plugin.servers.clear();
+                    plugin.hooks.clear();
+                }
+            }
             let talks = prefs.developer
                 && match prefs.mode {
-                    Mode::Chat => true,
+                    Mode::Chat => !on_cards,
+                    Mode::Auto if on_cards => false,
                     Mode::Auto => {
                         talk::words_will_do(
                             &client,
@@ -1095,10 +1131,11 @@ impl App {
                 .with_web(prefs.web.search())
                 .with_plugins(plugins, prefs.plugins.choices)
                 .with_store(new_plugins)
+                .with_flashcards(decks)
                 .with_running(servers)
                 .with_memory(memory)
                 .with_documents(documents)
-                .as_assistant(!prefs.developer)
+                .as_assistant(!prefs.developer || cards_in_chat)
                 .heard(heard);
             if let Some(sandbox) = with {
                 agent = agent.with_sandbox(sandbox);
@@ -1326,7 +1363,7 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.plugins.modal_open() || self.voice.asking() {
+        if self.plugins.modal_open() || self.flashcards.asking() || self.voice.asking() {
             return;
         }
         let (palette, new_task, panel, file, save, send, escape) = ctx.input_mut(|input| {
@@ -1366,7 +1403,7 @@ impl App {
                 None => Some(Palette::default()),
             };
         }
-        if send && !self.plugins.open && self.palette.is_none() && !self.settings_open {
+        if send && !self.on_page() && self.palette.is_none() && !self.settings_open {
             self.send(ctx, false);
         }
         if escape {
@@ -1377,6 +1414,8 @@ impl App {
                 self.settings_open = false;
             } else if self.plugins.open {
                 self.plugins.open = false;
+            } else if self.flashcards.open {
+                self.flashcards.back();
             } else if self.voice.stop() {
                 // It doesn't listen or read any more.
             } else if !self.leaves_field(ctx) {
@@ -1413,12 +1452,14 @@ impl App {
         let (mut read, mut left, mut ignored) = (Vec::new(), Vec::new(), Vec::new());
         let mut added = Vec::new();
         let mut plugins_changed = false;
+        let mut flashcards_changed = false;
         let mut news = false;
         for (index, task) in self.tasks.iter_mut().enumerate() {
             news |= task.poll(&always, &self.handle);
             let new = task.thread.plugins.drain(..);
             added.extend(new.map(|name| (name, task.project.clone())));
             plugins_changed |= std::mem::take(&mut task.thread.plugins_changed);
+            flashcards_changed |= std::mem::take(&mut task.thread.flashcards_changed);
             let finished = task.review.poll();
             news |= finished.is_some();
             match finished {
@@ -1486,6 +1527,9 @@ impl App {
         if plugins_changed {
             self.plugins.refresh();
         }
+        if flashcards_changed {
+            self.flashcards.refresh();
+        }
         for desk in &mut self.workspace.desks {
             desk.stale |= read.contains(&desk.root);
             desk.poll();
@@ -1530,7 +1574,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
         self.poll_plugins();
-        if self.model_setup.is_none() && !self.plugins.open && !self.plugins.modal_open() {
+        self.poll_flashcards(&ctx);
+        if self.model_setup.is_none() && !self.on_page() && !self.plugins.modal_open() {
             self.accept_drops(&ctx);
         }
         self.window(ui, &ctx);
@@ -1542,6 +1587,7 @@ impl eframe::App for App {
         self.poll_model_news();
         self.tuning_dialog(&ctx);
         self.plugin_dialog(&ctx);
+        self.flashcard_dialog(&ctx);
         self.ask_dialog(&ctx);
         self.model_setup_dialog(&ctx);
         self.github_dialog(&ctx);
