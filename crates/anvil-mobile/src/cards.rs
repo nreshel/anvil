@@ -362,6 +362,7 @@ fn started_verb(tool: &str) -> &'static str {
         "read_plugin" => "Reading plugin",
         "change_plugin" => "Changing plugin",
         "remember" => "Remembering",
+        "add_flashcards" => "Adding",
         "delegate" => "Asking",
         _ => "Using",
     }
@@ -382,6 +383,7 @@ fn failed_verb(call: &ToolCall) -> &'static str {
         ToolCall::Plugin(PluginCall::ReadPlugin { .. }) => "Couldn't read plugin",
         ToolCall::Plugin(PluginCall::ChangePlugin { .. }) => "Couldn't change plugin",
         ToolCall::Memory(_) => "Couldn't remember",
+        ToolCall::Flashcards(_) => "Couldn't add",
         ToolCall::Documents(DocumentsCall::SearchDocuments { .. }) => {
             "Couldn't search your documents for"
         }
@@ -401,6 +403,7 @@ fn wanted(tool: &str) -> &'static str {
         "add_plugin" => "Wants to add plugin",
         "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
+        "add_flashcards" => "Wants to add",
         _ => "Wants to use",
     }
 }

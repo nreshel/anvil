@@ -375,7 +375,8 @@ struct PluginCard: View {
                 shelf.refresh()
             }
         } message: {
-            Text("Its files go from this device. Anything you made with it stays.")
+            Text("Its files go from this device. Anything you made with it stays, your flashcards too: "
+                + "you delete a deck under Flashcards.")
         }
     }
 }

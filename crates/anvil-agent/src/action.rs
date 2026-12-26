@@ -10,7 +10,8 @@
 use std::borrow::Cow;
 
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, ToolCall, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, FlashcardsCall, MemoryCall, PluginCall, ToolCall,
+    WebCall,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -168,6 +169,10 @@ pub fn describe_call(call: &ToolCall) -> String {
             Some(page) if *page > 1 => format!("read_document {file} (from page {page})"),
             _ => format!("read_document {file}"),
         },
+        ToolCall::Flashcards(call) => {
+            let FlashcardsCall::AddFlashcards { deck, .. } = call;
+            format!("add_flashcards {} to {deck}", call.count())
+        }
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("remember \"{fact}\""),
         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => match agent {
             Some(agent) => format!("delegate to {agent}: \"{task}\""),

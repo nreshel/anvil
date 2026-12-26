@@ -406,34 +406,41 @@ fn two_windows_at_once_lose_nothing() {
 }
 
 #[test]
-fn removing_the_tutor_leaves_your_cards() {
+fn deleting_a_deck_leaves_the_others() {
     let desk = desk();
     let today = date(2027, 1, 4);
-    let store = anvil_agent::Store::at(desk.home.path());
-    let tutor = store
-        .add(
-            "Japanese Tutor",
-            "Teaches Japanese.",
-            "Help the user learn.",
-        )
-        .unwrap();
     let id = desk.with(&["水"])[0];
-    let progress = desk.answer(id, Good, today);
-
-    store.remove(&tutor.name).unwrap();
-    assert!(!store.has(&tutor.name));
-    assert_eq!(desk.decks.cards(DECK).unwrap()[0].progress, Some(progress));
-
-    // Only this deletes them, and only this deck.
+    desk.answer(id, Good, today);
     (desk.decks)
         .add("Spanish", vec![card("agua", "", "water")])
         .unwrap();
     desk.decks.remove_deck(DECK).unwrap();
-    let left = desk.decks.decks(today).unwrap();
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].name, "Spanish");
+    assert_eq!(desk.decks.names().unwrap(), ["Spanish"]);
     assert!(matches!(
         desk.decks.cards(DECK),
         Err(CardsError::UnknownDeck(_))
     ));
+}
+
+#[test]
+fn what_adding_comes_to_is_known_before() {
+    let desk = desk();
+    desk.with(&["水"]);
+    let cards = vec![
+        card("水", "", "water"),
+        card(" 火 ", "ひ", "fire"),
+        card("火", "ひ", "fire"),
+    ];
+    let before = fs::read(desk.file()).unwrap();
+    let plan = desk.decks.plan(" japanese ", cards.clone()).unwrap();
+    assert_eq!(plan.deck, DECK);
+    assert_eq!(plan.new, [card("火", "ひ", "fire")]);
+    assert_eq!(plan.already, ["水", "火"]);
+    assert_eq!(fs::read(desk.file()).unwrap(), before);
+    let added = desk.decks.add(DECK, cards).unwrap();
+    assert_eq!(added.cards[0].words, plan.new[0]);
+    assert_eq!(added.already, plan.already);
+    // Nothing new makes no deck.
+    desk.decks.add("Empty", Vec::new()).unwrap();
+    assert_eq!(desk.decks.names().unwrap(), [DECK]);
 }

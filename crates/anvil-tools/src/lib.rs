@@ -34,8 +34,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub use call::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, PluginChange, PluginPart,
-    ToolCall, WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, Flashcard, FlashcardsCall, MemoryCall, PluginCall,
+    PluginChange, PluginPart, ToolCall, WebCall,
 };
 pub use error::ToolError;
 pub use keep_alive::KeepAlive;
@@ -188,6 +188,7 @@ impl Toolbox {
             | ToolCall::Plugin(_)
             | ToolCall::Memory(_)
             | ToolCall::Documents(_)
+            | ToolCall::Flashcards(_)
             | ToolCall::Extra(_)
             | ToolCall::Delegate(_) => Err(ToolError::Rejected(format!(
                 "{} isn't available here",

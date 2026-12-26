@@ -387,6 +387,7 @@ struct ToolRow: View {
         case "read_document": "doc.text"
         case "add_plugin", "server": "powerplug"
         case "remember": "brain"
+        case "add_flashcards": "rectangle.on.rectangle.angled"
         case "skill": "sparkles"
         case "note": "info.circle"
         default: "wrench.and.screwdriver"
@@ -476,6 +477,9 @@ struct ApprovalCard: View {
         let title = question.title
         if title.hasPrefix("Remember") {
             return "brain"
+        }
+        if title.hasPrefix("Add"), title.contains(" flashcard") {
+            return "rectangle.on.rectangle.angled"
         }
         if title.hasPrefix("Add") || title.hasPrefix("Change") {
             return "powerplug"

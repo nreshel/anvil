@@ -168,6 +168,7 @@ egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu", "snapshot"] }
 
 # Our own crates, so members can depend on each other by name.
 anvil-agent = { path = "crates/anvil-agent" }
+anvil-cards = { path = "crates/anvil-cards" }
 anvil-config = { path = "crates/anvil-config" }
 anvil-engine = { path = "crates/anvil-engine" }
 anvil-context = { path = "crates/anvil-context" }

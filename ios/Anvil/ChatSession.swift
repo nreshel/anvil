@@ -670,7 +670,8 @@ final class ChatSession {
             plugins: plugins.options,
             webKey: web ? webKey : nil,
             documents: documents.folders.isEmpty ? nil : documents.library,
-            heard: heard
+            heard: heard,
+            flashcards: Folders.anvil.path
         )
         let stop = Stop()
         stopper = stop
@@ -734,7 +735,8 @@ final class ChatSession {
             auto: mode == .auto,
             webKey: web ? webKey : nil,
             maxSteps: UInt32(max(steps, 1)),
-            heard: heard
+            heard: heard,
+            flashcards: Folders.anvil.path
         )
         let stop = Stop()
         stopper = stop

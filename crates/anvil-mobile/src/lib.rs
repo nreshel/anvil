@@ -35,6 +35,7 @@ uniffi::setup_scaffolding!();
 mod cards;
 mod documents;
 mod easing;
+mod flashcards;
 mod github;
 mod measure;
 mod plugins;
@@ -45,6 +46,11 @@ use cards::Cards;
 pub use cards::{Card, CardState};
 pub use documents::{DocumentProblem, Documents, DocumentsReading, DocumentsStatus};
 pub use easing::{Easing, Heat, easing};
+pub use flashcards::{
+    Day, Flashcard, FlashcardDeck, FlashcardGrade, FlashcardWords, answer_flashcard,
+    delete_flashcard, edit_flashcard, flashcard_decks, flashcards, flashcards_to_do,
+    remove_flashcard_deck, set_new_flashcards,
+};
 pub use github::{
     ChangedFile, FileChange, GitHubOrigin, github_branch_for, github_changes, github_has_token,
     github_name, github_open, github_origin, github_send,
@@ -431,6 +437,10 @@ pub struct ReplyOptions {
     /// way you'd talk.
     #[uniffi(default = false)]
     pub heard: bool,
+    /// The folder your flashcards are in: asked for some, it adds them, once
+    /// you say yes (`ReplyListener::ask`). None: it can't.
+    #[uniffi(default = None)]
+    pub flashcards: Option<String>,
 }
 
 /// How to work in a project (`Model::work`), as Developer mode on a computer.
@@ -464,6 +474,10 @@ pub struct WorkOptions {
     /// in words is short then; work is told of as always.
     #[uniffi(default = false)]
     pub heard: bool,
+    /// The folder your flashcards are in, as in `ReplyOptions`. With `edits`:
+    /// Ask adds none.
+    #[uniffi(default = None)]
+    pub flashcards: Option<String>,
 }
 
 /// A file the agent changed: what was in it before.
@@ -778,7 +792,8 @@ impl Model {
         let home = options
             .memory
             .clone()
-            .or_else(|| plugins.map(|on| on.folder.clone()));
+            .or_else(|| plugins.map(|on| on.folder.clone()))
+            .or_else(|| options.flashcards.clone());
         let home = home.map(PathBuf::from).or_else(|| {
             let documents = options.documents.as_ref();
             documents
@@ -1080,6 +1095,7 @@ async fn assist<B: Backend + Sync>(
         .with_documents(documents)
         .with_plugins(plugins, choices)
         .with_store(store)
+        .with_flashcards(decks(options.flashcards.as_ref()))
         .with_web(
             options
                 .web
@@ -1154,6 +1170,11 @@ async fn assist<B: Backend + Sync>(
     }))
 }
 
+/// Your flashcards, in the folder of the options.
+fn decks(folder: Option<&String>) -> Option<anvil_agent::Decks> {
+    folder.map(|folder| anvil_agent::Decks::at(Path::new(folder)))
+}
+
 /// Whether Auto can answer `task` in words, as the desktop asks: one short
 /// question to the model. Anything going wrong means no: the agent can do
 /// all that words can.
@@ -1164,6 +1185,7 @@ async fn words_will_do<B: Backend + Sync>(
     conversation: &[ChatMessage],
     plugins: &[anvil_agent::Plugin],
     store: Option<&anvil_agent::Store>,
+    decks: Option<&anvil_agent::Decks>,
     settings: &anvil_agent::Settings,
     folder: &Path,
     cancel: &CancellationToken,
@@ -1171,6 +1193,7 @@ async fn words_will_do<B: Backend + Sync>(
     let earlier = earlier(conversation);
     if anvil_agent::needs_tools_anyway(task, folder)
         || store.is_some_and(|store| anvil_agent::is_about_making_a_plugin(task, &earlier, store))
+        || decks.is_some_and(|decks| anvil_agent::is_about_flashcards(task, &earlier, decks))
     {
         return false;
     }
@@ -1283,6 +1306,7 @@ async fn work<B: Backend + Sync>(
         Approval::ReadOnly
     };
     let (plugins, choices, store) = plugins::chosen(options.plugins.as_ref());
+    let decks = decks(options.flashcards.as_ref());
     if options.auto
         && words_will_do(
             engine,
@@ -1290,6 +1314,7 @@ async fn work<B: Backend + Sync>(
             conversation,
             &plugins,
             store.as_ref(),
+            decks.as_ref(),
             &settings,
             folder,
             cancel,
@@ -1317,6 +1342,7 @@ async fn work<B: Backend + Sync>(
         .with_plugins(plugins, choices)
         // In Ask it can only say which mode adds one.
         .with_store(store)
+        .with_flashcards(decks)
         .with_web(
             options
                 .web
@@ -1502,6 +1528,7 @@ fn asked(call: &ToolCall) -> Option<(String, String)> {
         ToolCall::Plugin(plugin @ PluginCall::ChangePlugin { change, .. }) => {
             return Some((plugin.question(), change.shown.clone()));
         }
+        ToolCall::Flashcards(call) => return Some((call.question(), call.shown())),
         // What a plugin's tool does is up to its server: it asks each time.
         ToolCall::Extra(call) => {
             let given = serde_json::to_string_pretty(&call.arguments).unwrap_or_default();
@@ -1890,6 +1917,7 @@ mod tests {
             web_key: None,
             documents: None,
             heard: false,
+            flashcards: None,
         };
         let reply = model
             .reply(
@@ -1952,6 +1980,7 @@ mod tests {
             web_key: None,
             documents: None,
             heard: false,
+            flashcards: None,
         };
         let listener = Box::new(Arc::new(Heard::default()));
         let reply = model.reply(vec![question], options, listener, Stop::new());
@@ -2761,6 +2790,241 @@ mod tests {
         );
     }
 
+    /// A chat about flashcards: what the assistant (or Agent) asked, the cards
+    /// it showed, and what's in the decks after.
+    fn adding_flashcards(yes: bool, script: Vec<&'static str>) -> (Vec<String>, Vec<Flashcard>) {
+        let home = tempfile::tempdir().unwrap();
+        let folder: String = home.path().to_string_lossy().into();
+        let asked = Arc::new(Asked(std::sync::Mutex::default(), yes, Shown::default()));
+        let options = ReplyOptions {
+            flashcards: Some(folder.clone()),
+            ..ReplyOptions::default()
+        };
+        let conversation = vec![ChatMessage {
+            role: Role::User,
+            text: "Make flashcards for water and to eat in Japanese.".into(),
+            pictures: Vec::new(),
+        }];
+        let answered = runtime().unwrap().block_on(assist(
+            &Script(std::sync::Mutex::new(script)),
+            16384,
+            conversation,
+            &options,
+            home.path(),
+            &asked,
+            &CancellationToken::new(),
+        ));
+        answered.unwrap().unwrap();
+        let mut told = asked.0.lock().unwrap().clone();
+        told.extend(asked.2.lines());
+        let cards = flashcards(folder, "Japanese".into(), MONDAY);
+        (told, cards.unwrap_or_default())
+    }
+
+    const MONDAY: Day = Day {
+        year: 2027,
+        month: 1,
+        day: 4,
+    };
+
+    const TWO_CARDS: &str = r#"{"tool": "add_flashcards", "deck": "Japanese", "cards": [
+        {"word": "水", "reading": "みず", "meaning": "water", "example": "水をください。"},
+        {"word": "食べる", "reading": "たべる", "meaning": "to eat", "example": ""}]}"#;
+
+    #[test]
+    fn flashcards_are_added_from_the_chat_once_you_agree() {
+        let script = || vec![TWO_CARDS, r#"{"tool": "answer"}"#, "They're in Flashcards."];
+        let (told, cards) = adding_flashcards(true, script());
+        assert_eq!(
+            told,
+            [
+                "Add 2 flashcards to Japanese? 水 (みず): water\n水をください。\n\n\
+                 食べる (たべる): to eat",
+                "Done Added 2 flashcards to Japanese",
+            ]
+        );
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0].words.reading, "みず");
+        assert_eq!(
+            (cards[0].comes_back, &*cards[0].waits),
+            (None, &[0, 1, 1, 3][..])
+        );
+
+        let (told, cards) = adding_flashcards(false, script());
+        assert_eq!(told[1], "Failed Wants to add 2 flashcards to Japanese");
+        assert!(cards.is_empty());
+    }
+
+    #[test]
+    fn auto_adds_flashcards_with_its_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let folder: String = home.path().to_string_lossy().into();
+        // No question first whether words will do: they can't save a card.
+        let model = Overheard(
+            std::sync::Mutex::default(),
+            Script(std::sync::Mutex::new(vec![
+                r#"{"steps": ["add the cards"]}"#,
+                TWO_CARDS,
+                r#"{"tool": "done", "summary": "added two"}"#,
+                "Two cards are waiting for you.",
+            ])),
+        );
+        let options = WorkOptions {
+            edits: true,
+            auto: true,
+            flashcards: Some(folder.clone()),
+            ..WorkOptions::default()
+        };
+        let steps = Arc::new(Steps::default());
+        let (work, _) = runtime()
+            .unwrap()
+            .block_on(work(
+                &model,
+                32768,
+                project.path(),
+                "Make flashcards for water and to eat".into(),
+                &[],
+                &options,
+                &steps,
+                &CancellationToken::new(),
+            ))
+            .unwrap();
+        assert_eq!(work.summary, "Two cards are waiting for you.");
+        assert!(work.changes.is_empty());
+        let first = model.0.lock().unwrap()[0].clone();
+        assert!(first.contains("not in a file"), "{first}");
+        let decks = flashcard_decks(folder, MONDAY).unwrap();
+        assert_eq!((decks[0].cards, decks[0].today), (2, 2));
+    }
+
+    #[test]
+    fn a_card_is_answered_and_removing_the_tutor_leaves_it() {
+        let home = tempfile::tempdir().unwrap();
+        let folder: String = home.path().to_string_lossy().into();
+        let words = |word: &str| anvil_cards::Words {
+            word: word.into(),
+            meaning: "a word".into(),
+            ..Default::default()
+        };
+        let store = anvil_agent::Decks::at(home.path());
+        store
+            .add("Japanese", vec![words("水"), words("火")])
+            .unwrap();
+        let tutor = make_plugin(
+            folder.clone(),
+            "Japanese Tutor".into(),
+            "Teaches Japanese.".into(),
+            "Reply in Japanese.".into(),
+        )
+        .unwrap();
+
+        let deck = || "Japanese".to_string();
+        let first = flashcards_to_do(folder.clone(), deck(), MONDAY).unwrap()[0].clone();
+        let again = |grade| answer_flashcard(folder.clone(), first.id, grade, MONDAY);
+        assert_eq!(again(FlashcardGrade::Again).unwrap().comes_back, Some(0));
+        let good = again(FlashcardGrade::Good).unwrap();
+        assert_eq!(
+            (good.comes_back, &*good.waits),
+            (Some(1), &[0, 2, 3, 4][..])
+        );
+        // Not due any more.
+        assert!(again(FlashcardGrade::Good).is_err());
+
+        remove_plugin(folder.clone(), tutor.name).unwrap();
+        assert!(plugins(folder.clone()).is_empty());
+        let words = FlashcardWords {
+            word: "水".into(),
+            reading: "みず".into(),
+            meaning: "water".into(),
+            example: String::new(),
+        };
+        edit_flashcard(folder.clone(), first.id, words.clone()).unwrap();
+        set_new_flashcards(folder.clone(), deck(), 0).unwrap();
+        let tuesday = Day { day: 5, ..MONDAY };
+        let left = flashcards_to_do(folder.clone(), deck(), tuesday).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!((&left[0].words, left[0].comes_back), (&words, Some(0)));
+
+        delete_flashcard(folder.clone(), first.id).unwrap();
+        assert_eq!(flashcard_decks(folder.clone(), MONDAY).unwrap()[0].cards, 1);
+        remove_flashcard_deck(folder.clone(), deck()).unwrap();
+        assert!(flashcard_decks(folder.clone(), MONDAY).unwrap().is_empty());
+        let never = Day {
+            month: 13,
+            ..MONDAY
+        };
+        assert!(flashcard_decks(folder, never).is_err());
+    }
+
+    /// With a real model, in Chat and as Auto: ANVIL_TEST_MODEL.
+    /// ANVIL_TEST_TASK is what you say.
+    #[test]
+    #[ignore = "runs a model for minutes: set ANVIL_TEST_MODEL to a GGUF file"]
+    fn a_real_model_adds_flashcards() {
+        let Ok(path) = std::env::var("ANVIL_TEST_MODEL") else {
+            return;
+        };
+        let task = std::env::var("ANVIL_TEST_TASK")
+            .unwrap_or_else(|_| "Make 5 flashcards with Japanese food words for my trip.".into());
+        let settings = LoadSettings {
+            context: 16384,
+            cache_bits: 8,
+        };
+        let model = Model::load(path, settings).unwrap();
+        for auto in [false, true] {
+            let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let folder: String = home.path().to_string_lossy().into();
+            let on = Some(PluginsOn {
+                folder: folder.clone(),
+                names: Vec::new(),
+                adding: true,
+            });
+            if auto {
+                let options = WorkOptions {
+                    thinking: Some("off".into()),
+                    edits: true,
+                    auto: true,
+                    plugins: on,
+                    flashcards: Some(folder.clone()),
+                    ..WorkOptions::default()
+                };
+                let steps = Arc::new(Steps::default());
+                let place = project.path().to_string_lossy().into();
+                let heard = Box::new(Arc::clone(&steps));
+                let work = model.work(place, task.clone(), Vec::new(), options, heard, Stop::new());
+                let work = work.unwrap();
+                println!("AUTO {:#?}\n{:#?}\n{work:#?}", steps.0, steps.1.lines());
+                assert!(work.changes.is_empty(), "it made files instead");
+            } else {
+                let options = ReplyOptions {
+                    thinking: Some("off".into()),
+                    max_tokens: Some(2048),
+                    memory: Some(folder.clone()),
+                    plugins: on,
+                    flashcards: Some(folder.clone()),
+                    ..ReplyOptions::default()
+                };
+                let asked = Arc::new(Asked(Default::default(), true, Shown::default()));
+                let conversation = vec![ChatMessage {
+                    role: Role::User,
+                    text: task.clone(),
+                    pictures: Vec::new(),
+                }];
+                let heard = Box::new(Arc::clone(&asked));
+                let reply = model.reply(conversation, options, heard, Stop::new());
+                let reply = reply.unwrap();
+                println!("CHAT {:#?}\n{:#?}\n{reply:#?}", asked.0, asked.2.lines());
+            }
+            let decks = flashcard_decks(folder.clone(), MONDAY).unwrap();
+            println!("{decks:#?}");
+            assert_eq!(decks.len(), 1, "{decks:?}");
+            for card in flashcards(folder, decks[0].name.clone(), MONDAY).unwrap() {
+                println!("{:?}", card.words);
+            }
+        }
+    }
+
     #[test]
     fn a_change_in_a_plugin_is_asked_about_as_what_differs() {
         let change = |new| {
@@ -2964,6 +3228,7 @@ mod tests {
             web_key: None,
             documents: None,
             heard: false,
+            flashcards: None,
         };
         let heard = Box::new(Arc::new(Heard::default()));
         let reply = model
@@ -3024,6 +3289,7 @@ mod tests {
             web_key: None,
             documents: None,
             heard: false,
+            flashcards: None,
         };
         let stop = Stop::new();
         let impatient = Arc::new(Impatient {

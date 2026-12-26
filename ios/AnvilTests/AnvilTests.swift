@@ -293,6 +293,113 @@ final class AnvilTests: XCTestCase {
         XCTAssertFalse(ChatSession.allowed(ChatSession.toolQuestion, "Read wiki from deepwiki"))
     }
 
+    /// Review dates count the days where you are, in any calendar iOS shows.
+    func testTodayIsTheDayWhereYouAre() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2027-01-15T02:00:00Z"))
+        let chicago = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        XCTAssertEqual(Day.today(now, in: chicago), Day(year: 2027, month: 1, day: 14))
+        XCTAssertEqual(Day.today(now, in: tokyo), Day(year: 2027, month: 1, day: 15))
+    }
+
+    /// The file as Anvil writes it, with two cards you haven't seen.
+    private func flashcardFolder() throws -> URL {
+        let home = try folder()
+        let file = """
+            {"latest": 2, "decks": [{"name": "Japanese", "new_a_day": 10, "cards": [
+              {"id": 1, "words": {"word": "駅", "reading": "えき", "meaning": "station",
+                "example": "駅はどこですか。"}},
+              {"id": 2, "words": {"word": "水", "reading": "みず", "meaning": "water", "example": ""}}
+            ]}]}
+            """
+        try file.write(to: home.appendingPathComponent("flashcards.json"), atomically: true, encoding: .utf8)
+        return home
+    }
+
+    @MainActor
+    func testFlashcardsAreReviewedAndCorrected() throws {
+        let home = try flashcardFolder()
+        let shelf = FlashcardShelf(folder: home.path)
+        shelf.refresh()
+        XCTAssertEqual(shelf.today, 2)
+        let first = try XCTUnwrap(shelf.toDo(in: "Japanese").first)
+        XCTAssertEqual(first.words.word, "駅")
+        XCTAssertEqual(first.waits.map(FlashcardShelf.wait), ["today", "1 day", "1 day", "3 days"])
+
+        // One you didn't know comes round again, after the other.
+        shelf.answer(first, .again)
+        XCTAssertEqual(shelf.toDo(in: "Japanese").map(\.words.word), ["水", "駅"])
+        shelf.answer(first, .good)
+        XCTAssertEqual(shelf.today, 1)
+        // A second tap changes nothing, and says so.
+        shelf.answer(first, .easy)
+        XCTAssertNotNil(shelf.problem)
+        shelf.problem = nil
+
+        var words = first.words
+        words.meaning = "train station"
+        XCTAssertNil(shelf.edit(first, to: words))
+        words.meaning = " "
+        XCTAssertNotNil(shelf.edit(first, to: words))
+        // Another Anvil finds it all in the file.
+        let again = FlashcardShelf(folder: home.path)
+        let kept = try XCTUnwrap(again.cards(of: "Japanese").first)
+        XCTAssertEqual(kept.words.meaning, "train station")
+        XCTAssertEqual(kept.comesBack, 1)
+        XCTAssertEqual([nil, 0, 1, 3].map(FlashcardShelf.when), ["New", "Today", "Tomorrow", "In 3 days"])
+
+        shelf.setNew(0, in: "Japanese")
+        XCTAssertEqual(shelf.today, 0)
+        shelf.delete(kept)
+        XCTAssertEqual(shelf.deck("Japanese")?.cards, 1)
+        shelf.remove("Japanese")
+        XCTAssertTrue(shelf.decks.isEmpty)
+        XCTAssertNil(shelf.problem)
+    }
+
+    /// Your progress is worth more than a clean start.
+    @MainActor
+    func testADamagedFlashcardFileIsLeftAlone() throws {
+        let home = try flashcardFolder()
+        let file = home.appendingPathComponent("flashcards.json")
+        try "{\"latest\": 2, \"decks\"".write(to: file, atomically: true, encoding: .utf8)
+        let shelf = FlashcardShelf(folder: home.path)
+        shelf.refresh()
+        XCTAssertTrue(shelf.decks.isEmpty)
+        XCTAssertEqual(shelf.unreadable?.contains("damaged"), true)
+        shelf.remove("Japanese")
+        XCTAssertNotNil(shelf.problem)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "{\"latest\": 2, \"decks\"")
+    }
+
+    /// The screens lay themselves out, and Japanese has a Japanese font.
+    @MainActor
+    func testTheFlashcardScreensAreDrawn() throws {
+        let shelf = FlashcardShelf(folder: try flashcardFolder().path)
+        shelf.refresh()
+        let card = try XCTUnwrap(shelf.cards(of: "Japanese").first)
+        XCTAssertTrue(card.words.isJapanese)
+        XCTAssertFalse(FlashcardWords(word: "agua", reading: "", meaning: "water", example: "").isJapanese)
+        XCTAssertNotNil(UIFont(name: "HiraginoSans-W3", size: 17))
+        XCTAssertNotNil(UIFont(name: "HiraginoSans-W6", size: 17))
+        let screens: [AnyView] = [
+            AnyView(FlashcardsView(shelf: shelf)),
+            AnyView(NavigationStack { FlashcardDeckView(shelf: shelf, name: "Japanese") }),
+            AnyView(NavigationStack { FlashcardReview(shelf: shelf, name: "Japanese") }),
+            AnyView(EditFlashcard(shelf: shelf, card: card)),
+        ]
+        for screen in screens {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+            window.rootViewController = UIHostingController(rootView: screen)
+            window.isHidden = false
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: .now + 0.2)
+            XCTAssertEqual(window.rootViewController?.view.bounds.width, 393)
+            window.isHidden = true
+        }
+        XCTAssertNil(shelf.problem)
+    }
+
     /// A model file of yours comes into Anvil's models; anything else doesn't.
     func testAModelFileOfYoursIsCopiedIn() throws {
         let (from, models) = (try folder(), try folder())

@@ -21,6 +21,7 @@ mod diagnostics;
 mod documents;
 mod event;
 mod extras;
+mod flashcards;
 pub mod helpers;
 mod lookup;
 mod memory;
@@ -36,6 +37,8 @@ mod tests;
 
 pub use action::{Action, Finish, Plan, arguments, describe, describe_call};
 pub use agent::{Agent, AgentError, Approval, Events, Router, Settings};
+/// Re-exported: the user's flashcards, for `Agent::with_flashcards`.
+pub use anvil_cards::Decks;
 /// Re-exported: callers fill it in `Settings` without naming anvil-context.
 pub use anvil_context::MapSettings;
 /// Re-exported: the user's documents, for `Agent::with_documents`.
@@ -47,6 +50,7 @@ pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};
 pub use event::{AgentEvent, ModelNews, Outcome, ServerNews};
 pub use extras::is_about_making_a_plugin;
+pub use flashcards::is_about_flashcards;
 pub use lookup::look_up;
 pub use memory::Memory;
 pub use plugins::{

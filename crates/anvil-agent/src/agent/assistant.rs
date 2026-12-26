@@ -17,8 +17,9 @@ use crate::prompt;
 
 /// Tools used for one answer, at most.
 pub(crate) const MOST: u32 = 4;
-/// The same when it may write plugins: a bundle takes a call for each part.
-const MOST_WITH_PLUGINS: u32 = 10;
+/// The same when it may write plugins or flashcards: a bundle takes a call for
+/// each part, and many cards more than one.
+const MOST_TO_WRITE: u32 = 10;
 /// Room a tool's result needs, in tokens.
 const RESULT: usize = 3000;
 
@@ -86,8 +87,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
 
         let schema = |error: anvil_llm::StructuredError| AgentError::Schema(error.to_string());
         let form = self.extras.choice_form().map_err(schema)?;
-        let most = if self.extras.adds_plugins() {
-            MOST_WITH_PLUGINS
+        let most = if self.extras.adds_plugins() || self.extras.adds_flashcards() {
+            MOST_TO_WRITE
         } else {
             MOST
         };
@@ -153,6 +154,9 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         }
         if self.extras.left_plugins_alone() {
             add(&mut request, prompt::NO_PLUGIN_CHANGED);
+        }
+        if self.extras.left_flashcards_alone() {
+            add(&mut request, prompt::NO_FLASHCARD_ADDED);
         }
         let number = u32::try_from(used.len()).unwrap_or(most) + 1;
         self.reply(&request, number, events, cancel).await

@@ -240,6 +240,66 @@ pub const NO_PLUGIN_CHANGED: &str = "Note: no plugin was added or changed in thi
 pub const NO_PLUGIN_MADE: &str = "\n\nNote: no plugin was added to Anvil or changed there in this \
      task. If the user asked for that, say it isn't done yet and why. A file you made isn't one.";
 
+/// The user's flashcards, as a tool. `decks`: the ones there are.
+pub fn flashcards(decks: &[String]) -> String {
+    let there = match decks {
+        [] => "none yet".to_string(),
+        some => some.join(", "),
+    };
+    format!(
+        "\n- add_flashcards saves flashcards for the user, 20 at most in a call. Use it when they \
+         ask for cards, or a skill says to save words. Only words you're sure of: they learn what \
+         you write. A reading is in the word's own script: for Japanese in hiragana or katakana, \
+         never in Latin letters. Anvil asks the user first, shows the cards on its Flashcards \
+         screen, in the sidebar, and works out itself when each one comes back: never make up \
+         dates or scores. Decks there are: {there}."
+    )
+}
+
+/// Right before a task about flashcards, for an agent with a project: there,
+/// a small model would write them to a file.
+pub const FLASHCARDS_AT_HAND: &str = "If the user wants flashcards, save them with add_flashcards, \
+     not in a file: Anvil shows only those. Your plan is then add_flashcards, and done.\n\n";
+
+/// In a task that may not change anything.
+pub const NO_FLASHCARDS: &str = "\n- You can't save flashcards in this mode. If the user wants \
+     that, tell them to choose Chat or Agent below the message box and ask again.";
+
+/// While it makes a plugin, which may be a tutor.
+pub const FLASHCARDS_IN_A_PLUGIN: &str = "\n- Anvil itself keeps flashcards, asks the user about \
+     them on its Flashcards screen, and works out when each one comes back. So a skill that \
+     teaches words says to save them with add_flashcards, once the user wants them, and never \
+     keeps scores or dates itself.";
+
+/// Before the answer to a message about flashcards, if none was added.
+pub const NO_FLASHCARD_ADDED: &str = "Note: no flashcard was saved in this answer. If the user \
+     asked for some, say they aren't saved yet and why. Never say they were.";
+
+/// After `add_flashcards`.
+pub fn cards_added(deck: &str, words: &[&str]) -> String {
+    format!(
+        "Saved in the deck {deck}: {}. The user finds them under Flashcards in the sidebar.",
+        words.join(", ")
+    )
+}
+
+/// The deck has all of them.
+pub fn cards_there(deck: &str, words: &[String]) -> String {
+    format!(
+        "The deck {deck} has these already: {}. Nothing was added. If the user wants more cards, \
+         choose other words.",
+        words.join(", ")
+    )
+}
+
+/// A Japanese word's reading in Latin letters.
+pub fn latin_reading(word: &str, reading: &str) -> String {
+    format!(
+        "The reading of {word} is in Latin letters ({reading}). Write every reading in hiragana \
+         or katakana, and add the cards again."
+    )
+}
+
 /// The model wants to add one that's there.
 pub fn plugin_there(name: &str, missing: &[String]) -> String {
     format!(

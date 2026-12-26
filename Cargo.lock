@@ -304,6 +304,7 @@ dependencies = [
 name = "anvil-agent"
 version = "0.1.0"
 dependencies = [
+ "anvil-cards",
  "anvil-context",
  "anvil-docs",
  "anvil-llm",
@@ -330,7 +331,6 @@ dependencies = [
 name = "anvil-cards"
 version = "0.1.0"
 dependencies = [
- "anvil-agent",
  "jiff",
  "serde",
  "serde_json",
@@ -524,6 +524,7 @@ name = "anvil-mobile"
 version = "0.1.0"
 dependencies = [
  "anvil-agent",
+ "anvil-cards",
  "anvil-engine",
  "anvil-github",
  "anvil-llm",

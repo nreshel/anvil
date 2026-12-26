@@ -15,7 +15,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use jiff::civil::Date;
+pub use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
@@ -111,6 +111,17 @@ pub struct Deck {
     pub new_a_day: u32,
 }
 
+/// What adding cards would come to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// The deck they go in, by the name it has if it's there.
+    pub deck: String,
+    /// The new ones, tidied up.
+    pub new: Vec<Words>,
+    /// Words the deck has already, or that came twice.
+    pub already: Vec<String>,
+}
+
 /// What became of the cards you added.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Added {
@@ -193,6 +204,35 @@ impl KeptDeck {
 }
 
 impl Kept {
+    /// What adding `cards` to the deck `name` comes to, or why they can't be
+    /// added: all of them or none.
+    fn plan(&self, name: &str, cards: Vec<Words>) -> Result<Plan, CardsError> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() || name.chars().count() > 60 {
+            return Err(CardsError::Name);
+        }
+        let deck = self.decks.iter().find(|deck| same_name(deck, &name));
+        let mut plan = Plan {
+            deck: deck.map_or(name, |deck| deck.name.clone()),
+            ..Plan::default()
+        };
+        let there = deck.map_or(&[][..], |deck| &deck.cards);
+        for words in cards {
+            let words = words.tidy()?;
+            let mut known = there.iter().map(|card| &card.words).chain(&plan.new);
+            if known.any(|other| other.same(&words)) {
+                plan.already.push(words.word);
+            } else {
+                plan.new.push(words);
+            }
+        }
+        let all: usize = self.decks.iter().map(|deck| deck.cards.len()).sum();
+        if all + plan.new.len() > MOST {
+            return Err(CardsError::Full);
+        }
+        Ok(plan)
+    }
+
     fn deck(&mut self, name: &str) -> Result<&mut KeptDeck, CardsError> {
         let name = name.trim();
         let deck = self.decks.iter_mut().find(|deck| same_name(deck, name));
@@ -296,48 +336,54 @@ impl Decks {
         Ok(deck.to_do(today).into_iter().cloned().collect())
     }
 
+    /// The names of your decks, in the order you made them.
+    pub fn names(&self) -> Result<Vec<String>, CardsError> {
+        let decks = self.read()?.decks;
+        Ok(decks.into_iter().map(|deck| deck.name).collect())
+    }
+
+    /// What [`Decks::add`] would do, to ask about it first.
+    pub fn plan(&self, deck: &str, cards: Vec<Words>) -> Result<Plan, CardsError> {
+        self.read()?.plan(deck, cards)
+    }
+
     /// Adds cards to a deck, which is made if it's new. All of them or, if one
     /// can't be a card, none.
     pub fn add(&self, deck: &str, cards: Vec<Words>) -> Result<Added, CardsError> {
-        let name = deck.split_whitespace().collect::<Vec<_>>().join(" ");
-        if name.is_empty() || name.chars().count() > 60 {
-            return Err(CardsError::Name);
-        }
-        let cards = (cards.into_iter())
-            .map(Words::tidy)
-            .collect::<Result<Vec<_>, _>>()?;
-        if cards.is_empty() {
-            return Ok(Added::default());
+        // Nothing new: no empty deck, and the file stays as it is.
+        let plan = self.plan(deck, cards.clone())?;
+        if plan.new.is_empty() {
+            return Ok(Added {
+                cards: Vec::new(),
+                already: plan.already,
+            });
         }
         self.change(|kept| {
-            let mut room = MOST.saturating_sub(kept.decks.iter().map(|d| d.cards.len()).sum());
-            if !kept.decks.iter().any(|deck| same_name(deck, &name)) {
+            let plan = kept.plan(deck, cards)?;
+            if !kept.decks.iter().any(|deck| deck.name == plan.deck) {
                 kept.decks.push(KeptDeck {
-                    name: name.clone(),
+                    name: plan.deck.clone(),
                     new_a_day: NEW_A_DAY,
                     cards: Vec::new(),
                 });
             }
             let mut id = kept.latest;
-            let deck = kept.deck(&name)?;
-            let mut added = Added::default();
-            for words in cards {
-                if deck.cards.iter().any(|card| card.words.same(&words)) {
-                    added.already.push(words.word);
-                    continue;
-                }
-                room = room.checked_sub(1).ok_or(CardsError::Full)?;
+            let deck = kept.deck(&plan.deck)?;
+            let mut cards = Vec::new();
+            for words in plan.new {
                 id = id.checked_add(1).ok_or(CardsError::Full)?;
-                let card = Card {
+                cards.push(Card {
                     id,
                     words,
                     progress: None,
-                };
-                deck.cards.push(card.clone());
-                added.cards.push(card);
+                });
             }
+            deck.cards.extend(cards.iter().cloned());
             kept.latest = id;
-            Ok(added)
+            Ok(Added {
+                cards,
+                already: plan.already,
+            })
         })
     }
 

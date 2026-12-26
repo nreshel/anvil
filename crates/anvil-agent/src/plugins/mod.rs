@@ -264,6 +264,7 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Memory(_) => &["remember"],
         ToolCall::Documents(DocumentsCall::SearchDocuments { .. }) => &["search_documents"],
         ToolCall::Documents(DocumentsCall::ReadDocument { .. }) => &["read_document"],
+        ToolCall::Flashcards(_) => &["add_flashcards"],
         ToolCall::Delegate(_) => &["Task", "Agent", "delegate"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],

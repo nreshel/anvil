@@ -1369,3 +1369,180 @@ async fn without_folders_the_assistant_has_no_documents() {
     assert!(!offered_any(&run));
     assert!(!home.path().join("documents.sqlite").exists());
 }
+
+const CARDS: &str = r#"{"tool": "add_flashcards", "deck": " japanese ", "cards": [
+    {"word": "水", "reading": "みず", "meaning": "water", "example": ""},
+    {"word": "駅", "reading": "えき", "meaning": "station", "example": "駅はどこ？"}]}"#;
+
+/// The assistant with your flashcards in `home`, and `skill` in a plugin
+/// that's on.
+async fn learning(
+    home: &Path,
+    task: &str,
+    conversation: &str,
+    skill: Option<&str>,
+    replies: Vec<ChatResponse>,
+) -> Run {
+    let project = tempfile::tempdir().unwrap();
+    let (script, requests) = script(replies);
+    let store = crate::Store::at(home);
+    let tutor = skill.map(|skill| store.add("tutor", "Teaches words.", skill).unwrap());
+    let agent = Agent::new(script, toolbox(project.path()), settings())
+        .with_plugins(tutor.into_iter().collect(), BTreeMap::new())
+        .with_store(Some(store))
+        .with_flashcards(Some(crate::Decks::at(home)))
+        .with_context(conversation.into(), String::new())
+        .as_assistant(true);
+    listen(agent, task, requests, yes()).await
+}
+
+#[tokio::test]
+async fn the_assistant_saves_flashcards_and_only_new_ones() {
+    let home = tempfile::tempdir().unwrap();
+    let decks = crate::Decks::at(home.path());
+    let card = |word: &str| anvil_cards::Words {
+        word: word.into(),
+        meaning: "a word".into(),
+        ..Default::default()
+    };
+    decks.add("Japanese", vec![card("水")]).unwrap();
+    let replies = vec![
+        says(CARDS),
+        // The same again: there's nothing left to ask about.
+        says(CARDS),
+        says(r#"{"tool": "answer"}"#),
+        says("The station is in."),
+    ];
+    let run = learning(home.path(), "Make flashcards of those", "", None, replies).await;
+    assert_eq!(
+        run.log[..5],
+        [
+            "step 1 add_flashcards",
+            "approval add_flashcards",
+            "result add_flashcards ok",
+            "step 2 add_flashcards",
+            "result add_flashcards error",
+        ]
+    );
+    assert_eq!(offered(&run, 0), ["add_flashcards", "answer"]);
+    let system = &run.requests[0].messages[0].content;
+    assert!(system.contains("Decks there are: Japanese."), "{system}");
+    assert!(run.told(1).contains("Saved in the deck Japanese: 駅."));
+    assert!(run.told(2).contains("has these already: 水, 駅."));
+    assert!(!run.told(3).contains("no flashcard was saved"));
+    let words: Vec<_> = decks.cards("Japanese").unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1].words.example, "駅はどこ？");
+}
+
+#[tokio::test]
+async fn a_reading_in_latin_letters_is_sent_back() {
+    let home = tempfile::tempdir().unwrap();
+    let latin = CARDS.replace("えき", "eki");
+    let replies = vec![
+        says(&latin),
+        says(r#"{"tool": "answer"}"#),
+        says("Not yet."),
+    ];
+    let run = learning(home.path(), "Make flashcards", "", None, replies).await;
+    // You weren't asked, and nothing was saved: it's told both.
+    assert_eq!(run.log[1], "result add_flashcards error");
+    assert!(
+        run.told(1)
+            .contains("The reading of 駅 is in Latin letters (eki)")
+    );
+    assert!(
+        run.told(2)
+            .contains("no flashcard was saved in this answer")
+    );
+    assert!(crate::Decks::at(home.path()).names().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn flashcards_are_offered_where_they_make_sense() {
+    let home = tempfile::tempdir().unwrap();
+    let answer = || vec![says("Fine."), says("Fine."), says("Fine.")];
+    // Another message never hears of them.
+    let run = learning(home.path(), "How are you?", "", None, answer()).await;
+    assert_eq!(run.requests.len(), 1);
+    assert!(!run.requests[0].messages[0].content.contains("flashcard"));
+    // One with a tutor on does, but isn't told that none was saved.
+    let skill = Some("Offer to save new words as flashcards.");
+    let replies = vec![says(r#"{"tool": "answer"}"#), says("Konnichiwa!")];
+    let run = learning(home.path(), "How are you?", "", skill, replies).await;
+    assert_eq!(offered(&run, 0), ["add_flashcards", "answer"]);
+    assert!(!run.told(1).contains("no flashcard"));
+}
+
+#[test]
+fn a_message_is_about_a_plugin_or_about_flashcards() {
+    let home = tempfile::tempdir().unwrap();
+    let decks = crate::Decks::at(home.path());
+    let names = ["japanese-tutor".to_string()];
+    let which =
+        |asked: &str, chat: &str| crate::flashcards::which(asked, chat, &names, Some(&decks));
+    let (neither, plugin, cards) = ((false, false), (true, false), (false, true));
+    let making = "User: Build a tutor bundle with flashcards\n\
+                  Assistant: The plugin has a skill with flashcards. Shall I go on?";
+    let learning = "User: Quiz me\nAssistant: Shall I save these as flashcards?";
+
+    assert_eq!(which("Fix the bug", ""), neither);
+    assert_eq!(which("Build a tutor bundle with flashcards", ""), plugin);
+    assert_eq!(
+        which("Add a flashcards skill to japanese-tutor", ""),
+        plugin
+    );
+    assert_eq!(which("Keep going", making), plugin);
+    assert_eq!(which("Make flashcards of these words", ""), cards);
+    assert_eq!(which("Add 5 flash cards to my Japanese tutor", ""), cards);
+    assert_eq!(which("Yes please", learning), cards);
+    assert_eq!(which("5 more", learning), cards);
+    assert_eq!(which("What does 駅 mean?", learning), neither);
+    // Could be the plugin's part, or cards.
+    assert_eq!(which("Now make the flashcards", making), (true, true));
+    // Without a deck, a deck is something else.
+    assert_eq!(which("Put it in my slide deck", ""), neither);
+    let water = anvil_cards::Words {
+        word: "水".into(),
+        meaning: "water".into(),
+        ..Default::default()
+    };
+    decks.add("Japanese", vec![water]).unwrap();
+    assert_eq!(which("Put 駅 in my Japanese deck", ""), cards);
+}
+
+#[tokio::test]
+async fn an_agent_saves_flashcards_but_not_when_it_only_reads() {
+    for approval in [Approval::Full, Approval::ReadOnly] {
+        let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (script, requests) = script(vec![says(PLAN), says(CARDS), says(DONE), says("Done.")]);
+        let settings = Settings {
+            approval,
+            ..settings()
+        };
+        let agent = Agent::new(script, toolbox(project.path()), settings)
+            .with_store(Some(crate::Store::at(home.path())))
+            .with_flashcards(Some(crate::Decks::at(home.path())));
+        let run = listen(agent, "Make flashcards", requests, yes()).await;
+        let may = approval == Approval::Full;
+        let system = &run.requests[0].messages[0].content;
+        assert_eq!(system.contains("choose Chat or Agent"), !may, "{system}");
+        assert_eq!(run.told(0).contains("not in a file"), may);
+        // Asked about, even where everything else is allowed.
+        let asked = run.log.contains(&"approval add_flashcards".to_string());
+        assert_eq!(asked, may, "{:?}", run.log);
+        let saved = crate::Decks::at(home.path()).names().unwrap();
+        assert_eq!(saved.len(), usize::from(may));
+    }
+}
+
+#[tokio::test]
+async fn a_tutor_being_made_hears_that_anvil_keeps_flashcards() {
+    let home = tempfile::tempdir().unwrap();
+    let task = "Make a plugin that teaches words with flashcards";
+    let replies = vec![says(r#"{"tool": "answer"}"#), says("What language?")];
+    let run = learning(home.path(), task, "", None, replies).await;
+    assert!(!offered(&run, 0).contains(&"add_flashcards".to_string()));
+    let system = &run.requests[0].messages[0].content;
+    assert!(system.contains("Anvil itself keeps flashcards"), "{system}");
+}
