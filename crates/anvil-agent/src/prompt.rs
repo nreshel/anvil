@@ -275,6 +275,12 @@ pub const FLASHCARDS_IN_A_PLUGIN: &str = "\n- Anvil itself keeps flashcards, ask
 pub const NO_FLASHCARD_ADDED: &str = "Note: no flashcard was saved in this answer. If the user \
      asked for some, say they aren't saved yet and why. Never say they were.";
 
+/// Before the answer, once some were: otherwise a small model writes them all
+/// out again, in Latin letters.
+pub const FLASHCARDS_ADDED: &str = "Note: the user has seen the new flashcards, so don't list \
+     them again. Say in a sentence or two what you added, and that they're under Flashcards in \
+     the sidebar.";
+
 /// After `add_flashcards`.
 pub fn cards_added(deck: &str, words: &[&str]) -> String {
     format!(
@@ -292,11 +298,13 @@ pub fn cards_there(deck: &str, words: &[String]) -> String {
     )
 }
 
-/// A Japanese word's reading in Latin letters.
-pub fn latin_reading(word: &str, reading: &str) -> String {
+/// Japanese words whose reading is in Latin letters or kanji, or missing.
+pub fn without_kana(words: &[&str]) -> String {
     format!(
-        "The reading of {word} is in Latin letters ({reading}). Write every reading in hiragana \
-         or katakana, and add the cards again."
+        "Nothing was added: these have no reading in hiragana or katakana: {}. A reading is only \
+         kana, no kanji and no Latin letters, like えき for 駅. Correct them and add all the cards \
+         again.",
+        words.join(", ")
     )
 }
 

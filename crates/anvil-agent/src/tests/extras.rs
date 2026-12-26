@@ -1429,33 +1429,53 @@ async fn the_assistant_saves_flashcards_and_only_new_ones() {
     assert!(system.contains("Decks there are: Japanese."), "{system}");
     assert!(run.told(1).contains("Saved in the deck Japanese: 駅."));
     assert!(run.told(2).contains("has these already: 水, 駅."));
-    assert!(!run.told(3).contains("no flashcard was saved"));
+    assert!(run.told(3).contains("don't list them again"));
     let words: Vec<_> = decks.cards("Japanese").unwrap();
     assert_eq!(words.len(), 2);
     assert_eq!(words[1].words.example, "駅はどこ？");
 }
 
 #[tokio::test]
-async fn a_reading_in_latin_letters_is_sent_back() {
-    let home = tempfile::tempdir().unwrap();
-    let latin = CARDS.replace("えき", "eki");
-    let replies = vec![
-        says(&latin),
-        says(r#"{"tool": "answer"}"#),
-        says("Not yet."),
-    ];
-    let run = learning(home.path(), "Make flashcards", "", None, replies).await;
-    // You weren't asked, and nothing was saved: it's told both.
-    assert_eq!(run.log[1], "result add_flashcards error");
-    assert!(
-        run.told(1)
-            .contains("The reading of 駅 is in Latin letters (eki)")
-    );
-    assert!(
-        run.told(2)
-            .contains("no flashcard was saved in this answer")
-    );
-    assert!(crate::Decks::at(home.path()).names().unwrap().is_empty());
+async fn a_japanese_word_needs_its_reading_in_kana() {
+    // 駅 as "eki", as 駅, and with none.
+    for reading in ["eki", "駅", ""] {
+        let home = tempfile::tempdir().unwrap();
+        let wrong = CARDS.replace("えき", reading);
+        let replies = vec![
+            says(&wrong),
+            says(r#"{"tool": "answer"}"#),
+            says("Not yet."),
+        ];
+        let run = learning(home.path(), "Make flashcards", "", None, replies).await;
+        // You weren't asked, and nothing was saved: it's told both.
+        assert_eq!(run.log[1], "result add_flashcards error");
+        let told = run.told(1);
+        assert!(told.contains("in hiragana or katakana: 駅."), "{told}");
+        assert!(
+            run.told(2)
+                .contains("no flashcard was saved in this answer")
+        );
+        assert!(crate::Decks::at(home.path()).names().unwrap().is_empty());
+    }
+    // Kana alone is its own reading, JR is JR, and Chinese has no kana.
+    let card = |word: &str, reading: &str, example: &str| {
+        format!(
+            r#"{{"word": "{word}", "reading": "{reading}", "meaning": "a word", "example": "{example}"}}"#
+        )
+    };
+    for cards in [
+        [card("すし", "", ""), card("JR", "JR", "JRで行きます。")],
+        [card("水", "shuǐ", "我喝水。"), card("agua", "", "")],
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let call = format!(
+            r#"{{"tool": "add_flashcards", "deck": "Words", "cards": [{}]}}"#,
+            cards.join(",")
+        );
+        let replies = vec![says(&call), says(r#"{"tool": "answer"}"#), says("Saved.")];
+        let run = learning(home.path(), "Make flashcards", "", None, replies).await;
+        assert_eq!(run.log[2], "result add_flashcards ok", "{:?}", run.log);
+    }
 }
 
 #[tokio::test]

@@ -97,8 +97,8 @@ impl Offer {
         if plan.new.is_empty() {
             return Some(prompt::cards_there(deck, already));
         }
-        let latin = plan.new.iter().find(|words| latin_reading(words))?;
-        Some(prompt::latin_reading(&latin.word, &latin.reading))
+        let wrong = without_kana(&plan.new);
+        (!wrong.is_empty()).then(|| prompt::without_kana(&wrong))
     }
 
     pub(crate) fn run(&self, call: &FlashcardsCall) -> Result<ToolOutput, ToolError> {
@@ -120,14 +120,29 @@ impl Offer {
     }
 }
 
-/// たべる written as "taberu": what the user wants to learn to do without.
-/// Only where Japanese is sure, from its kana: a Chinese word has its reading
-/// in Latin letters.
-fn latin_reading(words: &Words) -> bool {
+/// The Japanese words without a reading in kana: たべる written as "taberu",
+/// which the user wants to learn to do without, or 寿司 read as 寿司. Only where
+/// Japanese is sure, from kana on one of the cards: a Chinese word has its
+/// reading in Latin letters.
+fn without_kana(cards: &[Words]) -> Vec<&str> {
     let kana = |text: &str| text.chars().any(|c| ('\u{3041}'..='\u{30ff}').contains(&c));
-    let japanese = kana(&words.word) || kana(&words.example);
-    let latin = words.reading.chars().any(|c| c.is_ascii_alphabetic());
-    japanese && latin && !kana(&words.reading)
+    let kanji =
+        |text: &str| (text.chars()).any(|c| c == '々' || ('\u{3400}'..='\u{9fff}').contains(&c));
+    if !cards
+        .iter()
+        .any(|card| kana(&card.word) || kana(&card.example))
+    {
+        return Vec::new();
+    }
+    let wrong = |card: &&Words| {
+        let latin = card.reading.chars().any(|c| c.is_ascii_alphabetic());
+        // すし needs no reading, and JR may be read as JR.
+        kanji(&card.word) && !kana(&card.reading)
+            || kanji(&card.reading)
+            || kana(&card.word) && latin && !kana(&card.reading)
+    };
+    let wrong = cards.iter().filter(wrong);
+    wrong.map(|card| &*card.word).collect()
 }
 
 fn words(card: &Flashcard) -> Words {

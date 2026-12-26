@@ -155,8 +155,8 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         if self.extras.left_plugins_alone() {
             add(&mut request, prompt::NO_PLUGIN_CHANGED);
         }
-        if self.extras.left_flashcards_alone() {
-            add(&mut request, prompt::NO_FLASHCARD_ADDED);
+        if let Some(note) = self.extras.flashcards_so_far() {
+            add(&mut request, note);
         }
         let number = u32::try_from(used.len()).unwrap_or(most) + 1;
         self.reply(&request, number, events, cancel).await

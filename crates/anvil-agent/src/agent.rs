@@ -1254,9 +1254,9 @@ impl<B: Backend + Clone + Send + Sync> Agent<B> {
         if self.extras.left_plugins_alone() {
             question.push_str(prompt::NO_PLUGIN_MADE);
         }
-        if self.extras.left_flashcards_alone() {
+        if let Some(note) = self.extras.flashcards_so_far() {
             question.push_str("\n\n");
-            question.push_str(prompt::NO_FLASHCARD_ADDED);
+            question.push_str(note);
         }
         let extra = history.count(&self.backend, done).await
             + history.count(&self.backend, &question).await

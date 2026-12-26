@@ -403,11 +403,14 @@ impl Extras {
         }
     }
 
-    /// The user asked for flashcards, and none was added: see
-    /// `left_plugins_alone`.
-    pub(crate) fn left_flashcards_alone(&self) -> bool {
-        self.flashcards.as_ref().is_some_and(|offer| offer.asked)
-            && !self.cards_added.load(Ordering::Relaxed)
+    /// What the model hears about the flashcards before its answer: that it
+    /// saved some, or that the user asked for some and it saved none.
+    pub(crate) fn flashcards_so_far(&self) -> Option<&'static str> {
+        let offer = self.flashcards.as_ref()?;
+        if self.cards_added.load(Ordering::Relaxed) {
+            return Some(prompt::FLASHCARDS_ADDED);
+        }
+        offer.asked.then_some(prompt::NO_FLASHCARD_ADDED)
     }
 
     /// The model may add flashcards in this run.
