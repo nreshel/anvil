@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "built": "2026-12-26",
+ "built": "2026-12-27",
  "sources": [
   {
    "name": "Arena, with style control",
@@ -5072,7 +5072,7 @@
     "ranked": false
    },
    "coding": {
-    "points": 1325,
+    "points": 1326,
     "judges": [],
     "ranked": false
    },
@@ -11313,16 +11313,16 @@
    1231
   ],
   "agentcpmreport": [
-   1221,
+   1220,
    1288
   ],
   "agentlm13b": [
-   1105,
-   1141
+   1106,
+   1142
   ],
   "agentlm70b": [
    1156,
-   1189
+   1190
   ],
   "agentlm7b": [
    1087,
@@ -11337,7 +11337,7 @@
    1438
   ],
   "ahndnforqwen2514b": [
-   1047,
+   1046,
    1118
   ],
   "ahndnforqwen253b": [
@@ -11345,7 +11345,7 @@
    1076
   ],
   "ahndnforqwen257b": [
-   1016,
+   1015,
    1089
   ],
   "ahngdnforqwen2514b": [
@@ -11453,16 +11453,16 @@
    1040
   ],
   "autoglmphone9bmultilingual": [
-   965,
+   964,
    1040
   ],
   "aya101": [
-   1128,
+   1129,
    1168
   ],
   "aya2335b": [
    1178,
-   1219
+   1220
   ],
   "aya238b": [
    1133,
@@ -11509,7 +11509,7 @@
    867
   ],
   "beitbasepatch16224pt22k": [
-   844,
+   845,
    869
   ],
   "beitlargefinetunedade640640": [
@@ -11530,7 +11530,7 @@
   ],
   "bfsproverv27b": [
    1199,
-   1262
+   1263
   ],
   "biomedvlpbiovilt": [
    916,
@@ -11590,7 +11590,7 @@
   ],
   "c4aicommandr082024": [
    1216,
-   1237
+   1238
   ],
   "c4aicommandr7b122024": [
    1202,
@@ -11598,14 +11598,14 @@
   ],
   "c4aicommandr7barabic022025": [
    1187,
-   1239
+   1240
   ],
   "c4aicommandrplus": [
    1202,
    1241
   ],
   "c4aicommandrplus082024": [
-   1248,
+   1249,
    1272
   ],
   "c4aicommandrplus4bit": [
@@ -11617,7 +11617,7 @@
    1204
   ],
   "c4aicommandrv014bit": [
-   1165,
+   1166,
    1205
   ],
   "canary1bflash": [
@@ -11633,11 +11633,11 @@
    1233
   ],
   "caninec": [
-   855,
+   856,
    879
   ],
   "canines": [
-   855,
+   856,
    879
   ],
   "cellgemmae4b": [
@@ -11694,7 +11694,7 @@
   ],
   "codestral22bv01": [
    1166,
-   1208
+   1209
   ],
   "cogagent9b20241220": [
    1190,
@@ -11706,7 +11706,7 @@
   ],
   "cogagentvqahf": [
    1129,
-   1166
+   1167
   ],
   "cogvideox155b": [
    1153,
@@ -11729,7 +11729,7 @@
    1193
   ],
   "cogview3plus3b": [
-   1127,
+   1128,
    1177
   ],
   "cogview46b": [
@@ -11737,7 +11737,7 @@
    1234
   ],
   "cogvlm2llama319b": [
-   1159,
+   1160,
    1202
   ],
   "cogvlm2llama3caption": [
@@ -11745,7 +11745,7 @@
    1217
   ],
   "cogvlm2llama3chinese19b": [
-   1159,
+   1160,
    1202
   ],
   "cogvlm2videollama3": [
@@ -11801,11 +11801,11 @@
    1305
   ],
   "cola2": [
-   1278,
+   1277,
    1354
   ],
   "colipri": [
-   1143,
+   1142,
    1211
   ],
   "commandaplus052026": [
@@ -11814,19 +11814,19 @@
   ],
   "commandaplus052026fp8": [
    1371,
-   1433
+   1434
   ],
   "commandaplus052026w4a4": [
    1371,
-   1433
+   1434
   ],
   "commandareasoning082025": [
-   1334,
+   1335,
    1352
   ],
   "commandatranslate082025": [
    1301,
-   1355
+   1356
   ],
   "commandavision072025": [
    1295,
@@ -11910,7 +11910,7 @@
   ],
   "cosmosreason17b": [
    1197,
-   1251
+   1252
   ],
   "cosmosreason22b": [
    1205,
@@ -11934,7 +11934,7 @@
   ],
   "cudallm8b": [
    1189,
-   1250
+   1251
   ],
   "cvt13": [
    804,
@@ -11974,10 +11974,10 @@
   ],
   "d13bw8a8": [
    1240,
-   1318
+   1317
   ],
   "d1omni2b": [
-   1233,
+   1232,
    1311
   ],
   "d1omni2bmlx8bit": [
@@ -11993,11 +11993,11 @@
    1269
   ],
   "d1omni600mmlx8bit": [
-   1191,
+   1190,
    1270
   ],
   "d1omni600mmlxfp16": [
-   1191,
+   1190,
    1270
   ],
   "datadecidec4150m": [
@@ -12081,99 +12081,99 @@
    1216
   ],
   "dayhoff170mur90hl10000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl12000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl14000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl16000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl18000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl2000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl20000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl22000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl24000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl26000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl28000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl30000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl32000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl34000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl36000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl38000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl4000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl40000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl42000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl44000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl46000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl48000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl6000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff170mur90hl8000": [
-   1145,
+   1144,
    1216
   ],
   "dayhoff3bgrhmc": [
@@ -12213,7 +12213,7 @@
    1173
   ],
   "deepseekcoder67b": [
-   1089,
+   1090,
    1127
   ],
   "deepseekcoder67bbase": [
@@ -12233,15 +12233,15 @@
    1342
   ],
   "deepseekcoderv20724": [
-   1256,
+   1257,
    1299
   ],
   "deepseekcoderv2base": [
    1241,
-   1280
+   1281
   ],
   "deepseekcoderv2lite": [
-   1184,
+   1185,
    1202
   ],
   "deepseekcoderv2litebase": [
@@ -12250,15 +12250,15 @@
   ],
   "deepseekmath7brl": [
    1109,
-   1149
+   1150
   ],
   "deepseekmathv2": [
    1373,
-   1428
+   1429
   ],
   "deepseekmoe16b": [
    1130,
-   1168
+   1169
   ],
   "deepseekmoe16bbase": [
    1130,
@@ -12325,8 +12325,8 @@
    1249
   ],
   "deepseekr1distillqwen15b": [
-   1133,
-   1187
+   1134,
+   1188
   ],
   "deepseekr1distillqwen32b": [
    1222,
@@ -12341,7 +12341,7 @@
    1360
   ],
   "deepseekv2": [
-   1256,
+   1257,
    1270
   ],
   "deepseekv20628": [
@@ -12358,7 +12358,7 @@
   ],
   "deepseekv2lite": [
    1153,
-   1195
+   1196
   ],
   "deepseekv3": [
    1358,
@@ -12374,7 +12374,7 @@
   ],
   "deepseekv31base": [
    1355,
-   1406
+   1407
   ],
   "deepseekv31terminus": [
    1415,
@@ -12382,7 +12382,7 @@
   ],
   "deepseekv31terminusw4afp8": [
    1347,
-   1402
+   1403
   ],
   "deepseekv32": [
    1425,
@@ -12394,7 +12394,7 @@
   ],
   "deepseekv32expbase": [
    1362,
-   1415
+   1416
   ],
   "deepseekv32speciale": [
    1410,
@@ -12413,7 +12413,7 @@
    1502
   ],
   "deepseekv41flash1017singprobe": [
-   1102,
+   1101,
    1185
   ],
   "deepseekv41flash1214": [
@@ -12434,7 +12434,7 @@
   ],
   "deepseekv4flash0731singprobe": [
    1083,
-   1165
+   1164
   ],
   "deepseekv4flashbase": [
    1375,
@@ -12493,16 +12493,16 @@
    1158
   ],
   "dense1b130b": [
-   1216,
+   1215,
    1285
   ],
   "deplot": [
-   953,
+   954,
    989
   ],
   "devstral2123b2512": [
    1322,
-   1379
+   1380
   ],
   "devstralsmall224b2512": [
    1272,
@@ -12521,12 +12521,12 @@
    1321
   ],
   "dflashqwen314bblock7": [
-   1252,
+   1251,
    1321
   ],
   "dflashqwen34bblock7": [
    1223,
-   1295
+   1294
   ],
   "dflashqwen38bblock7": [
    1240,
@@ -12534,7 +12534,7 @@
   ],
   "dialogptsmall": [
    864,
-   887
+   888
   ],
   "diarsortformer4spkv1": [
    1044,
@@ -12554,7 +12554,7 @@
   ],
   "diffusiongemma26ba4b": [
    1325,
-   1376
+   1377
   ],
   "difix": [
    1137,
@@ -12609,7 +12609,7 @@
    1307
   ],
   "eagle3qwen34bttt7": [
-   1213,
+   1212,
    1284
   ],
   "eagle3qwen38bttt7": [
@@ -12617,7 +12617,7 @@
    1299
   ],
   "embeddinggemma2": [
-   1221,
+   1220,
    1295
   ],
   "embeddinggemma300m": [
@@ -12633,7 +12633,7 @@
    1185
   ],
   "embeddinggemmabiomed": [
-   1233,
+   1232,
    1310
   ],
   "emo": [
@@ -12666,7 +12666,7 @@
   ],
   "ernie4521ba3bbasepaddle": [
    1212,
-   1295
+   1296
   ],
   "ernie4521ba3bbasept": [
    1232,
@@ -12689,7 +12689,7 @@
    1336
   ],
   "ernie45300ba47bbasepaddle": [
-   1291,
+   1292,
    1371
   ],
   "ernie45300ba47bbasept": [
@@ -12705,7 +12705,7 @@
    1371
   ],
   "ernie45300ba47bpt": [
-   1325,
+   1326,
    1371
   ],
   "ernie45vl28ba3bbasepaddle": [
@@ -12762,7 +12762,7 @@
   ],
   "ernieimageaes": [
    1242,
-   1337
+   1338
   ],
   "ernieimageturbo": [
    1234,
@@ -12814,11 +12814,11 @@
   ],
   "esfttokentranslationlite": [
    1074,
-   1122
+   1123
   ],
   "esftvanillalite": [
    1162,
-   1206
+   1207
   ],
   "eurus70bsft": [
    1161,
@@ -12834,7 +12834,7 @@
   ],
   "eurusrm7b": [
    1092,
-   1138
+   1139
   ],
   "eurux8x22bkto": [
    1186,
@@ -12861,7 +12861,7 @@
    1192
   ],
   "exaone3524b": [
-   1136,
+   1137,
    1161
   ],
   "exaone3524bawq": [
@@ -12985,11 +12985,11 @@
    1387
   ],
   "finemathablation3plus160b": [
-   1145,
+   1146,
    1198
   ],
   "finemathablation4plus160b": [
-   1145,
+   1146,
    1198
   ],
   "finemathablationfinemath3plus": [
@@ -12997,19 +12997,19 @@
    1197
   ],
   "finemathablationfinemath4plus": [
-   1145,
+   1146,
    1198
   ],
   "finemathablationfinemathinfimath3plus": [
    1145,
-   1196
+   1197
   ],
   "finemathablationfinemathinfimath4plus": [
    1144,
    1196
   ],
   "finemathablationfwedu": [
-   1145,
+   1146,
    1198
   ],
   "finemathablationinfiwebmath": [
@@ -13034,7 +13034,7 @@
   ],
   "finemathllama3b": [
    1149,
-   1201
+   1202
   ],
   "finerich27b": [
    1342,
@@ -13049,7 +13049,7 @@
    1384
   ],
   "flant5base": [
-   918,
+   919,
    949
   ],
   "flant5large": [
@@ -13066,10 +13066,10 @@
   ],
   "flant5xxl": [
    1035,
-   1059
+   1060
   ],
   "flexolmo7x7b1t": [
-   1249,
+   1250,
    1304
   ],
   "flexolmo7x7b1trt": [
@@ -13121,7 +13121,7 @@
    1283
   ],
   "gelabzero4bpreviewsicoevolution": [
-   1261,
+   1260,
    1330
   ],
   "gemma117b": [
@@ -13154,7 +13154,7 @@
   ],
   "gemma312bqatq40unquantized": [
    1207,
-   1260
+   1261
   ],
   "gemma31b": [
    1171,
@@ -13174,7 +13174,7 @@
   ],
   "gemma327bpt": [
    1224,
-   1275
+   1276
   ],
   "gemma34b": [
    1301,
@@ -13186,7 +13186,7 @@
   ],
   "gemma3ne2b": [
    1195,
-   1251
+   1252
   ],
   "gemma3ne4b": [
    1318,
@@ -13274,10 +13274,10 @@
   ],
   "gemma4e2bqatq40unquantized": [
    1253,
-   1320
+   1321
   ],
   "gemma4e2bqatq40unquantizedassistant": [
-   1132,
+   1131,
    1206
   ],
   "gemma4e2bqatw4a16ct": [
@@ -13314,7 +13314,7 @@
   ],
   "gemma4e4bsingprobe": [
    1069,
-   1152
+   1151
   ],
   "gemma7b": [
    1138,
@@ -13325,16 +13325,16 @@
    949
   ],
   "gitlargecoco": [
-   946,
-   978
+   947,
+   979
   ],
   "glm41v9bbase": [
    1217,
-   1273
+   1274
   ],
   "glm41v9bthinking": [
    1217,
-   1273
+   1274
   ],
   "glm432b0414": [
    1237,
@@ -13389,7 +13389,7 @@
    1416
   ],
   "glm46vflash": [
-   1248,
+   1247,
    1309
   ],
   "glm46vfp8": [
@@ -13422,7 +13422,7 @@
   ],
   "glm49b1mhf": [
    1168,
-   1216
+   1217
   ],
   "glm49bhf": [
    1202,
@@ -13489,7 +13489,7 @@
    1513
   ],
   "glm5fp8": [
-   1414,
+   1415,
    1448
   ],
   "glmasrnano2512": [
@@ -13530,7 +13530,7 @@
   ],
   "glmz1rumination32b0414": [
    1238,
-   1290
+   1291
   ],
   "glyph": [
    1239,
@@ -13538,7 +13538,7 @@
   ],
   "gotocr20": [
    1081,
-   1132
+   1133
   ],
   "gotocr20hf": [
    1087,
@@ -13549,7 +13549,7 @@
    1389
   ],
   "gptoss120bsingprobe": [
-   1073,
+   1072,
    1155
   ],
   "gptoss20b": [
@@ -13557,7 +13557,7 @@
    1369
   ],
   "gptoss20bsingprobe": [
-   1073,
+   1072,
    1155
   ],
   "gptosssafeguard120b": [
@@ -13610,14 +13610,14 @@
   ],
   "granite302bbase": [
    1119,
-   1173
+   1174
   ],
   "granite303ba800m": [
-   1132,
+   1133,
    1182
   ],
   "granite303ba800mbase": [
-   1132,
+   1133,
    1182
   ],
   "granite308b": [
@@ -13646,11 +13646,11 @@
   ],
   "granite313ba800m": [
    1138,
-   1195
+   1196
   ],
   "granite313ba800mbase": [
    1127,
-   1195
+   1196
   ],
   "granite318b": [
    1208,
@@ -13701,16 +13701,16 @@
    1213
   ],
   "granite34bcodebase8k": [
-   1171,
+   1172,
    1212
   ],
   "granite3bcode128k": [
    1118,
-   1164
+   1165
   ],
   "granite3bcode2k": [
    1103,
-   1147
+   1148
   ],
   "granite3bcodebase128k": [
    1115,
@@ -13729,7 +13729,7 @@
    1242
   ],
   "granite401bspeech": [
-   1218,
+   1217,
    1284
   ],
   "granite40350m": [
@@ -13797,7 +13797,7 @@
    1366
   ],
   "granite4130bbase": [
-   1302,
+   1301,
    1366
   ],
   "granite4130bfp8": [
@@ -13861,11 +13861,11 @@
    1334
   ],
   "granite423bq4mlx": [
-   1267,
+   1266,
    1338
   ],
   "granite423bq8mlx": [
-   1267,
+   1266,
    1338
   ],
   "granite428b": [
@@ -13921,7 +13921,7 @@
    1348
   ],
   "granitedoclingv22bmlx": [
-   1266,
+   1265,
    1343
   ],
   "granitedoclingv2500m": [
@@ -13958,7 +13958,7 @@
   ],
   "graniteembedding748mvisionr2": [
    1229,
-   1306
+   1305
   ],
   "graniteembedding97mmultilingualr2": [
    1131,
@@ -13994,7 +13994,7 @@
   ],
   "graniteguardian323ba800m": [
    1155,
-   1208
+   1209
   ],
   "graniteguardian325b": [
    1170,
@@ -14037,7 +14037,7 @@
    1252
   ],
   "granitespeech412b": [
-   1227,
+   1226,
    1295
   ],
   "granitespeech412bnar": [
@@ -14061,7 +14061,7 @@
    1276
   ],
   "graniteswash2b": [
-   1239,
+   1238,
    1309
   ],
   "graniteswash3ba600m": [
@@ -14081,7 +14081,7 @@
    1315
   ],
   "graniteswitch418b": [
-   1305,
+   1304,
    1376
   ],
   "graniteswitch418bpreview": [
@@ -14121,7 +14121,7 @@
    901
   ],
   "granitetimeseriesttmr2": [
-   880,
+   879,
    942
   ],
   "granitetimeseriesttmr3": [
@@ -14166,7 +14166,7 @@
   ],
   "guru7b": [
    1171,
-   1230
+   1231
   ],
   "halossafetyreasoner": [
    1310,
@@ -14229,12 +14229,12 @@
    1271
   ],
   "hunyuana13b": [
-   1303,
+   1304,
    1332
   ],
   "hunyuana13bfp8": [
    1279,
-   1332
+   1333
   ],
   "hunyuana13bpretrain": [
    1279,
@@ -14242,11 +14242,11 @@
   ],
   "hunyuanimage30": [
    1297,
-   1353
+   1354
   ],
   "hunyuanimage30distil": [
    1320,
-   1380
+   1381
   ],
   "hunyuanmt7b": [
    1221,
@@ -14282,10 +14282,10 @@
   ],
   "hy3singprobe": [
    1083,
-   1165
+   1164
   ],
   "hy4": [
-   1440,
+   1441,
    1523
   ],
   "hy41flash": [
@@ -14322,7 +14322,7 @@
   ],
   "hy4previewfp8": [
    1430,
-   1493
+   1494
   ],
   "hyembodied05": [
    1239,
@@ -14334,7 +14334,7 @@
   ],
   "hyembodiedapexio10mhy05": [
    1300,
-   1376
+   1375
   ],
   "hyembodiedapexio10mumt5": [
    1275,
@@ -14350,14 +14350,14 @@
   ],
   "hyembodiedapexio10shy05": [
    1290,
-   1367
+   1366
   ],
   "hyembodiedapexio10srynn11": [
    1279,
-   1356
+   1355
   ],
   "hyembodiedapexio10sumt5": [
-   1248,
+   1247,
    1326
   ],
   "hyembodiedrxbrain10": [
@@ -14394,7 +14394,7 @@
   ],
   "hymt230ba3b": [
    1309,
-   1374
+   1375
   ],
   "hymt230ba3bfp8": [
    1311,
@@ -14438,7 +14438,7 @@
   ],
   "infllmv2longsparsebase": [
    1204,
-   1268
+   1269
   ],
   "infllmv2shortdensebase": [
    1204,
@@ -14469,7 +14469,7 @@
    1478
   ],
   "internvideo2clipanomalydetection": [
-   1207,
+   1206,
    1284
   ],
   "invokerrender10": [
@@ -14490,7 +14490,7 @@
   ],
   "jais332bfp8": [
    1312,
-   1385
+   1386
   ],
   "jais332bmlx": [
    1313,
@@ -14509,7 +14509,7 @@
    1455
   ],
   "jais337bfp8": [
-   1254,
+   1253,
    1330
   ],
   "jais337bmlx": [
@@ -14529,19 +14529,19 @@
    1346
   ],
   "jais37bmlx": [
-   1272,
+   1271,
    1347
   ],
   "jais37bmlx4bit": [
-   1272,
+   1271,
    1347
   ],
   "jais37bmlx8bit": [
-   1272,
+   1271,
    1347
   ],
   "jais3mova36ba4bfp8": [
-   1315,
+   1314,
    1388
   ],
   "jais3mova36ba4bmlx": [
@@ -14602,7 +14602,7 @@
   ],
   "k2horizon375ba23b": [
    1380,
-   1448
+   1449
   ],
   "k2horizon375ba23bfp8": [
    1380,
@@ -14630,11 +14630,11 @@
   ],
   "k2think": [
    1238,
-   1298
+   1299
   ],
   "k2thinkv2": [
    1285,
-   1348
+   1349
   ],
   "k2type09b": [
    1206,
@@ -14657,7 +14657,7 @@
    1461
   ],
   "kexaone236ba23b": [
-   1348,
+   1349,
    1380
   ],
   "kexaone236ba23bfp8": [
@@ -14678,7 +14678,7 @@
   ],
   "kimik20905": [
    1370,
-   1421
+   1422
   ],
   "kimik25": [
    1449,
@@ -14729,7 +14729,7 @@
    1285
   ],
   "kimodosomarpardyrepv12": [
-   1197,
+   1196,
    1274
   ],
   "kimodosomarpv11": [
@@ -14737,16 +14737,16 @@
    1232
   ],
   "kimodosomarpv12": [
-   1197,
+   1196,
    1274
   ],
   "kosmos25": [
    1078,
-   1124
+   1125
   ],
   "kosmos2patch14224": [
    1042,
-   1080
+   1081
   ],
   "kumolabstabularlanguagepredictor": [
    1284,
@@ -14762,10 +14762,10 @@
   ],
   "lbs27b": [
    1061,
-   1146
+   1145
   ],
   "lemondecider": [
-   1280,
+   1279,
    1352
   ],
   "lemondecider4bpreview": [
@@ -14779,6 +14779,10 @@
   "lfm212bextract": [
    1133,
    1198
+  ],
+  "lfm212blongevity": [
+   1185,
+   1259
   ],
   "lfm212brag": [
    1135,
@@ -14805,7 +14809,7 @@
    1228
   ],
   "lfm226bexp": [
-   1181,
+   1180,
    1249
   ],
   "lfm226blongevity": [
@@ -14849,7 +14853,7 @@
    1236
   ],
   "lfm2512bjp": [
-   1159,
+   1158,
    1228
   ],
   "lfm2512bjp202606": [
@@ -14889,7 +14893,7 @@
    1217
   ],
   "lfm25230mmlx4bit": [
-   1140,
+   1139,
    1217
   ],
   "lfm2524ba2b": [
@@ -14929,7 +14933,7 @@
    1378
   ],
   "lfm2526b": [
-   1223,
+   1222,
    1298
   ],
   "lfm2526bbase": [
@@ -15018,7 +15022,7 @@
   ],
   "lfm25colbert350m": [
    1148,
-   1224
+   1223
   ],
   "lfm25embedding350m": [
    1145,
@@ -15029,7 +15033,7 @@
    1226
   ],
   "lfm25encoder350m": [
-   1161,
+   1160,
    1239
   ],
   "lfm25encoder350mdiffusion": [
@@ -15045,7 +15049,7 @@
    1236
   ],
   "lfm25encoder350mspellchecker": [
-   1157,
+   1156,
    1234
   ],
   "lfm25vl16b": [
@@ -15065,23 +15069,23 @@
    1243
   ],
   "lfm25vl3bmlx": [
-   1230,
+   1229,
    1305
   ],
   "lfm25vl3bmlx4bit": [
-   1230,
+   1229,
    1305
   ],
   "lfm25vl3bmlx5bit": [
-   1230,
+   1229,
    1305
   ],
   "lfm25vl3bmlx6bit": [
-   1230,
+   1229,
    1305
   ],
   "lfm25vl3bmlx8bit": [
-   1230,
+   1229,
    1305
   ],
   "lfm25vl450m": [
@@ -15133,15 +15137,15 @@
    1305
   ],
   "lfm317bdflash2": [
-   1181,
+   1180,
    1266
   ],
   "lfm317bdspark": [
-   1180,
+   1179,
    1265
   ],
   "lfm317bfp8": [
-   1226,
+   1225,
    1304
   ],
   "lfm317bmlx": [
@@ -15201,11 +15205,11 @@
    1306
   ],
   "lfm3vl2bdflash2": [
-   1181,
+   1180,
    1266
   ],
   "lfm3vl2bdspark": [
-   1180,
+   1179,
    1265
   ],
   "lfm3vl2bfp8": [
@@ -15241,12 +15245,12 @@
    1457
   ],
   "ling261t": [
-   1392,
+   1393,
    1465
   ],
   "ling261tbase": [
    1421,
-   1481
+   1482
   ],
   "ling26flash": [
    1290,
@@ -15258,7 +15262,7 @@
   ],
   "ling26flashfp8": [
    1346,
-   1408
+   1409
   ],
   "ling30flash": [
    1389,
@@ -15288,10 +15292,6 @@
    1356,
    1424
   ],
-  "ling30flashfinint4": [
-   1376,
-   1443
-  ],
   "ling30flashfp4": [
    1349,
    1416
@@ -15314,7 +15314,7 @@
   ],
   "ling30flashsingprobe": [
    1067,
-   1149
+   1148
   ],
   "ling30flashubtree": [
    1213,
@@ -15344,10 +15344,6 @@
    1287,
    1357
   ],
-  "ling30tinybase30t": [
-   1287,
-   1357
-  ],
   "ling30tinybasemidtrain": [
    1287,
    1357
@@ -15369,7 +15365,7 @@
    1263
   ],
   "ling31flash": [
-   1439,
+   1440,
    1510
   ],
   "ling31flash1019": [
@@ -15400,10 +15396,6 @@
    1211,
    1263
   ],
-  "lingcoderlitebase": [
-   1211,
-   1263
-  ],
   "lingflash20": [
    1343,
    1408
@@ -15419,10 +15411,6 @@
   "linglite15": [
    1223,
    1277
-  ],
-  "linglite152506": [
-   1237,
-   1293
   ],
   "linglite152507": [
    1240,
@@ -15457,7 +15445,7 @@
    1344
   ],
   "lingsante31airvl": [
-   1389,
+   1388,
    1458
   ],
   "lingsante31airvlmxfp4": [
@@ -15493,7 +15481,7 @@
    1373
   ],
   "llada20flashpreview": [
-   1309,
+   1310,
    1366
   ],
   "llada20mini": [
@@ -15553,7 +15541,7 @@
    1122
   ],
   "llama270bhf": [
-   1139,
+   1140,
    1170
   ],
   "llama27bhf": [
@@ -15582,7 +15570,7 @@
   ],
   "llama318bsingprobe": [
    1083,
-   1165
+   1164
   ],
   "llama31nemotron70bhf": [
    1268,
@@ -15645,8 +15633,8 @@
    1177
   ],
   "llama3290bvision": [
-   1267,
-   1273
+   1268,
+   1274
   ],
   "llama3370b": [
    1318,
@@ -15662,7 +15650,7 @@
   ],
   "llama33nemotronsuper49bv15fp8": [
    1271,
-   1326
+   1327
   ],
   "llama3blama8b": [
    1290,
@@ -15681,7 +15669,7 @@
    1373
   ],
   "llama4maverick17b128efp8": [
-   1322,
+   1323,
    1360
   ],
   "llama4scout17b16e": [
@@ -15698,7 +15686,7 @@
   ],
   "llamaguard311bvision": [
    1165,
-   1212
+   1213
   ],
   "llamaguard31b": [
    1105,
@@ -15717,7 +15705,7 @@
    1263
   ],
   "llamaguard7b": [
-   1096,
+   1097,
    1135
   ],
   "llamanemotronembed1bv2": [
@@ -15725,7 +15713,7 @@
    1236
   ],
   "llamanemotronembedvl1bv2": [
-   1192,
+   1191,
    1256
   ],
   "llamanemotronrerank1bv2": [
@@ -15754,7 +15742,7 @@
   ],
   "llmlingua2bertbasemultilingualcasedmeetingbank": [
    1005,
-   1052
+   1053
   ],
   "llmlingua2xlmrobertalargemeetingbank": [
    1040,
@@ -15777,7 +15765,7 @@
    1217
   ],
   "longrewardllama318bdpo": [
-   1162,
+   1163,
    1211
   ],
   "longwriterglm49b": [
@@ -15893,15 +15881,15 @@
    1276
   ],
   "loopedlmp2d4s": [
-   1168,
+   1167,
    1248
   ],
   "loopedlmp2distilledmrandominit": [
-   1158,
+   1157,
    1238
   ],
   "loopedlmp2distilledmteacherinit": [
-   1158,
+   1157,
    1238
   ],
   "loopedlmp2distilledsrandominit": [
@@ -16013,7 +16001,7 @@
    1338
   ],
   "magevlcowork": [
-   1286,
+   1285,
    1359
   ],
   "magistralsmall2506": [
@@ -16057,7 +16045,7 @@
    1291
   ],
   "medgemma226ba4b": [
-   1341,
+   1340,
    1415
   ],
   "medgemma27b": [
@@ -16066,7 +16054,7 @@
   ],
   "medgemma27btext": [
    1239,
-   1292
+   1293
   ],
   "medgemma2e4b": [
    1305,
@@ -16170,7 +16158,7 @@
   ],
   "mimov25probase": [
    1414,
-   1473
+   1474
   ],
   "mimov25profp4dflash": [
    1422,
@@ -16290,7 +16278,7 @@
   ],
   "minicpm2bdpollamaformat": [
    1053,
-   1098
+   1099
   ],
   "minicpm2bsftint4": [
    1055,
@@ -16322,11 +16310,11 @@
   ],
   "minicpm418bautoawq": [
    1195,
-   1257
+   1258
   ],
   "minicpm418bgptq": [
    1195,
-   1257
+   1258
   ],
   "minicpm418bmlx": [
    1195,
@@ -16337,11 +16325,11 @@
    1237
   ],
   "minicpm48beaglefrspec": [
-   1097,
+   1096,
    1160
   ],
   "minicpm48beaglefrspecqatcpmcu": [
-   1097,
+   1096,
    1160
   ],
   "minicpm48bmarlinvllm": [
@@ -16389,7 +16377,7 @@
    1372
   ],
   "minicpm51b": [
-   1158,
+   1159,
    1256
   ],
   "minicpm51bbase": [
@@ -16397,7 +16385,7 @@
    1256
   ],
   "minicpm51bmlx": [
-   1183,
+   1182,
    1257
   ],
   "minicpm51bsft": [
@@ -16413,7 +16401,7 @@
    1302
   ],
   "minicpm52bdspark": [
-   1166,
+   1165,
    1245
   ],
   "minicpm52bgptq": [
@@ -16445,7 +16433,7 @@
    1154
   ],
   "minicpmllama3v25gptq": [
-   1248,
+   1247,
    1319
   ],
   "minicpmllama3v25int4": [
@@ -16462,10 +16450,10 @@
   ],
   "minicpmo26int4": [
    1152,
-   1207
+   1208
   ],
   "minicpmo45": [
-   1228,
+   1227,
    1295
   ],
   "minicpmo45awq": [
@@ -16497,11 +16485,11 @@
    1311
   ],
   "minicpmocrjevawq": [
-   1234,
+   1233,
    1312
   ],
   "minicpmocrjevgptq": [
-   1234,
+   1233,
    1312
   ],
   "minicpmreranker": [
@@ -16509,12 +16497,12 @@
    1145
   ],
   "minicpmrobotmanip": [
-   1204,
+   1203,
    1279
   ],
   "minicpmrobottrack": [
    1166,
-   1244
+   1243
   ],
   "minicpms1bsft": [
    1054,
@@ -16549,7 +16537,7 @@
    1225
   ],
   "minicpmv45": [
-   1195,
+   1194,
    1257
   ],
   "minicpmv45awq": [
@@ -16561,7 +16549,7 @@
    1314
   ],
   "minicpmv45int4": [
-   1195,
+   1194,
    1257
   ],
   "minicpmv46": [
@@ -16609,7 +16597,7 @@
    1240
   ],
   "minicpmv471bgptq": [
-   1214,
+   1213,
    1292
   ],
   "minicpmv471bint4": [
@@ -16621,7 +16609,7 @@
    1388
   ],
   "minicpmv4735ba3bawq": [
-   1267,
+   1266,
    1342
   ],
   "minicpmv4735ba3bdspark": [
@@ -16633,11 +16621,11 @@
    1388
   ],
   "minicpmv4735ba3bgptq": [
-   1267,
+   1266,
    1342
   ],
   "minicpmv4735ba3bint4": [
-   1267,
+   1266,
    1342
   ],
   "minicpmv4awq": [
@@ -16645,7 +16633,7 @@
    1226
   ],
   "minicpmv4gptq": [
-   1225,
+   1224,
    1297
   ],
   "minicpmv4int4": [
@@ -16697,8 +16685,8 @@
    1481
   ],
   "minimaxm27singprobe": [
-   1075,
-   1157
+   1074,
+   1156
   ],
   "minimaxm3": [
    1432,
@@ -16726,7 +16714,7 @@
   ],
   "minimaxvl01": [
    1301,
-   1346
+   1347
   ],
   "ministral314b2512": [
    1250,
@@ -16777,11 +16765,11 @@
    1186
   ],
   "mistral7bv03": [
-   1130,
-   1174
+   1131,
+   1175
   ],
   "mistrallarge2407": [
-   1277,
+   1278,
    1270
   ],
   "mistrallarge2411": [
@@ -16797,11 +16785,11 @@
    1324
   ],
   "mistralnemo2407": [
-   1190,
+   1191,
    1202
   ],
   "mistralnemobase2407": [
-   1179,
+   1180,
    1202
   ],
   "mistralnemominitron8b": [
@@ -16857,7 +16845,7 @@
    1306
   ],
   "molmo2er": [
-   1253,
+   1252,
    1320
   ],
   "molmo2o7b": [
@@ -16962,11 +16950,11 @@
   ],
   "molmoweb24bstage1": [
    1292,
-   1368
+   1367
   ],
   "molmoweb24bstage2": [
    1292,
-   1368
+   1367
   ],
   "molmoweb29b": [
    1310,
@@ -16998,10 +16986,10 @@
   ],
   "mpnetbase": [
    856,
-   879
+   880
   ],
   "musesparkopen816ba42bdflash2": [
-   1281,
+   1280,
    1354
   ],
   "musicflamingohf": [
@@ -17017,7 +17005,7 @@
    1409
   ],
   "nanbeige423bbase": [
-   1235,
+   1234,
    1309
   ],
   "nanbeige423bdspark": [
@@ -17025,7 +17013,7 @@
    1272
   ],
   "nanbeige423bfp8": [
-   1238,
+   1237,
    1312
   ],
   "nanbeige423bgptqint8": [
@@ -17037,7 +17025,7 @@
    1470
   ],
   "nanbeige4333bbase": [
-   1316,
+   1315,
    1390
   ],
   "nanbeige4333bfp8": [
@@ -17101,7 +17089,7 @@
    1322
   ],
   "nemotron35embed8b": [
-   1299,
+   1298,
    1370
   ],
   "nemotron35parse": [
@@ -17156,10 +17144,6 @@
    1261,
    1326
   ],
-  "nemotronlabsdiffusion8bbase": [
-   1249,
-   1312
-  ],
   "nemotronlabssigmadistill3bnfe16": [
    1284,
    1358
@@ -17206,7 +17190,7 @@
   ],
   "nextcoder14b": [
    1217,
-   1271
+   1272
   ],
   "nextcoder7b": [
    1197,
@@ -17249,7 +17233,7 @@
    1296
   ],
   "northminicode10eagle": [
-   1143,
+   1142,
    1219
   ],
   "northminicode10fp8": [
@@ -17294,7 +17278,7 @@
   ],
   "nvidianemotron35bolt74ba9b24gblilicorr": [
    1223,
-   1299
+   1298
   ],
   "nvidianemotron35bolte2b": [
    1291,
@@ -17329,7 +17313,7 @@
    1450
   ],
   "nvidianemotron35supervl120ba12blilicorr": [
-   1234,
+   1233,
    1309
   ],
   "nvidianemotron35transcribe30ba4b": [
@@ -17354,10 +17338,10 @@
   ],
   "nvidianemotron3nano30ba3bfp8": [
    1325,
-   1341
+   1342
   ],
   "nvidianemotron3nano4b": [
-   1236,
+   1235,
    1302
   ],
   "nvidianemotron3nano4bfp8": [
@@ -17381,15 +17365,15 @@
    1396
   ],
   "nvidianemotronlabsdory104b": [
-   1278,
+   1277,
    1351
   ],
   "nvidianemotronlabsdory104bmxfp8": [
-   1278,
+   1277,
    1351
   ],
   "nvidianemotronlabsdory204b": [
-   1276,
+   1275,
    1354
   ],
   "nvidianemotronlabsreuse": [
@@ -17397,8 +17381,8 @@
    1157
   ],
   "nvidianemotronlabsreuselaughter": [
-   1086,
-   1167
+   1085,
+   1166
   ],
   "nvidianemotronnano12bv2vl": [
    1246,
@@ -17470,7 +17454,7 @@
   ],
   "olmo204251bearlytraining": [
    1161,
-   1220
+   1221
   ],
   "olmo204251brlvr1": [
    1147,
@@ -17481,7 +17465,7 @@
    1233
   ],
   "olmo2112413bdpo": [
-   1189,
+   1190,
    1239
   ],
   "olmo211247b": [
@@ -17622,7 +17606,7 @@
   ],
   "olmoe1b7b0924sft": [
    1145,
-   1191
+   1192
   ],
   "olmohybrid7b": [
    1247,
@@ -17633,7 +17617,7 @@
    1316
   ],
   "olmohybridsft7b": [
-   1252,
+   1251,
    1316
   ],
   "olmohybridthinksft7b": [
@@ -17642,7 +17626,7 @@
   ],
   "olmoresearchpreview72ba4bbase": [
    1372,
-   1445
+   1446
   ],
   "omnievie4b": [
    1288,
@@ -17701,7 +17685,7 @@
    1146
   ],
   "pan2": [
-   1309,
+   1308,
    1382
   ],
   "pan2guardrailq16": [
@@ -17713,7 +17697,7 @@
    1071
   ],
   "parakeetctc11b": [
-   1044,
+   1045,
    1087
   ],
   "parakeetrnnt06b": [
@@ -17762,7 +17746,7 @@
   ],
   "phi35moe": [
    1200,
-   1244
+   1245
   ],
   "phi35vision": [
    1130,
@@ -17833,7 +17817,7 @@
    1243
   ],
   "pix2structbase": [
-   949,
+   950,
    984
   ],
   "pointsguig": [
@@ -17842,7 +17826,7 @@
   ],
   "pointsreader": [
    1198,
-   1257
+   1258
   ],
   "privacyfilter": [
    1211,
@@ -17850,14 +17834,14 @@
   ],
   "promptguard86m": [
    1043,
-   1093
+   1094
   ],
   "prompttaskandcomplexityclassifier": [
    1057,
    1113
   ],
   "prophetnetlargeuncased": [
-   888,
+   889,
    911
   ],
   "pythoneduscorer": [
@@ -17881,7 +17865,7 @@
    1287
   ],
   "qwen1505b": [
-   1034,
+   1035,
    1079
   ],
   "qwen1518b": [
@@ -17905,7 +17889,7 @@
    1132
   ],
   "qwen2505b": [
-   1074,
+   1075,
    1123
   ],
   "qwen2514b": [
@@ -17950,7 +17934,7 @@
   ],
   "qwen2572bawq": [
    1223,
-   1267
+   1268
   ],
   "qwen257b": [
    1188,
@@ -18014,7 +17998,7 @@
   ],
   "qwen25math7b": [
    1155,
-   1202
+   1203
   ],
   "qwen25mathprm7b": [
    1177,
@@ -18022,7 +18006,7 @@
   ],
   "qwen25omni3b": [
    1187,
-   1242
+   1243
   ],
   "qwen25omni7b": [
    1215,
@@ -18038,11 +18022,11 @@
   ],
   "qwen25vl3b": [
    1157,
-   1210
+   1211
   ],
   "qwen25vl3bawq": [
    1161,
-   1214
+   1215
   ],
   "qwen25vl72bawq": [
    1251,
@@ -18082,14 +18066,14 @@
   ],
   "qwen306bbase": [
    1119,
-   1177
+   1178
   ],
   "qwen306bfp8": [
    1126,
    1184
   ],
   "qwen306bsingprobe": [
-   1044,
+   1043,
    1127
   ],
   "qwen314b": [
@@ -18102,11 +18086,11 @@
   ],
   "qwen314bbase": [
    1216,
-   1270
+   1271
   ],
   "qwen314bfp8": [
    1216,
-   1270
+   1271
   ],
   "qwen317b": [
    1156,
@@ -18142,11 +18126,11 @@
   ],
   "qwen330ba3bbase": [
    1269,
-   1291
+   1292
   ],
   "qwen330ba3bfp8": [
    1239,
-   1291
+   1292
   ],
   "qwen330ba3bthinking2507": [
    1317,
@@ -18166,7 +18150,7 @@
   ],
   "qwen332bfp8": [
    1241,
-   1293
+   1294
   ],
   "qwen34b": [
    1177,
@@ -18182,7 +18166,7 @@
   ],
   "qwen34b2507singprobe": [
    1069,
-   1152
+   1151
   ],
   "qwen34bawq": [
    1178,
@@ -18194,7 +18178,7 @@
   ],
   "qwen34bfp8": [
    1180,
-   1235
+   1236
   ],
   "qwen34bthinking2507": [
    1266,
@@ -18213,7 +18197,7 @@
    1308
   ],
   "qwen3508bsingprobe": [
-   1044,
+   1043,
    1127
   ],
   "qwen35122ba10b": [
@@ -18226,11 +18210,11 @@
   ],
   "qwen35122ba10bgptqint4": [
    1340,
-   1400
+   1401
   ],
   "qwen35122ba10bsingprobe": [
-   1075,
-   1157
+   1074,
+   1156
   ],
   "qwen3527b": [
    1408,
@@ -18245,7 +18229,7 @@
    1357
   ],
   "qwen3527bsingprobe": [
-   1090,
+   1089,
    1171
   ],
   "qwen352b": [
@@ -18286,15 +18270,15 @@
   ],
   "qwen35397ba17bfp8": [
    1373,
-   1431
+   1432
   ],
   "qwen35397ba17bgptqint4": [
    1375,
-   1434
+   1435
   ],
   "qwen35397ba17bsingprobe": [
    1083,
-   1165
+   1164
   ],
   "qwen35397ba17bv2": [
    1378,
@@ -18314,11 +18298,11 @@
   ],
   "qwen354bsingprobe": [
    1069,
-   1152
+   1151
   ],
   "qwen359b": [
    1329,
-   1325
+   1326
   ],
   "qwen359bbase": [
    1261,
@@ -18338,7 +18322,7 @@
   ],
   "qwen359bsingprobe": [
    1083,
-   1165
+   1164
   ],
   "qwen359bswesmith": [
    1280,
@@ -18361,7 +18345,7 @@
    1368
   ],
   "qwen3627bsingprobe": [
-   1090,
+   1089,
    1171
   ],
   "qwen3635ba3b": [
@@ -18382,7 +18366,7 @@
   ],
   "qwen3824ta95bfp8": [
    1460,
-   1521
+   1522
   ],
   "qwen3827b": [
    1429,
@@ -18401,7 +18385,7 @@
    1409
   ],
   "qwen3827bsingprobe": [
-   1090,
+   1089,
    1171
   ],
   "qwen3827bubtree": [
@@ -18414,10 +18398,10 @@
   ],
   "qwen38bawq": [
    1199,
-   1254
+   1255
   ],
   "qwen38bbase": [
-   1198,
+   1199,
    1253
   ],
   "qwen38bdspineb16": [
@@ -18425,15 +18409,15 @@
    1317
   ],
   "qwen38bfp8": [
-   1198,
+   1199,
    1253
   ],
   "qwen38bsingprobe": [
    1083,
-   1165
+   1164
   ],
   "qwen38flashnext": [
-   1415,
+   1416,
    1515
   ],
   "qwen38flashnextfp4local": [
@@ -18442,7 +18426,7 @@
   ],
   "qwen38flashnextfp8": [
    1384,
-   1449
+   1450
   ],
   "qwen38flashnextsingprobe": [
    1077,
@@ -18477,11 +18461,11 @@
    1459
   ],
   "qwen3coder480ba35bfp8": [
-   1338,
+   1339,
    1390
   ],
   "qwen3codernext": [
-   1352,
+   1353,
    1441
   ],
   "qwen3codernextbase": [
@@ -18493,7 +18477,7 @@
    1381
   ],
   "qwen3embedding06b": [
-   1126,
+   1125,
    1185
   ],
   "qwen3embedding4b": [
@@ -18593,20 +18577,20 @@
    1326
   ],
   "qwen3vl30ba3bfp8": [
-   1268,
+   1269,
    1326
   ],
   "qwen3vl32b": [
    1274,
-   1332
+   1333
   ],
   "qwen3vl32bfp8": [
    1274,
-   1332
+   1333
   ],
   "qwen3vl32bthinkingfp8": [
    1274,
-   1332
+   1333
   ],
   "qwen3vl4b": [
    1211,
@@ -18777,8 +18761,8 @@
    1429
   ],
   "ring251t": [
-   1399,
-   1456
+   1400,
+   1457
   ],
   "ring261t": [
    1433,
@@ -18806,7 +18790,7 @@
   ],
   "ringlitedistillpreview": [
    1215,
-   1267
+   1268
   ],
   "ringmini20": [
    1244,
@@ -18818,7 +18802,11 @@
   ],
   "ringminisparse20exp": [
    1251,
-   1310
+   1311
+  ],
+  "rlaifv12b": [
+   1116,
+   1164
   ],
   "rlaifv7b": [
    1101,
@@ -18870,7 +18858,7 @@
   ],
   "sagemmqwen3vl8bsft": [
    1240,
-   1301
+   1302
   ],
   "scicoremol": [
    1239,
@@ -19037,7 +19025,7 @@
    1041
   ],
   "siglipbasepatch16256multilingual": [
-   1014,
+   1015,
    1059
   ],
   "siglipbasepatch16384": [
@@ -19089,7 +19077,7 @@
    1417
   ],
   "singvls14b": [
-   1287,
+   1286,
    1360
   ],
   "skillvenusembedding06b": [
@@ -19101,8 +19089,8 @@
    1071
   ],
   "smollm17b": [
-   1083,
-   1144
+   1084,
+   1145
   ],
   "smollm2135m": [
    1047,
@@ -19122,11 +19110,11 @@
   ],
   "smollm217b16k": [
    1138,
-   1193
+   1194
   ],
   "smollm217bq8mlx": [
    1122,
-   1174
+   1175
   ],
   "smollm217bsftonly": [
    1117,
@@ -19134,11 +19122,11 @@
   ],
   "smollm2360m": [
    1065,
-   1123
+   1124
   ],
   "smollm2360mq8mlx": [
    1075,
-   1129
+   1130
   ],
   "smollm33b": [
    1229,
@@ -19146,15 +19134,15 @@
   ],
   "smollm33bbase": [
    1170,
-   1236
+   1237
   ],
   "smollm33bgsm8ksft": [
    1233,
    1300
   ],
   "smollm360m": [
-   1054,
-   1099
+   1055,
+   1100
   ],
   "smollm360maddbasics": [
    1055,
@@ -19166,7 +19154,7 @@
   ],
   "smolvlm222b": [
    1144,
-   1198
+   1199
   ],
   "smolvlm222bbase": [
    1156,
@@ -19177,7 +19165,7 @@
    1136
   ],
   "smolvlm2500mvideo": [
-   1100,
+   1099,
    1156
   ],
   "smolvlm256m": [
@@ -19206,11 +19194,11 @@
   ],
   "songprep7b": [
    1224,
-   1283
+   1284
   ],
   "specter3base": [
    1226,
-   1307
+   1306
   ],
   "specter3large": [
    1284,
@@ -19221,7 +19209,7 @@
    1306
   ],
   "specter3small": [
-   1202,
+   1201,
    1283
   ],
   "srpo": [
@@ -19337,11 +19325,11 @@
    1448
   ],
   "step35flashbase": [
-   1353,
+   1354,
    1414
   ],
   "step35flashbasemidtrain": [
-   1353,
+   1354,
    1414
   ],
   "step35flashfp8": [
@@ -19358,7 +19346,7 @@
   ],
   "step37flashsingprobe": [
    1083,
-   1165
+   1164
   ],
   "step3vl10b": [
    1254,
@@ -19374,7 +19362,7 @@
   ],
   "stepaudio": [
    1269,
-   1317
+   1318
   ],
   "stepaudio2mini": [
    1222,
@@ -19389,15 +19377,15 @@
    1284
   ],
   "stepaudioaqaa": [
-   1292,
-   1344
+   1293,
+   1345
   ],
   "stepaudioeditx": [
    1208,
    1270
   ],
   "stepaudioeditxawq4bit": [
-   1212,
+   1211,
    1274
   ],
   "stepaudior1": [
@@ -19414,7 +19402,7 @@
   ],
   "stepfunformalizer32b": [
    1262,
-   1318
+   1319
   ],
   "stepfunformalizer7b": [
    1218,
@@ -19450,11 +19438,11 @@
   ],
   "swedev9b": [
    1199,
-   1252
+   1253
   ],
   "swinbasepatch4window7224": [
    843,
-   867
+   868
   ],
   "swinbasepatch4window7224in22k": [
    850,
@@ -19506,7 +19494,7 @@
   ],
   "tabletransformerstructurerecognitionv11all": [
    927,
-   973
+   974
   ],
   "tar15b": [
    1147,
@@ -19553,7 +19541,7 @@
    1250
   ],
   "timestral209m": [
-   1188,
+   1187,
    1265
   ],
   "timestral28m": [
@@ -19613,7 +19601,7 @@
    1277
   ],
   "tipsv1s14": [
-   1137,
+   1136,
    1214
   ],
   "tipsv1so400m14": [
@@ -19625,11 +19613,11 @@
    1222
   ],
   "tipsv2b14dpt": [
-   1144,
-   1216
+   1143,
+   1215
   ],
   "tipsv2g14": [
-   1213,
+   1212,
    1281
   ],
   "tipsv2g14dpt": [
@@ -19649,7 +19637,7 @@
    1265
   ],
   "tipsv2so400m14dpt": [
-   1181,
+   1180,
    1251
   ],
   "tmax27b": [
@@ -19681,7 +19669,7 @@
    1416
   ],
   "tmld24varloopresearch": [
-   1354,
+   1355,
    1409
   ],
   "translategemma12b": [
@@ -19714,7 +19702,7 @@
   ],
   "trocrlargeprinted": [
    902,
-   923
+   924
   ],
   "trocrsmallprinted": [
    832,
@@ -19722,27 +19710,27 @@
   ],
   "tuluv2513bchatbotarena2023rm": [
    1152,
-   1195
+   1196
   ],
   "tuluv2513bhhrlhf60krm": [
    1152,
-   1195
+   1196
   ],
   "tuluv2513bnectar60krm": [
    1152,
-   1195
+   1196
   ],
   "tuluv2513bpreferencemixrm": [
    1152,
-   1195
+   1196
   ],
   "tuluv2513bstackexchange60krm": [
    1152,
-   1195
+   1196
   ],
   "tuluv2513bufrm": [
    1152,
-   1195
+   1196
   ],
   "tuluv25dpo13bhhrlhf60k": [
    1152,
@@ -19758,11 +19746,11 @@
   ],
   "udoplarge": [
    1045,
-   1089
+   1090
   ],
   "ui2coden": [
    1243,
-   1303
+   1304
   ],
   "uimate27b": [
    1324,
@@ -19830,18 +19818,18 @@
   ],
   "unimergeqwen3508bdomainmix16in1": [
    1237,
-   1318
+   1317
   ],
   "unimergeqwen3508bgeneral10in1": [
    1237,
-   1318
+   1317
   ],
   "unimergeqwen352bdomainmix16in1": [
-   1267,
+   1266,
    1345
   ],
   "unimergeqwen352bgeneral10in1": [
-   1267,
+   1266,
    1345
   ],
   "unimergeqwen354bdomainmix16in1": [
@@ -19859,6 +19847,10 @@
   "unimergeqwen359bgeneral10in1": [
    1311,
    1387
+  ],
+  "unimergeqwen435ba3bgeneral10in1": [
+   1365,
+   1438
   ],
   "unirgcxr": [
    1262,
@@ -19906,7 +19898,7 @@
   ],
   "vibevoiceasrbitnet": [
    1185,
-   1260
+   1259
   ],
   "vibevoiceasrhf": [
    1257,
@@ -19921,7 +19913,7 @@
    1364
   ],
   "vibevoicerealtime05b": [
-   1177,
+   1176,
    1242
   ],
   "vilasr": [
@@ -19949,7 +19941,7 @@
    867
   ],
   "vitbasepatch16224in21k": [
-   842,
+   843,
    867
   ],
   "vitbasepatch16384": [
@@ -19958,19 +19950,19 @@
   ],
   "vitbasepatch32224in21k": [
    843,
-   867
+   868
   ],
   "vitbasepatch32384": [
    843,
-   867
+   868
   ],
   "vithugepatch14224in21k": [
    903,
-   924
+   925
   ],
   "vitlargepatch16224in21k": [
    881,
-   903
+   904
   ],
   "voxcpm15": [
    1141,
@@ -19981,7 +19973,7 @@
    1267
   ],
   "voxtralmini3b2507": [
-   1194,
+   1193,
    1251
   ],
   "voxtralmini4brealtime2602": [
@@ -20021,7 +20013,7 @@
    1214
   ],
   "webrlormllama318b": [
-   1171,
+   1172,
    1222
   ],
   "webviaagent": [
@@ -20034,7 +20026,7 @@
   ],
   "webworld32b": [
    967,
-   1046
+   1045
   ],
   "webworld8b": [
    1253,
@@ -20062,11 +20054,11 @@
   ],
   "wemmecom08b": [
    1237,
-   1314
+   1313
   ],
   "wemmecom08bfp8": [
    1237,
-   1314
+   1313
   ],
   "wemmecom08bgptq": [
    1237,
@@ -20221,7 +20213,7 @@
    1386
   ],
   "wepocketmodel102b": [
-   1266,
+   1265,
    1341
   ],
   "wepocketmodel102bmlx": [
@@ -20229,7 +20221,7 @@
    1343
   ],
   "wepocketmodel102bmlx4bit": [
-   1210,
+   1209,
    1291
   ],
   "wepocketmodel104b": [
@@ -20238,7 +20230,7 @@
   ],
   "wepocketmodel104bmlx": [
    1288,
-   1364
+   1363
   ],
   "weviscut": [
    1297,
@@ -20261,16 +20253,16 @@
    1358
   ],
   "whisperbase": [
-   876,
+   877,
    908
   ],
   "whisperbaseen": [
-   876,
+   877,
    908
   ],
   "whisperlarge": [
-   969,
-   996
+   970,
+   997
   ],
   "whisperlargev2": [
    983,
@@ -20326,7 +20318,7 @@
   ],
   "xclipbasepatch3216frames": [
    903,
-   932
+   933
   ],
   "xreasoner7b": [
    1252,
@@ -20365,7 +20357,7 @@
    1360
   ],
   "zoomgain9b": [
-   1309,
+   1308,
    1381
   ],
   "zwz227b": [
