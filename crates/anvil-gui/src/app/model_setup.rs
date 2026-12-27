@@ -967,7 +967,7 @@ impl Setup {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::{Path, PathBuf};
 
     use anvil_config::Config;
@@ -989,6 +989,20 @@ mod tests {
         let mut scan = computer(root);
         (scan.phone, scan.closable) = (false, None);
         scan
+    }
+
+    /// The scan of `laptop(root)` arrives, in place of one of the computer
+    /// running this test.
+    pub(in crate::app) fn scan_arrives(setup: &mut Setup, root: &Path) {
+        (setup.tx, setup.rx) = mpsc::channel();
+        let scan = Arc::new(laptop(root));
+        setup.tx.send(Event::Scanned(Ok(scan))).unwrap();
+    }
+
+    /// The model that's selected, once the scan is there.
+    pub(in crate::app) fn selected(setup: &Setup) -> Option<&Candidate> {
+        setup.scan.as_ref()?;
+        setup.choices.get(setup.selected)
     }
 
     /// As setup reports it: a file of its own, with only its own model in it.

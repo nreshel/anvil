@@ -255,6 +255,7 @@ pub(crate) mod tests {
     use anvil_setup::first_run::Device;
     use egui_kittest::kittest::Queryable;
 
+    use super::super::model_setup::tests::{scan_arrives, selected};
     use super::super::ui_tests::{demo, frames};
     use super::*;
 
@@ -366,12 +367,34 @@ pub(crate) mod tests {
         );
         assert!(h.query_by_label("Update").is_some());
         assert!(h.query_by_label_contains(&better).is_some());
+        // Setup scans the computer running this test, which may take no time or
+        // long, and may not offer that model. So it waits for the only thread
+        // it can have, until the test ends.
+        let one_thread = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (_busy, ends) = mpsc::channel::<()>();
+        one_thread.spawn_blocking(move || ends.recv());
+        h.state_mut().handle = one_thread.handle().clone();
         h.get_by_label("Set it up…").click();
         frames(&mut h, 3);
-        let app = h.state();
+
+        // Before the scan is there, setup remembers the model.
+        let app = h.state_mut();
         assert!(!app.settings_open);
-        let setup = app.model_setup.as_ref().expect("setup opens");
+        let setup = app.model_setup.as_mut().expect("setup opens");
         assert_eq!(setup.purpose, Purpose::Chat);
+        assert!(selected(setup).is_none());
         assert_eq!(setup.prefer.as_deref(), Some(better.as_str()));
+
+        // Once it is, that model is selected, not the one you have.
+        scan_arrives(setup, root.path());
+        frames(&mut h, 3);
+        let setup = h.state().model_setup.as_ref().unwrap();
+        let selected = selected(setup).expect("the scan is there");
+        assert_eq!(selected.name(), better);
+        assert!(!selected.existing());
+        assert_eq!(setup.prefer, None);
     }
 }
