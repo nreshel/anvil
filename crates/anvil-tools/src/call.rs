@@ -96,6 +96,8 @@ pub enum ToolCall {
     #[serde(skip)]
     Documents(DocumentsCall),
     #[serde(skip)]
+    Reminders(RemindersCall),
+    #[serde(skip)]
     Flashcards(FlashcardsCall),
     #[serde(skip)]
     Extra(ExtraCall),
@@ -126,6 +128,7 @@ impl Serialize for ToolCall {
             Self::Plugin(call) => return call.serialize(serializer),
             Self::Memory(call) => return call.serialize(serializer),
             Self::Documents(call) => return call.serialize(serializer),
+            Self::Reminders(call) => return call.serialize(serializer),
             Self::Flashcards(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
             Self::Delegate(call) => return call.serialize(serializer),
@@ -313,6 +316,49 @@ pub enum DocumentsCall {
     },
 }
 
+/// The user's reminders and tasks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RemindersCall {
+    /// Remind the user of something at a time, or put a task on their list.
+    AddReminder {
+        /// What to do, in a few words, without the time: "Call the bank".
+        text: String,
+        /// When, in English, as the user said it: "tomorrow at 10:00", "in 20
+        /// minutes", "friday at 18:30", "every weekday at 8:00", "2026-12-31
+        /// 9:00". Don't work out the date yourself. "" if they gave no time.
+        // Required, though it may be empty: a small model leaves out what it
+        // may, and then nothing would ever tell you.
+        #[serde(default)]
+        when: String,
+    },
+    /// Show the user's open reminders and tasks, with their numbers.
+    ListReminders {},
+    /// Change one of the user's reminders. List them first, for its number.
+    ChangeReminder {
+        /// Its number in the list.
+        #[schemars(range(min = 1))]
+        number: u32,
+        change: ReminderChange,
+        /// The new time, like "monday at 9:00", or the new text. "" for the
+        /// others.
+        #[serde(default)]
+        to: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderChange {
+    /// They did it. One that repeats comes back the next time.
+    Done,
+    /// Another time.
+    Time,
+    /// Other words.
+    Text,
+    /// Remove it: it won't come back.
+    Stop,
+}
 /// The user's flashcards, which Anvil keeps and brings back when it's time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
@@ -423,6 +469,9 @@ impl ToolCall {
             Self::Memory(MemoryCall::Remember { .. }) => "remember",
             Self::Documents(DocumentsCall::SearchDocuments { .. }) => "search_documents",
             Self::Documents(DocumentsCall::ReadDocument { .. }) => "read_document",
+            Self::Reminders(RemindersCall::AddReminder { .. }) => "add_reminder",
+            Self::Reminders(RemindersCall::ListReminders {}) => "list_reminders",
+            Self::Reminders(RemindersCall::ChangeReminder { .. }) => "change_reminder",
             Self::Flashcards(FlashcardsCall::AddFlashcards { .. }) => "add_flashcards",
             Self::Extra(call) => &call.name,
             Self::Delegate(DelegateCall::Delegate { .. }) => "delegate",
@@ -515,6 +564,9 @@ impl ToolCall {
                 require_text("query", query)
             }
             Self::Documents(DocumentsCall::ReadDocument { file, .. }) => require_text("file", file),
+            Self::Reminders(RemindersCall::AddReminder { text, .. }) => require_text("text", text),
+            // The list says what's in it.
+            Self::Reminders(_) => Ok(()),
             // What else a card needs, the decks say.
             Self::Flashcards(FlashcardsCall::AddFlashcards {
                 deck,

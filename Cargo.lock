@@ -309,6 +309,7 @@ dependencies = [
  "anvil-docs",
  "anvil-llm",
  "anvil-mcp",
+ "anvil-reminders",
  "anvil-sandbox",
  "anvil-tools",
  "apple-native-keyring-store",
@@ -457,6 +458,7 @@ dependencies = [
  "anvil-github",
  "anvil-llm",
  "anvil-mcp",
+ "anvil-reminders",
  "anvil-remote",
  "anvil-sandbox",
  "anvil-setup",
@@ -542,6 +544,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uniffi",
+]
+
+[[package]]
+name = "anvil-reminders"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

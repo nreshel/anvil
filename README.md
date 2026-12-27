@@ -506,6 +506,19 @@ passages. The model can search again with other words, or read a whole document.
 - The iPhone app has it too, without your computer: folders from Files or iCloud Drive, with an
   index of its own on the phone.
 
+**Reminders.** Say *Remind me to call the bank tomorrow at 10*, or *Put oat milk on my list*.
+When it's time, the system shows a notification, and the window a card with **Done** and
+**Later**. **Reminders** in the sidebar has the whole list: add, change, finish or delete them
+there, without the model.
+
+- Times are in English: *in 20 minutes*, *friday at 18:30*, *every weekday at 8*, *on the 1st*,
+  *2026-12-31 9:00*. Anvil works out the date, not the model, and says it in the answer. A
+  plainly worded *Remind me to … tomorrow at 10* it sets by itself, whatever the model does.
+- Anvil has to be running to tell you; minimized is fine. What it missed, it tells you when you
+  open it again.
+- They stay on this computer, in `~/.anvil/reminders.json`, and aren't on your phone yet.
+- The everyday assistant keeps them. In Developer mode the list is there if it has something.
+
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on
@@ -862,6 +875,7 @@ crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the re
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
 crates/anvil-cards     your flashcards: kept on this device, and when each comes back
 crates/anvil-docs      your documents: reads the folders you chose, and finds the passages that fit
+crates/anvil-reminders your reminders and tasks: the list, and what "tomorrow at 10" means
 crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
 crates/anvil-voice     a natural voice: text into sound, on the device
 crates/anvil-setup     anvil.toml to settings, what each model offers, and which model a task gets (opens and closes models); for both binaries

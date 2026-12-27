@@ -401,7 +401,9 @@ impl Project {
             Some(ToolCall::Web(WebCall::WebRead { .. })) => "WebFetch",
             Some(call @ ToolCall::Plugin(_)) => call.name(),
             Some(ToolCall::Memory(_)) => "remember",
-            Some(call @ (ToolCall::Documents(_) | ToolCall::Flashcards(_))) => call.name(),
+            Some(
+                call @ (ToolCall::Documents(_) | ToolCall::Reminders(_) | ToolCall::Flashcards(_)),
+            ) => call.name(),
             Some(ToolCall::Delegate(_)) => "Task",
             Some(ToolCall::Extra(call)) => {
                 extra = format!("mcp__{}", call.name);
