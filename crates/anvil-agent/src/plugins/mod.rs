@@ -267,6 +267,7 @@ fn names(call: &ToolCall) -> &'static [&'static str] {
         ToolCall::Reminders(RemindersCall::AddReminder { .. }) => &["add_reminder"],
         ToolCall::Reminders(RemindersCall::ListReminders {}) => &["list_reminders"],
         ToolCall::Reminders(RemindersCall::ChangeReminder { .. }) => &["change_reminder"],
+        ToolCall::Flashcards(_) => &["add_flashcards"],
         ToolCall::Delegate(_) => &["Task", "Agent", "delegate"],
         // It has a name of its own, see `wants`.
         ToolCall::Extra(_) => &[],

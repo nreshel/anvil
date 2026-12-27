@@ -304,6 +304,7 @@ dependencies = [
 name = "anvil-agent"
 version = "0.1.0"
 dependencies = [
+ "anvil-cards",
  "anvil-context",
  "anvil-docs",
  "anvil-llm",
@@ -325,6 +326,18 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "anvil-cards"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -439,6 +452,7 @@ name = "anvil-gui"
 version = "0.1.0"
 dependencies = [
  "anvil-agent",
+ "anvil-cards",
  "anvil-config",
  "anvil-context",
  "anvil-github",
@@ -458,6 +472,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "ignore",
+ "jiff",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -513,6 +528,7 @@ name = "anvil-mobile"
 version = "0.1.0"
 dependencies = [
  "anvil-agent",
+ "anvil-cards",
  "anvil-engine",
  "anvil-github",
  "anvil-llm",

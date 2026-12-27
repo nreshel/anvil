@@ -367,6 +367,7 @@ fn started_verb(tool: &str) -> &'static str {
         "add_reminder" => "Adding",
         "list_reminders" => "Looking at your reminders",
         "change_reminder" => "Changing reminder",
+        "add_flashcards" => "Adding",
         "delegate" => "Asking",
         _ => "Using",
     }
@@ -390,6 +391,7 @@ fn failed_verb(call: &ToolCall) -> &'static str {
         ToolCall::Reminders(RemindersCall::AddReminder { .. }) => "Couldn't add",
         ToolCall::Reminders(RemindersCall::ListReminders {}) => "Couldn't look at your reminders",
         ToolCall::Reminders(RemindersCall::ChangeReminder { .. }) => "Couldn't change reminder",
+        ToolCall::Flashcards(_) => "Couldn't add",
         ToolCall::Documents(DocumentsCall::SearchDocuments { .. }) => {
             "Couldn't search your documents for"
         }
@@ -409,6 +411,7 @@ fn wanted(tool: &str) -> &'static str {
         "add_plugin" => "Wants to add plugin",
         "change_plugin" => "Wants to change plugin",
         "remember" => "Wants to remember",
+        "add_flashcards" => "Wants to add",
         _ => "Wants to use",
     }
 }

@@ -13,7 +13,7 @@ and talks to it) can't work here. Instead llama.cpp runs inside the app:
 | `crates/anvil-engine` | llama.cpp in Anvil's own process (Metal on the GPU), streaming replies, reusing the cache between turns |
 | `crates/anvil-voice` | The natural voice that reads answers aloud: Supertonic 3, run on the processor by ONNX Runtime, which the build downloads ready-made |
 | `crates/anvil-setup` without its `desktop` feature | The same model list and tuner as the desktop, told about the phone: the memory iOS lets the app take (`os_proc_available_memory`), free space and memory speed |
-| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop`, and the plugins (`plugins`, `installPlugins`, `makePlugin`, `suggestedServers`, `addServer`, `connectServer`, `removePlugin`) |
+| `crates/anvil-mobile` | What Swift sees, through [UniFFI](https://mozilla.github.io/uniffi-rs/): `recommend`, `checkList`, `fileIsWhole`, `Model.load`, `Model.reply`, `Model.work`, `diff`, `merge`, `Stop`, and the plugins (`plugins`, `installPlugins`, `makePlugin`, `suggestedServers`, `addServer`, `connectServer`, `removePlugin`) and the flashcards (`flashcardDecks`, `flashcardsToDo`, `answerFlashcard`) |
 | `crates/anvil-remote` without its `server` feature | Remote mode's client: pairing from the QR code, then the computer's chats over HTTPS, with its certificate pinned |
 | `ios/Anvil` | The SwiftUI app: choosing and downloading a model, then chatting with it. Downloads go on in the background: iOS carries on with them when you leave the app, and wakes it to check each file when it arrives |
 
@@ -40,9 +40,20 @@ What the app does, as Anvil does on a computer:
   your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by its
   address. Or ask in the chat: the model makes one, with more skills, `/commands` and
   instructions for every message if you want them, or changes one you have. You see each part
-  first, or the lines that change, and it's done only if you agree. It asks before it connects
+  first, or the lines that change, and it's done only if you agree. If it stopped halfway, say
+  *keep going*. A plugin made this way is words only: it can't save scores or work out dates.
+  Flashcards Anvil keeps itself.
+  It asks before it connects
   to a site and before each use of a tool, unless you said Always; keys go to the keychain.
   Hooks, and servers that are programs, need a computer.
+- **Flashcards** (`crates/anvil-cards`): ask for them in a chat, in Chat, Agent or Auto ("Make 5
+  flashcards with Japanese food words"). You see the cards before they're saved. **Flashcards** in
+  the sidebar has your decks, and how many cards there are to do today: the word, then its
+  reading, what it means and an example, then Again, Hard, Good or Easy, each with when the card
+  comes back. Anvil works that out, never the model. *Reading* shows the reading over the word
+  before you turn it. Tap a card in a deck to correct it. They're in `flashcards.json` in Anvil's
+  own folder, on this device only: removing a plugin leaves them, and only *Delete this deck*
+  deletes them.
 - **Chats** are kept on the device: search them, share one as Markdown, rename, delete. Edit a
   message to send it again, or ask for another answer. What you typed and didn't send stays
   with its chat.

@@ -98,6 +98,8 @@ pub enum ToolCall {
     #[serde(skip)]
     Reminders(RemindersCall),
     #[serde(skip)]
+    Flashcards(FlashcardsCall),
+    #[serde(skip)]
     Extra(ExtraCall),
     #[serde(skip)]
     Delegate(DelegateCall),
@@ -127,6 +129,7 @@ impl Serialize for ToolCall {
             Self::Memory(call) => return call.serialize(serializer),
             Self::Documents(call) => return call.serialize(serializer),
             Self::Reminders(call) => return call.serialize(serializer),
+            Self::Flashcards(call) => return call.serialize(serializer),
             Self::Extra(call) => Value::Object(call.arguments.clone()),
             Self::Delegate(call) => return call.serialize(serializer),
         };
@@ -356,6 +359,82 @@ pub enum ReminderChange {
     /// Remove it: it won't come back.
     Stop,
 }
+/// The user's flashcards, which Anvil keeps and brings back when it's time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FlashcardsCall {
+    /// Save new flashcards for the user. They see the cards first, and decide.
+    AddFlashcards {
+        /// The deck the cards go in: one the user has if it fits, otherwise a
+        /// short name for a new one, like "Japanese".
+        deck: String,
+        /// The cards, 20 at most in one call.
+        #[schemars(length(min = 1, max = 20))]
+        cards: Vec<Flashcard>,
+        /// Words the deck has already: they're left out of `cards`. Anvil fills
+        /// it in, never the model.
+        #[serde(skip)]
+        already: Vec<String>,
+    },
+}
+
+/// What's written on a flashcard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Flashcard {
+    /// The word or short phrase to learn, as it's written.
+    pub word: String,
+    /// How the word is read. For Japanese in hiragana or katakana, never in
+    /// Latin letters. Empty if the word shows it already.
+    pub reading: String,
+    /// What it means, in the user's own language, in a few words.
+    pub meaning: String,
+    /// A short, simple sentence with the word in it, in the word's own
+    /// language: a Japanese one for a Japanese word.
+    pub example: String,
+}
+
+impl FlashcardsCall {
+    /// "5 flashcards", or "1 flashcard".
+    pub fn count(&self) -> String {
+        let Self::AddFlashcards { cards, .. } = self;
+        match cards.len() {
+            1 => "1 flashcard".into(),
+            several => format!("{several} flashcards"),
+        }
+    }
+
+    /// The question to the user before it's carried out.
+    pub fn question(&self) -> String {
+        let Self::AddFlashcards { deck, .. } = self;
+        format!("Add {} to {deck}?", self.count())
+    }
+
+    /// The cards, for the user to decide on.
+    pub fn shown(&self) -> String {
+        let Self::AddFlashcards { cards, already, .. } = self;
+        let mut all: Vec<String> = cards.iter().map(Flashcard::shown).collect();
+        if !already.is_empty() {
+            all.push(format!("In the deck already: {}", already.join(", ")));
+        }
+        all.join("\n\n")
+    }
+}
+
+impl Flashcard {
+    /// "食べる (たべる): to eat", and its example under it.
+    fn shown(&self) -> String {
+        let mut text = self.word.clone();
+        if !self.reading.is_empty() && self.reading != self.word {
+            text.push_str(&format!(" ({})", self.reading));
+        }
+        text.push_str(&format!(": {}", self.meaning));
+        if !self.example.is_empty() {
+            text.push_str(&format!("\n{}", self.example));
+        }
+        text
+    }
+}
 
 /// A call to a tool from a plugin's tool server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +472,7 @@ impl ToolCall {
             Self::Reminders(RemindersCall::AddReminder { .. }) => "add_reminder",
             Self::Reminders(RemindersCall::ListReminders {}) => "list_reminders",
             Self::Reminders(RemindersCall::ChangeReminder { .. }) => "change_reminder",
+            Self::Flashcards(FlashcardsCall::AddFlashcards { .. }) => "add_flashcards",
             Self::Extra(call) => &call.name,
             Self::Delegate(DelegateCall::Delegate { .. }) => "delegate",
         }
@@ -487,6 +567,18 @@ impl ToolCall {
             Self::Reminders(RemindersCall::AddReminder { text, .. }) => require_text("text", text),
             // The list says what's in it.
             Self::Reminders(_) => Ok(()),
+            // What else a card needs, the decks say.
+            Self::Flashcards(FlashcardsCall::AddFlashcards {
+                deck,
+                cards,
+                already,
+            }) => {
+                require_text("deck", deck)?;
+                if cards.is_empty() && already.is_empty() {
+                    return Err("cards must not be empty".into());
+                }
+                Ok(())
+            }
             // Its server knows what it needs, and says so.
             Self::Extra(_) => Ok(()),
             Self::Delegate(DelegateCall::Delegate { task, .. }) => require_text("task", task),

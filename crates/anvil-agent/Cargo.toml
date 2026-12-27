@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# The flashcards the model may add to, once you say yes.
+anvil-cards.workspace = true
 anvil-context.workspace = true
 # Your documents: what the assistant finds in the folders you chose.
 anvil-docs.workspace = true

@@ -10,8 +10,8 @@
 use std::borrow::Cow;
 
 use anvil_tools::{
-    DelegateCall, DocumentsCall, ExtraCall, MemoryCall, PluginCall, RemindersCall, ToolCall,
-    WebCall,
+    DelegateCall, DocumentsCall, ExtraCall, FlashcardsCall, MemoryCall, PluginCall, RemindersCall,
+    ToolCall, WebCall,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -176,6 +176,10 @@ pub fn describe_call(call: &ToolCall) -> String {
         ToolCall::Reminders(RemindersCall::ListReminders {}) => "list_reminders".into(),
         ToolCall::Reminders(RemindersCall::ChangeReminder { number, .. }) => {
             format!("change_reminder {number}")
+        }
+        ToolCall::Flashcards(call) => {
+            let FlashcardsCall::AddFlashcards { deck, .. } = call;
+            format!("add_flashcards {} to {deck}", call.count())
         }
         ToolCall::Memory(MemoryCall::Remember { fact }) => format!("remember \"{fact}\""),
         ToolCall::Delegate(DelegateCall::Delegate { task, agent }) => match agent {

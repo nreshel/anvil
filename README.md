@@ -525,7 +525,8 @@ Switching keeps everything: chats from projects wait in the list until Developer
 again.
 
 Type what you want done and press Enter. Under the text you pick
-the mode (**Chat** only talks, and offers to switch when you want something done; **Ask**
+the mode (**Chat** only talks and saves flashcards, and offers to switch when you want something
+else done; **Ask**
 only reads, **Agent** edits and asks before commands, **Auto** runs the allowed commands too). In
 **Auto**, a message that needs no tools (a translation, a question, what a plugin's skill is for)
 is answered in words, as in Chat: the model is asked first, in a short question without thinking.
@@ -546,6 +547,16 @@ See [Two models, one GPU](#two-models-one-gpu). `@` suggests files to pin; Tab t
   that message. Applied and direct project edits stay in place. What you type and don't
   send stays with its chat (and New chat keeps its own). The trash button on a chat, or
   **Delete this chat** in the palette, deletes it, and its sandbox's unapplied changes.
+- **Flashcards** sits above Plugins, with how many there are to do today. Ask for some in a
+  chat ("Make 5 flashcards with Japanese food words"), in Chat, Agent, Auto or without Developer
+  mode: you see the cards before they're saved. A small model gets a word wrong now and then, so
+  check them; click a card in its deck to correct or delete it. **Review** shows the word, and
+  **Reading** how it's read. Space turns the card, and 1 to 4 say how well you knew it: Again,
+  Hard, Good or Easy, each with when the card comes back. Anvil works that out, never the model.
+  A deck gives you 10 new cards a day, or as many as you choose. They're in
+  `~/.anvil/flashcards.json`, on this computer only: the iPhone app has its own, and cards your
+  phone asks for in remote mode are saved here. Removing a plugin leaves them; only **Delete
+  this deck** deletes them all.
 - **Plugins** sits above Settings. Use **Add plugin** to review a folder or Git repository,
   or create a starter skill. Or ask for one in the chat, in Agent or Auto: the model writes
   the skill, you see all of it, and it's added and switched on for the project if you agree.
@@ -862,6 +873,7 @@ crates/anvil-tools     the agent's five tools: the calls and their schema, and w
 crates/anvil-context   the repo map (tree-sitter), token counts, the history kept within budget
 crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the result back
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
+crates/anvil-cards     your flashcards: kept on this device, and when each comes back
 crates/anvil-docs      your documents: reads the folders you chose, and finds the passages that fit
 crates/anvil-reminders your reminders and tasks: the list, and what "tomorrow at 10" means
 crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
