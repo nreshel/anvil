@@ -367,11 +367,27 @@ pub(crate) mod tests {
         assert!(h.query_by_label("Update").is_some());
         assert!(h.query_by_label_contains(&better).is_some());
         h.get_by_label("Set it up…").click();
+        // The frame with the click: Settings closes, and setup opens with
+        // its scan of the machine on its way.
+        h.step();
+        {
+            let app = h.state_mut();
+            assert!(!app.settings_open);
+            let setup = app.model_setup.as_mut().expect("setup opens");
+            assert_eq!(setup.purpose, Purpose::Chat);
+            assert_eq!(setup.prefer.as_deref(), Some(better.as_str()));
+            // The list of this test's computer, whatever machine runs it: a
+            // fast Mac's own scan came back within a few frames, and took the
+            // place of this one.
+            setup.scanned_instead(computer(root.path()));
+        }
         frames(&mut h, 3);
-        let app = h.state();
-        assert!(!app.settings_open);
-        let setup = app.model_setup.as_ref().expect("setup opens");
-        assert_eq!(setup.purpose, Purpose::Chat);
-        assert_eq!(setup.prefer.as_deref(), Some(better.as_str()));
+        let setup = h.state().model_setup.as_ref().expect("setup stays open");
+        assert_eq!(
+            setup.selected_name(),
+            Some(better.as_str()),
+            "the better model is selected"
+        );
+        assert_eq!(setup.prefer, None, "it's used once");
     }
 }

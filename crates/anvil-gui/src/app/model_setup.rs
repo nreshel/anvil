@@ -966,6 +966,24 @@ impl Setup {
     }
 }
 
+/// For tests elsewhere in the window.
+#[cfg(test)]
+impl Setup {
+    /// Reads `scan` next, in place of the dialog's own scan of the machine
+    /// the tests run on, which is left unread whenever it comes.
+    pub(super) fn scanned_instead(&mut self, scan: Assessment) {
+        let (tx, rx) = mpsc::channel();
+        self.tx = tx;
+        self.rx = rx;
+        let _ = self.tx.send(Event::Scanned(Ok(Arc::new(scan))));
+    }
+
+    /// The model the list has selected.
+    pub(super) fn selected_name(&self) -> Option<&str> {
+        self.choices.get(self.selected).map(Candidate::name)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
