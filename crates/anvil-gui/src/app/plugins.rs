@@ -124,6 +124,10 @@ pub(super) struct Manager {
     example: Option<(String, String)>,
     /// A search of the MCP Registry.
     registry: registry::Search,
+    /// In a test: what the look for the program a server needs answers,
+    /// without asking this computer's shell. None: it asks.
+    #[cfg(test)]
+    programs: Option<bool>,
 }
 
 /// A tool server's tools, or why it doesn't work.
@@ -148,6 +152,8 @@ impl Manager {
             catalog: Arc::new(catalog::entries()),
             example: None,
             registry: registry::Search::default(),
+            #[cfg(test)]
+            programs: None,
         }
     }
     pub fn refresh(&mut self) {

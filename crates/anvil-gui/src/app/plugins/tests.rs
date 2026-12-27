@@ -306,17 +306,10 @@ fn a_server_from_the_list_is_set_up_step_by_step() {
     // The list that comes with Anvil is on the page, with what each needs.
     h.get_by_label("SUGGESTED TOOL SERVERS");
     h.get_by_label_contains("Needs uv");
+    // As if uv isn't installed, whatever this computer has: it says how to
+    // get it.
+    h.state_mut().plugins.programs = Some(false);
     h.get_by_label("Set up Time").click();
-    wait_for(
-        &mut h,
-        "the look for uvx",
-        |h| matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.found.is_some()),
-    );
-    // As if it isn't installed: it says how to get it.
-    let Some(Dialog::Setup(setup)) = &mut h.state_mut().plugins.dialog else {
-        panic!("the setup is open");
-    };
-    setup.found = Some(false);
     frames(&mut h, 3);
     h.get_by_label("uvx isn't installed. It comes with uv.");
     h.get_by_label("Check again");
@@ -531,20 +524,14 @@ fn servers_from_the_mcp_registry_are_found_and_set_up() {
     h.get_by_label("Set up brave-search-mcp-server")
         .scroll_to_me();
     frames(&mut h, 30);
+    // As if Node.js is installed, whatever this computer has, so that the key
+    // is what it still needs. Asking the shell for npx takes a while on a Mac,
+    // and until it answers that's all the setup says it needs.
+    h.state_mut().plugins.programs = Some(true);
     h.get_by_label("Set up brave-search-mcp-server").click();
-    // Until the look for npx answers, that's all it says it needs; on a Mac it
-    // asks a login shell, which can take longer than a few frames.
-    wait_for(
-        &mut h,
-        "the look for npx",
-        |h| matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.found.is_some()),
-    );
-    // As if Node.js is installed, so that the key is what it still needs.
-    let Some(Dialog::Setup(setup)) = &mut h.state_mut().plugins.dialog else {
-        panic!("the setup is open");
-    };
-    setup.found = Some(true);
     frames(&mut h, 3);
+    assert!(matches!(&h.state().plugins.dialog, Some(Dialog::Setup(s)) if s.found == Some(true)));
+    h.get_by_label("npx is installed.");
     h.get_by_label_contains("Published by github.com/brave in the MCP Registry");
     h.get_by_label("It needs its BRAVE_API_KEY.");
     picture(&mut h, "registry-setup");

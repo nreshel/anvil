@@ -160,6 +160,11 @@ impl App {
         let Some(program) = setup.program() else {
             return;
         };
+        #[cfg(test)]
+        if let Some(found) = self.plugins.programs {
+            (setup.found, setup.looking) = (Some(found), None);
+            return;
+        }
         let needs = setup.entry.needs;
         let (done, looking) = oneshot::channel();
         (setup.found, setup.looking) = (None, Some(looking));
