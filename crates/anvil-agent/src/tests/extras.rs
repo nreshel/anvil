@@ -1288,6 +1288,25 @@ async fn a_plain_request_for_a_reminder_needs_no_model() {
 }
 
 #[tokio::test]
+async fn a_reminder_about_flashcards_is_only_a_reminder() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let mine = crate::Reminders::at(home.path());
+    let (script, requests) = script(vec![says("OK, tomorrow at 10:00.")]);
+    let agent = Agent::new(script, toolbox(project.path()), settings())
+        .with_reminders(Some(mine.clone()))
+        .with_flashcards(Some(crate::Decks::at(home.path())))
+        .as_assistant(true);
+    let task = "Remind me to review my flashcards tomorrow at 10";
+    let run = listen(agent, task, requests, yes()).await;
+    assert_eq!(mine.open().unwrap()[0].text, "Review my flashcards");
+    // They asked for no cards, so the answer isn't about missing ones.
+    let told = run.told(0);
+    assert!(told.contains("I'll remind you tomorrow at 10:00"), "{told}");
+    assert!(!told.contains("no flashcard was saved"), "{told}");
+}
+
+#[tokio::test]
 async fn without_memory_the_assistant_neither_reads_nor_remembers() {
     let run = assist(None, yes(), vec![says("Hello.")]).await;
     let system = &run.requests[0].messages[0].content;

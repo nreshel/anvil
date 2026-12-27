@@ -116,3 +116,21 @@ fn reminders_are_added_changed_and_finished() {
     frames(&mut harness, 3);
     assert!(!names(&mine).contains(&"Take the pizza out".to_string()));
 }
+
+#[test]
+fn esc_closes_the_reminders_and_nothing_behind_them() {
+    let (project, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut harness = demo(project.path());
+    harness.state_mut().prefs.developer = false;
+    harness.state_mut().reminders.store = Some(Reminders::at(home.path()));
+    harness.state_mut().flashcards.open = true;
+    harness.state_mut().reminders.open = true;
+    frames(&mut harness, 3);
+    harness.key_press(egui::Key::Escape);
+    frames(&mut harness, 3);
+    assert!(!harness.state().reminders.open);
+    assert!(harness.state().flashcards.open);
+    harness.key_press(egui::Key::Escape);
+    frames(&mut harness, 3);
+    assert!(!harness.state().flashcards.open);
+}

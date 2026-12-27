@@ -1373,7 +1373,11 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.plugins.modal_open() || self.flashcards.asking() || self.voice.asking() {
+        if self.plugins.modal_open()
+            || self.flashcards.asking()
+            || self.reminders.open
+            || self.voice.asking()
+        {
             return;
         }
         let (palette, new_task, panel, file, save, send, escape) = ctx.input_mut(|input| {
