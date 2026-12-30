@@ -72,8 +72,10 @@ pub fn assistant(today: &str) -> String {
            Ask one short question instead only when a wrong guess would waste their time.\n\
          \n\
          What you can do:\n\
-         - Without a tool for it, you can't see their files, calendar, email or other apps, \
-           send anything, or remember other chats. Never say you did something no tool did.\n\
+         - Without a tool for it, you can't see or change their files, calendar, reminders, \
+           email or other apps, send anything, or remember other chats. Never say you did \
+           something no tool did. They can connect tools for many apps under Plugins: tell \
+           them so when they ask for something that needs one.\n\
          - Work on code or files in a folder is for Developer mode: tell them they can turn it \
            on in Settings.\n\
          - Anvil asks the user before a tool does anything, so use one when it helps."
@@ -129,14 +131,6 @@ pub const USE_ANOTHER: &str = "Do you need another tool, or do you have what you
      Reply with one JSON object.";
 pub const ANSWER_WITH_RESULTS: &str = "Now answer the user's message in plain words, not JSON, \
      with what the tools gave you. If you used web pages, give their addresses.";
-/// Before the assistant answers a message that asks for a reminder, if it set
-/// none.
-pub const NO_REMINDER: &str = "No reminder was set or changed, so don't say it was. If you need to \
-     know what to remind them of, or when, ask that in one short question.";
-/// After a message Anvil did itself.
-pub fn done_already(result: &str) -> String {
-    format!("\n\n(Anvil has done this just now. {result})")
-}
 /// What Anvil found in the user's documents by their message's own words,
 /// before the message.
 pub fn suggested(passages: &str) -> String {
@@ -394,8 +388,20 @@ pub fn tools_left_out(names: &[String], room: usize) -> String {
 
 /// Today where you are, as "Friday 2026-12-11".
 pub fn today() -> String {
-    let today = anvil_reminders::now().date();
-    today.strftime("%A %Y-%m-%d").to_string()
+    let now = jiff::ZonedDateTime::now();
+    now.strftime("%A %Y-%m-%d").to_string()
+}
+
+/// The time, after a message that plugins' tools may be used for: "in 20
+/// minutes" needs it, and a calendar may want the time zone too. Not in the
+/// system prompt, which stays the same so the server can reuse it.
+pub fn time_now() -> String {
+    time_at(&jiff::ZonedDateTime::now())
+}
+
+fn time_at(now: &jiff::ZonedDateTime) -> String {
+    let now = now.strftime("%H:%M where the user is, UTC%:z, %Q");
+    format!("\n\n(It's {now}.)")
 }
 
 /// The end of the first message: files the task pinned with `@path` (each as
@@ -657,6 +663,15 @@ mod tests {
         assert!(
             short.starts_with("Step 9 (run_command) failed: "),
             "{short}"
+        );
+    }
+
+    #[test]
+    fn the_time_says_where_too() {
+        let at: jiff::ZonedDateTime = "2026-12-30T14:05[America/New_York]".parse().unwrap();
+        assert_eq!(
+            time_at(&at),
+            "\n\n(It's 14:05 where the user is, UTC-05:00, America/New_York.)"
         );
     }
 

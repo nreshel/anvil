@@ -506,19 +506,6 @@ passages. The model can search again with other words, or read a whole document.
 - The iPhone app has it too, without your computer: folders from Files or iCloud Drive, with an
   index of its own on the phone.
 
-**Reminders.** Say *Remind me to call the bank tomorrow at 10*, or *Put oat milk on my list*.
-When it's time, the system shows a notification, and the window a card with **Done** and
-**Later**. **Reminders** in the sidebar has the whole list: add, change, finish or delete them
-there, without the model.
-
-- Times are in English: *in 20 minutes*, *friday at 18:30*, *every weekday at 8*, *on the 1st*,
-  *2026-12-31 9:00*. Anvil works out the date, not the model, and says it in the answer. A
-  plainly worded *Remind me to … tomorrow at 10* it sets by itself, whatever the model does.
-- Anvil has to be running to tell you; minimized is fine. What it missed, it tells you when you
-  open it again.
-- They stay on this computer, in `~/.anvil/reminders.json`, and aren't on your phone yet.
-- The everyday assistant keeps them. In Developer mode the list is there if it has something.
-
 It's off for someone new, and on for anyone who used Anvil before there was a switch, who
 starts it with a folder (`anvil-gui path/to/project`), or who sets up a model for coding.
 Switching keeps everything: chats from projects wait in the list until Developer mode is on
@@ -737,8 +724,9 @@ in, so you can check them), **Try it** with its tools' switches, and where it's 
 one paste are added together.
 
 **Suggested tool servers**, further down the Plugins page, are a short list that comes with
-Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and Brave Search.
-**Set up** walks through one:
+Anvil: Apple Calendar and Reminders (on a Mac), online calendars (CalDAV), Time, Context7,
+DeepWiki, files outside the project, Memory, GitHub and Brave Search. **Set up** walks through
+one:
 
 1. What it needs: Anvil looks for `npx` (Node.js) or `uvx` (uv). If it's missing, you get the
    command that installs it on your system, and **Check again**.
@@ -754,6 +742,20 @@ Anvil: Time, Context7, DeepWiki, files outside the project, Memory, GitHub and B
 
 Then **Try it in a chat** puts a question for it in the message box. Any plugin can be on in
 every project: **In every project** on its page.
+
+**Your calendar and reminders.** Anvil has no list of its own: it works in the apps you use.
+Once one of these is set up, say *Remind me to call the bank tomorrow at 10* or *Put lunch with
+Ana in my calendar for Friday at 12:30*. You see what it's about to add, and say yes.
+
+- **Apple Calendar and Reminders**, on a Mac: the Calendar and Reminders apps, with every
+  account you have in them, Google's too. macOS asks once whether Anvil may use them. If it
+  doesn't ask, look in **System Settings**, **Privacy & Security**, under **Calendars** and
+  **Reminders**.
+- **Online calendar (CalDAV)**, on any system: iCloud, Nextcloud, Fastmail and others, with an
+  app password. iCloud's reminders and Google Calendar don't work this way.
+
+Another app is the same steps: search the MCP Registry for it, or paste what its page says. To
+suggest one to everyone, add a block to `crates/anvil-agent/src/plugins/catalog.json`.
 
 **More from the MCP Registry.** Below the suggested ones, the Plugins page can search the
 [MCP Registry](https://registry.modelcontextprotocol.io), a public list of thousands of tool
@@ -875,7 +877,6 @@ crates/anvil-sandbox   a git worktree per task: snapshots, undo, applying the re
 crates/anvil-eval      eval tasks and reports: load, prepare, judge, summarise, compare
 crates/anvil-cards     your flashcards: kept on this device, and when each comes back
 crates/anvil-docs      your documents: reads the folders you chose, and finds the passages that fit
-crates/anvil-reminders your reminders and tasks: the list, and what "tomorrow at 10" means
 crates/anvil-mcp       tools from outside: tool servers (MCP) and web search
 crates/anvil-voice     a natural voice: text into sound, on the device
 crates/anvil-setup     anvil.toml to settings, what each model offers, and which model a task gets (opens and closes models); for both binaries

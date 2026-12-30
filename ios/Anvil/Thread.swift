@@ -387,7 +387,6 @@ struct ToolRow: View {
         case "read_document": "doc.text"
         case "add_plugin", "server": "powerplug"
         case "remember": "brain"
-        case "add_reminder", "list_reminders", "change_reminder": "bell"
         case "add_flashcards": "rectangle.on.rectangle.angled"
         case "skill": "sparkles"
         case "note": "info.circle"
