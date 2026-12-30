@@ -966,8 +966,26 @@ impl Setup {
     }
 }
 
+/// For tests elsewhere in the window.
 #[cfg(test)]
-pub(super) mod tests {
+impl Setup {
+    /// Reads `scan` next, in place of the dialog's own scan of the machine
+    /// the tests run on, which is left unread whenever it comes.
+    pub(super) fn scanned_instead(&mut self, scan: Assessment) {
+        let (tx, rx) = mpsc::channel();
+        self.tx = tx;
+        self.rx = rx;
+        let _ = self.tx.send(Event::Scanned(Ok(Arc::new(scan))));
+    }
+
+    /// The model the list has selected.
+    pub(super) fn selected_name(&self) -> Option<&str> {
+        self.choices.get(self.selected).map(Candidate::name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
     use std::path::{Path, PathBuf};
 
     use anvil_config::Config;
@@ -989,20 +1007,6 @@ pub(super) mod tests {
         let mut scan = computer(root);
         (scan.phone, scan.closable) = (false, None);
         scan
-    }
-
-    /// The scan of `laptop(root)` arrives, in place of one of the computer
-    /// running this test.
-    pub(in crate::app) fn scan_arrives(setup: &mut Setup, root: &Path) {
-        (setup.tx, setup.rx) = mpsc::channel();
-        let scan = Arc::new(laptop(root));
-        setup.tx.send(Event::Scanned(Ok(scan))).unwrap();
-    }
-
-    /// The model that's selected, once the scan is there.
-    pub(in crate::app) fn selected(setup: &Setup) -> Option<&Candidate> {
-        setup.scan.as_ref()?;
-        setup.choices.get(setup.selected)
     }
 
     /// As setup reports it: a file of its own, with only its own model in it.
