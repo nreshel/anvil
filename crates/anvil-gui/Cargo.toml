@@ -6,7 +6,6 @@ edition.workspace = true
 
 [dependencies]
 anvil-agent.workspace = true
-anvil-reminders.workspace = true
 # Your flashcards, and when each comes back.
 anvil-cards.workspace = true
 anvil-config.workspace = true

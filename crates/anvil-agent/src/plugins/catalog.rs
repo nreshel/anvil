@@ -5,8 +5,10 @@
 //! `.mcp.json`, like pasting its settings does, but the keys go to the
 //! system's key store ([`super::keys`]) and the file only names them.
 //!
-//! The list is `catalog.json`, next to this file. Things Anvil does by itself
-//! aren't in it: searching the web, reading a page, the project's files, git.
+//! The list is `catalog.json`, next to this file: one more server is one more
+//! block there, and nothing else. `only` names the systems it runs on, if not
+//! all: `macos`, `windows`, `linux`. Things Anvil does by itself aren't in it:
+//! searching the web, reading a page, the project's files, git.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -140,11 +142,35 @@ impl Needs {
     }
 }
 
-/// The whole list.
+/// One in the file, and where it runs.
+#[derive(Deserialize)]
+struct Listed {
+    /// The systems it runs on, by Rust's names for them. Empty: all.
+    #[serde(default)]
+    only: Vec<String>,
+    #[serde(flatten)]
+    entry: Entry,
+}
+
+/// Those that run on this system.
 pub fn entries() -> Vec<Entry> {
+    on(std::env::consts::OS)
+}
+
+/// Those that run on `system`.
+fn on(system: &str) -> Vec<Entry> {
+    listed()
+        .into_iter()
+        .filter(|listed| listed.only.is_empty() || listed.only.iter().any(|os| os == system))
+        .map(|listed| listed.entry)
+        .collect()
+}
+
+/// The whole list.
+fn listed() -> Vec<Listed> {
     #[derive(Deserialize)]
     struct File {
-        servers: Vec<Entry>,
+        servers: Vec<Listed>,
     }
     match serde_json::from_str::<File>(include_str!("catalog.json")) {
         Ok(file) => file.servers,
@@ -241,11 +267,15 @@ mod tests {
 
     #[test]
     fn every_entry_is_complete_and_can_be_set_up() {
-        let all = entries();
+        let all = listed();
         assert!(all.len() >= 5, "{}", all.len());
         let mut ids = Vec::new();
-        for entry in &all {
+        for Listed { only, entry } in &all {
             let id = &entry.id;
+            for system in only {
+                let known = ["macos", "windows", "linux"].contains(&system.as_str());
+                assert!(known, "{id}: {system}");
+            }
             assert_eq!(super::super::slug(id).as_deref(), Some(id.as_str()));
             assert!(!ids.contains(id), "{id} twice");
             ids.push(id.clone());
@@ -281,6 +311,17 @@ mod tests {
             for key in &entry.keys {
                 assert!(places.contains(&key.name), "{id}: {}", key.name);
             }
+        }
+    }
+
+    #[test]
+    fn a_server_is_only_suggested_where_it_runs() {
+        let has = |system: &str, id: &str| on(system).iter().any(|entry| entry.id == id);
+        assert!(has("macos", "apple-calendar"));
+        assert!(!has("windows", "apple-calendar"));
+        assert!(!has("linux", "apple-calendar"));
+        for system in ["macos", "windows", "linux"] {
+            assert!(has(system, "caldav"), "{system}");
         }
     }
 

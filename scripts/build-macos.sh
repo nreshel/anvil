@@ -66,6 +66,16 @@ cat > "$contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Anvil writes down what you say, on this Mac. Your voice never leaves it.</string>
+    <!-- For a tool server Anvil starts: macOS asks in Anvil's name, and refuses without these.
+         The first of each pair is for macOS 14 and later. -->
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>A calendar tool you added to Anvil reads and changes your events when you ask.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>A calendar tool you added to Anvil reads and changes your events when you ask.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>A reminders tool you added to Anvil reads and changes your reminders when you ask.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>A reminders tool you added to Anvil reads and changes your reminders when you ask.</string>
 </dict>
 </plist>
 PLIST

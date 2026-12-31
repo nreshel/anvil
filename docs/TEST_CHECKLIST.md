@@ -126,23 +126,29 @@ You need a microphone, and sound.
 - [ ] Press Enter while it speaks, then say "goodbye".
       **You should** hear it stop and see it listen, and then see the conversation end.
 
-### A8. Reminders
+### A8. Your calendar and reminders
 
-Turn **Developer mode** off first (**Settings**).
+On a Mac, with Anvil from the `.dmg`: started from a terminal, macOS asks for the terminal
+instead. Turn **Developer mode** off first (**Settings**).
 
-- [ ] In a chat, send *Remind me to stretch in 2 minutes*. Then minimize Anvil and wait.
-      **You should see** the answer say the right time, and then a notification with *Stretch*.
-      On a Mac it says it's from Script Editor; if there's none, allow Script Editor in **System
-      Settings**, under **Notifications**.
-- [ ] Open the window again.
-      **You should see** a card above the message box. **Later**, **In 10 minutes** makes it go,
-      and it comes back then.
-- [ ] Send *Put oat milk on my list*, then *What's on my list?*
-      **You should see** the milk in the answer, and in **Reminders** at the bottom left.
-- [ ] Add one for 2 minutes from now, quit Anvil, wait 3 minutes and open it.
-      **You should see** the notification and the card soon after it opens.
-- [ ] On a Mac, set one for 30 minutes from now and leave Anvil hidden behind other windows.
-      **You should see** the notification within a minute of its time.
+- [ ] In **Plugins**, under **Suggested tool servers**, choose **Set up** for **Apple Calendar and
+      Reminders**, then **Try it**.
+      **You should see** 5 tools. Then **Add**.
+- [ ] In a chat, send *Remind me to stretch in 20 minutes*.
+      **You should see** what it will add, with the right time, and after your yes macOS asks
+      about your reminders. *Stretch* is in the Reminders app: ______
+- [ ] Send *Put lunch with Ana in my calendar for Friday at 12:30*.
+      **You should see** it on Friday in the Calendar app: ______
+- [ ] Send *What's in my calendar this week?*
+      **You should see** the lunch, and your other events.
+
+On Windows, or for a calendar on the web:
+
+- [ ] Set up **Online calendar (CalDAV)** with an app password, and send the same lunch.
+      **You should see** it in that calendar. Which one you tried: ______
+- [ ] Switch the plugin off, and send *Remind me to call Ana tomorrow*.
+      **You should see** it say it can't by itself, and that you can connect something under
+      **Plugins**; not that it will remind you.
 
 ## B. On a laptop
 
