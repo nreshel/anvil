@@ -320,7 +320,8 @@ impl Web {
                             .collect(),
                     };
                     let here = Path::new(".");
-                    let opened = Server::connect(&connection, here, self.limits, cancel).await?;
+                    let opened =
+                        Server::connect(&connection, here, self.limits, None, cancel).await?;
                     server.insert(Arc::new(opened)).clone()
                 }
             }

@@ -44,7 +44,9 @@ pub use anvil_context::MapSettings;
 /// Re-exported: the user's documents, for `Agent::with_documents`.
 pub use anvil_docs::{Library, Status as DocumentsStatus};
 /// Re-exported: what web search is made with, for `Agent::with_web`.
-pub use anvil_mcp::{Connection, Provider, ServerSpec, Web};
+pub use anvil_mcp::{
+    App, Connection, InMemory, Keeper, McpError, Provider, ServerSpec, Web, sign_in,
+};
 /// Re-exported: callers hand one to `Agent::with_sandbox`.
 pub use anvil_sandbox::Sandbox;
 pub use check::{Condensed, Problem, condense, problems};

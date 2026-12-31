@@ -9,6 +9,7 @@
 //!   say which servers to start.
 //! - [`server`]: starts one or connects to it, asks for its tools, calls them.
 //! - [`schema`]: makes a tool's schema small and plain enough for a grammar.
+//! - [`sign_in`]: signs in to a server through your browser, and stays so.
 //! - [`web`]: web search. It's built from two public servers that search and
 //!   read pages, but with Anvil's own two tools in front.
 //! - [`registry`]: searches the MCP Registry, a public list of servers.
@@ -19,12 +20,14 @@ pub mod config;
 pub mod registry;
 pub mod schema;
 pub mod server;
+pub mod sign_in;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod web;
 
 pub use config::{Connection, ServerSpec};
 pub use server::{Limits, Server, Tool, find_program};
+pub use sign_in::{App, InMemory, Keep, Keeper, sign_in};
 pub use web::{Provider, Web};
 
 /// What can go wrong with a server.
@@ -42,8 +45,16 @@ pub enum McpError {
     Address(String),
     #[error("it couldn't be started: {0}")]
     Start(String),
-    #[error("it wants you to sign in, which Anvil can't do yet. A key in its settings may work")]
+    /// Nobody signed in, or that ended.
+    #[error("it wants you to sign in")]
     SignIn,
+    #[error("it has no sign-in that Anvil knows. It may want a key in its settings")]
+    NoSignIn,
+    /// It doesn't take apps it hasn't met: see [`App`].
+    #[error("it only takes apps that are registered with it, so it needs a client ID")]
+    NeedsApp,
+    #[error("the sign-in didn't work: {0}")]
+    NotSignedIn(String),
     #[error("no answer after {0} s")]
     Slow(u64),
     #[error("the connection broke: {0}")]

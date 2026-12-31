@@ -328,10 +328,14 @@ impl Extras {
                 }));
             }
             let (folder, cancel, events) = (folder.clone(), cancel.clone(), events.clone());
+            let signed_in = crate::keys::sign_in(&plugin, &name);
             starting.spawn(async move {
                 let opened = match reopen(waiting, &name, &events).await {
                     Some(server) => Ok(server),
-                    None => Server::connect(&connection, &folder, limits, &cancel).await,
+                    None => {
+                        let signed_in = Some(&signed_in);
+                        Server::connect(&connection, &folder, limits, signed_in, &cancel).await
+                    }
                 };
                 (index, plugin, name, off, keep, connection, opened)
             });
@@ -358,7 +362,13 @@ impl Extras {
                 Err(McpError::Cancelled) => {}
                 Err(error) => send(AgentEvent::Server(ServerNews::Failed {
                     server,
-                    why: error.to_string(),
+                    why: match error {
+                        // Where, for you: the iPhone app has no sign-in yet.
+                        McpError::SignIn if !cfg!(target_os = "ios") => {
+                            format!("{error}. You can on its plugin's page, under Plugins")
+                        }
+                        error => error.to_string(),
+                    },
                 })),
             }
         }

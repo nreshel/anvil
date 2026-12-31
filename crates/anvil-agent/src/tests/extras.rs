@@ -225,6 +225,42 @@ async fn a_server_that_is_gone_does_not_stop_the_work() {
     assert!(matches!(run.outcome, Outcome::Finished { .. }));
 }
 
+#[tokio::test]
+async fn a_task_uses_your_sign_in_and_says_when_it_ended() {
+    use anvil_mcp::testing::{Accounts, browse};
+
+    let accounts = Accounts::default();
+    let address = clock().behind(&accounts).start().unwrap();
+    let run = async || {
+        let dir = tempfile::tempdir().unwrap();
+        let mut plugin = plugin(dir.path(), &address);
+        // Its own name: every test shares the keys in memory.
+        plugin.name = "time-signed-in".into();
+        let setup = Setup {
+            approval: Approval::Full,
+            answers: yes(),
+            plugin: Some(plugin),
+            web: None,
+        };
+        play(setup, vec![says(PLAN), says(DONE)]).await
+    };
+    let ended = "clock can't be used: it wants you to sign in. You can on its plugin's page, \
+                 under Plugins.";
+    assert_eq!(run().await.log[2], ended);
+
+    let open = |page: &str| {
+        let page = page.to_string();
+        tokio::spawn(async move { browse(&page).await });
+    };
+    let keeper = crate::keys::sign_in("time-signed-in", "clock");
+    anvil_mcp::sign_in(&address, None, &keeper, open)
+        .await
+        .unwrap();
+    assert_eq!(run().await.log[2], "clock is ready: 2 tools");
+    accounts.end_all();
+    assert_eq!(run().await.log[2], ended);
+}
+
 /// A run in `project` that leaves its servers in `kept`.
 async fn play_kept(project: &Path, plugin: &Plugin, kept: &crate::RunningServers) -> Run {
     let (script, requests) = script(vec![says(PLAN), says(DONE)]);

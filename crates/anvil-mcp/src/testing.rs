@@ -7,6 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use reqwest::Url;
 use serde_json::{Value, json};
 
 /// What it was asked: the method's name, its parameters and the HTTP headers.
@@ -29,6 +30,205 @@ pub struct FakeServer {
     asked: Arc<Mutex<Vec<Asked>>>,
     /// It hangs up on everyone: a server that stopped.
     down: Arc<AtomicBool>,
+    /// It wants you to sign in.
+    accounts: Option<Accounts>,
+}
+
+/// The sign-in service of a [`FakeServer`], which says yes to everyone.
+#[derive(Clone, Default)]
+pub struct Accounts(Arc<Mutex<Books>>);
+
+#[derive(Default)]
+struct Books {
+    /// The apps it knows, with their secrets.
+    apps: Vec<(String, String)>,
+    /// It doesn't let apps introduce themselves.
+    closed: bool,
+    /// What it says in place of a yes.
+    says_no: Option<String>,
+    /// How long a token works, in seconds.
+    lasts: Option<u64>,
+    code: Option<String>,
+    tokens: Vec<String>,
+    /// What renews a token, each good for one time.
+    renewals: Vec<String>,
+    /// Counts up, so everything it hands out is new.
+    count: usize,
+    /// What its token page was asked for, as `name=value` pairs.
+    asked: Vec<Vec<(String, String)>>,
+}
+
+impl Accounts {
+    fn books(&self) -> std::sync::MutexGuard<'_, Books> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Only this app may sign in: it can't introduce itself.
+    pub fn only(self, id: &str, secret: &str) -> Self {
+        self.books().closed = true;
+        self.books().apps.push((id.into(), secret.into()));
+        self
+    }
+
+    /// Tokens work this many seconds from now on.
+    pub fn lasting(self, seconds: u64) -> Self {
+        self.books().lasts = Some(seconds);
+        self
+    }
+
+    /// It turns everyone away, with these words.
+    pub fn says_no(&self, words: &str) {
+        self.books().says_no = Some(words.into());
+    }
+
+    /// Ends every sign-in: tokens stop working and can't be renewed.
+    pub fn end_all(&self) {
+        let mut books = self.books();
+        books.tokens.clear();
+        books.renewals.clear();
+    }
+
+    /// How many tokens it gave, and how many of them were renewals.
+    pub fn given(&self) -> (usize, usize) {
+        let books = self.books();
+        let renewed = |pairs: &&Vec<(String, String)>| {
+            let renews = ("grant_type".to_string(), "refresh_token".to_string());
+            pairs.contains(&renews)
+        };
+        let renewed = books.asked.iter().filter(renewed).count();
+        (books.asked.len(), renewed)
+    }
+
+    /// The answer to a request that isn't for the tool server itself: status,
+    /// another header, and body. `here`: its own address.
+    fn answer(&self, here: &str, line: &str, body: &[u8]) -> Option<(String, String, String)> {
+        let target = line.split(' ').nth(1)?;
+        let url = Url::parse(here).ok()?.join(target).ok()?;
+        let ok = |body: Value| Some(("200 OK".into(), String::new(), body.to_string()));
+        let no = |why: &str| {
+            let body = json!({ "error": why }).to_string();
+            Some(("400 Bad Request".into(), String::new(), body))
+        };
+        let mut books = self.books();
+        let pairs =
+            |url: &Url| -> Vec<(String, String)> { url.query_pairs().into_owned().collect() };
+        let find = |pairs: &[(String, String)], name: &str| {
+            let found = pairs.iter().find(|(key, _)| key == name);
+            found.map(|(_, value)| value.clone()).unwrap_or_default()
+        };
+        match url.path() {
+            "/.well-known/oauth-protected-resource/mcp" => ok(json!({
+                "resource": format!("{here}/mcp"),
+                "authorization_servers": [here],
+                "scopes_supported": ["things.read"],
+            })),
+            "/.well-known/oauth-authorization-server" => {
+                let mut about = json!({
+                    "issuer": here,
+                    "authorization_endpoint": format!("{here}/authorize"),
+                    "token_endpoint": format!("{here}/token"),
+                    "code_challenge_methods_supported": ["S256"],
+                });
+                if !books.closed {
+                    about["registration_endpoint"] = json!(format!("{here}/register"));
+                }
+                ok(about)
+            }
+            "/register" => {
+                books.count += 1;
+                let app = (format!("app-{}", books.count), "app-secret".to_string());
+                books.apps.push(app.clone());
+                let asked: Value = serde_json::from_slice(body).unwrap_or_default();
+                ok(json!({
+                    "client_id": app.0,
+                    "client_secret": app.1,
+                    "redirect_uris": asked["redirect_uris"],
+                }))
+            }
+            "/authorize" => {
+                let asked = pairs(&url);
+                let known = books
+                    .apps
+                    .iter()
+                    .any(|(id, _)| *id == find(&asked, "client_id"));
+                if !known || find(&asked, "code_challenge").is_empty() {
+                    return no("invalid_request");
+                }
+                let mut back = Url::parse(&find(&asked, "redirect_uri")).ok()?;
+                books.count += 1;
+                let code = format!("code-{}", books.count);
+                match &books.says_no {
+                    Some(words) => back
+                        .query_pairs_mut()
+                        .append_pair("error", "access_denied")
+                        .append_pair("error_description", words),
+                    None => back.query_pairs_mut().append_pair("code", &code),
+                };
+                back.query_pairs_mut()
+                    .append_pair("state", &find(&asked, "state"));
+                books.code = Some(code);
+                let to = format!("Location: {back}\r\n");
+                Some(("302 Found".into(), to, String::new()))
+            }
+            "/token" => {
+                let form = format!("http://form/?{}", String::from_utf8_lossy(body));
+                let asked = pairs(&Url::parse(&form).ok()?);
+                books.asked.push(asked.clone());
+                let good = if find(&asked, "grant_type") == "refresh_token" {
+                    let renews = find(&asked, "refresh_token");
+                    let place = books.renewals.iter().position(|known| *known == renews);
+                    place.map(|place| books.renewals.remove(place)).is_some()
+                } else {
+                    let code = books.code.take();
+                    code == Some(find(&asked, "code")) && !find(&asked, "code_verifier").is_empty()
+                };
+                if !good {
+                    return no("invalid_grant");
+                }
+                books.count += 1;
+                let (token, renews) = (
+                    format!("token-{}", books.count),
+                    format!("renews-{}", books.count),
+                );
+                // An older token stops when there's a new one.
+                books.tokens = vec![token.clone()];
+                books.renewals.push(renews.clone());
+                ok(json!({
+                    "access_token": token,
+                    "token_type": "Bearer",
+                    "refresh_token": renews,
+                    "expires_in": books.lasts.unwrap_or(3600),
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a request brings a token that works.
+    fn lets_in(&self, lines: &[String]) -> bool {
+        let books = self.books();
+        lines.iter().any(|line| {
+            let token = line
+                .split_once(':')
+                .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .and_then(|(_, value)| value.trim().strip_prefix("Bearer "));
+            token.is_some_and(|token| books.tokens.iter().any(|known| known == token))
+        })
+    }
+
+    /// Whether an app's request brings a secret: every app here has one.
+    fn proven(lines: &[String]) -> bool {
+        lines
+            .iter()
+            .any(|line| line.to_lowercase().starts_with("authorization: basic "))
+    }
+}
+
+/// Opens `page` the way a browser does, says yes there, and follows the way
+/// back. What the last page shows.
+pub async fn browse(page: &str) -> Result<String, reqwest::Error> {
+    let answer = reqwest::Client::new().get(page).send().await?;
+    answer.text().await
 }
 
 impl FakeServer {
@@ -44,7 +244,14 @@ impl FakeServer {
             work: Arc::new(work),
             asked: Arc::default(),
             down: Arc::default(),
+            accounts: None,
         }
+    }
+
+    /// Answers only those who signed in with `accounts`.
+    pub fn behind(mut self, accounts: &Accounts) -> Self {
+        self.accounts = Some(accounts.clone());
+        self
     }
 
     /// Hangs up on everyone from now on (`true`), like a server that
@@ -152,9 +359,38 @@ impl FakeServer {
         });
         let mut body = vec![0; length.unwrap_or(0)];
         reader.read_exact(&mut body)?;
-        let post = lines.first().is_some_and(|line| line.starts_with("POST"));
+        let first = lines.first().cloned().unwrap_or_default();
+        if let Some(accounts) = &self.accounts {
+            let here = format!("http://{}", stream.local_addr()?);
+            let to_tools = first.split(' ').nth(1) == Some("/mcp");
+            let answer = if to_tools && accounts.lets_in(&lines) {
+                None
+            } else if to_tools {
+                let place = format!("{here}/.well-known/oauth-protected-resource/mcp");
+                let header = format!("WWW-Authenticate: Bearer resource_metadata=\"{place}\"\r\n");
+                Some(("401 Unauthorized".into(), header, String::new()))
+            } else if first.contains(" /token ") && !Accounts::proven(&lines) {
+                Some((
+                    "401 Unauthorized".into(),
+                    String::new(),
+                    r#"{"error":"invalid_client"}"#.into(),
+                ))
+            } else {
+                let found = accounts.answer(&here, &first, &body);
+                Some(found.unwrap_or(("404 Not Found".into(), String::new(), String::new())))
+            };
+            if let Some((status, header, answer)) = answer {
+                let mut stream = stream;
+                return write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\n{header}Content-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        }
         let message: Value = serde_json::from_slice(&body).unwrap_or_default();
-        let (status, answer) = if !post {
+        let (status, answer) = if !first.starts_with("POST") {
             // It never has news of its own.
             ("405 Method Not Allowed", String::new())
         } else {

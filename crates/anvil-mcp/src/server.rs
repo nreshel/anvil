@@ -31,7 +31,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Connection, McpError, schema, start_of};
+use crate::{Connection, Keeper, McpError, schema, sign_in, start_of};
 
 /// How long to wait, and how much to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,11 +83,13 @@ struct Said(Arc<Mutex<String>>);
 
 impl Server {
     /// Starts it or connects to it. The places in `connection` must be
-    /// filled in. A program starts in `folder`.
+    /// filled in. A program starts in `folder`. `signed_in` has your sign-in
+    /// to a server on the web, if you did.
     pub async fn connect(
         connection: &Connection,
         folder: &Path,
         limits: Limits,
+        signed_in: Option<&Keeper>,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         let said = Said::default();
@@ -96,14 +98,20 @@ impl Server {
                 // Asks your shell the first time, which takes a moment.
                 let _ = tokio::task::spawn_blocking(search_path).await;
             }
-            let first = reach(connection, folder, &said, both_protocols()).await?;
+            let way = Way {
+                connection,
+                folder,
+                signed_in,
+                said: &said,
+            };
+            let first = way.reach(both_protocols()).await?;
             let running = match first {
                 // A few servers stop, or answer oddly, when they're asked
                 // something before the greeting. Again, with the greeting.
                 Err(error) if !error.is_authorization_required() => {
                     said.clear();
                     let greet = ClientLifecycleMode::Initialize;
-                    reach(connection, folder, &said, greet).await?
+                    way.reach(greet).await?
                 }
                 first => first,
             };
@@ -196,32 +204,65 @@ fn both_protocols() -> ClientLifecycleMode {
 
 type Running = RunningService<RoleClient, ClientConfig>;
 
-/// One try. The outer error: it couldn't even be started.
-async fn reach(
-    connection: &Connection,
-    folder: &Path,
-    said: &Said,
-    how: ClientLifecycleMode,
-) -> Result<Result<Running, ClientInitializeError>, McpError> {
-    Ok(match connection {
-        Connection::Command {
-            command,
-            args,
-            env,
-            cwd,
-        } => {
-            let program = Program {
+/// How to get to a server.
+struct Way<'a> {
+    connection: &'a Connection,
+    folder: &'a Path,
+    signed_in: Option<&'a Keeper>,
+    said: &'a Said,
+}
+
+impl Way<'_> {
+    /// One try. The outer error: it couldn't even be started.
+    async fn reach(
+        &self,
+        how: ClientLifecycleMode,
+    ) -> Result<Result<Running, ClientInitializeError>, McpError> {
+        let folder = self.folder;
+        Ok(match self.connection {
+            Connection::Command {
                 command,
                 args,
                 env,
-                folder: &cwd
-                    .as_ref()
-                    .map_or(folder.to_path_buf(), |own| folder.join(own)),
-            };
-            open(program.start(said)?, how).await
-        }
-        Connection::Http { url, headers } => open(web(url, headers)?, how).await,
-    })
+                cwd,
+            } => {
+                let program = Program {
+                    command,
+                    args,
+                    env,
+                    folder: &cwd
+                        .as_ref()
+                        .map_or(folder.to_path_buf(), |own| folder.join(own)),
+                };
+                open(program.start(self.said)?, how).await
+            }
+            Connection::Http { url, headers } => {
+                let (client, config) = web(url, headers)?;
+                // A key in its settings goes before a sign-in.
+                let signed_in = self.signed_in.filter(|_| !self.connection.has_key());
+                let signed_in = match signed_in {
+                    Some(keeper) => sign_in::client(url, client.clone(), keeper).await?,
+                    None => None,
+                };
+                match signed_in {
+                    Some(client) => {
+                        open(
+                            StreamableHttpClientTransport::with_client(client, config),
+                            how,
+                        )
+                        .await
+                    }
+                    None => {
+                        open(
+                            StreamableHttpClientTransport::with_client(client, config),
+                            how,
+                        )
+                        .await
+                    }
+                }
+            }
+        })
+    }
 }
 
 /// `impl IntoTransport<...>`: a child process or a web connection, whichever
@@ -350,12 +391,8 @@ pub fn find_program(program: &str) -> Option<PathBuf> {
     which::which_in(program, search_path(), std::env::temp_dir()).ok()
 }
 
-fn web(
-    url: &str,
-    headers: &BTreeMap<String, String>,
-) -> Result<StreamableHttpClientTransport<reqwest::Client>, McpError> {
-    use reqwest::header::{HeaderName, HeaderValue};
-
+/// `url`, if nobody on the way can read what's sent there.
+pub(crate) fn safe(url: &str) -> Result<reqwest::Url, McpError> {
     let address = reqwest::Url::parse(url)
         .map_err(|_| McpError::Address(format!("{url} isn't a web address")))?;
     let here = matches!(
@@ -368,6 +405,16 @@ fn web(
              https://"
         )));
     }
+    Ok(address)
+}
+
+fn web(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> Result<(reqwest::Client, StreamableHttpClientTransportConfig), McpError> {
+    use reqwest::header::{HeaderName, HeaderValue};
+
+    let address = safe(url)?;
     let mut own = HashMap::new();
     for (name, value) in headers {
         let (Ok(name), Ok(mut value)) = (name.parse::<HeaderName>(), value.parse::<HeaderValue>())
@@ -399,7 +446,7 @@ fn web(
         .map_err(|error| McpError::Start(cause(&error)))?;
     let config =
         StreamableHttpClientTransportConfig::with_uri(address.as_str()).custom_headers(own);
-    Ok(StreamableHttpClientTransport::with_client(client, config))
+    Ok((client, config))
 }
 
 fn tool(listed: &rmcp::model::Tool) -> Tool {
@@ -477,6 +524,11 @@ fn not_opened(error: &ClientInitializeError) -> McpError {
 
 fn failed(error: &ServiceError) -> McpError {
     match error {
+        // The sign-in ended while it was running.
+        error if error.is_authorization_required() => McpError::SignIn,
+        error if error.auth_challenge().is_some() => {
+            McpError::Refused("your sign-in there doesn't allow this".into())
+        }
         ServiceError::McpError(data) => McpError::Refused(data.message.to_string()),
         ServiceError::Cancelled { .. } => McpError::Cancelled,
         other => lost(other),
@@ -499,7 +551,7 @@ fn lost(error: &(dyn Error + 'static)) -> McpError {
 }
 
 /// The innermost reason: the layers around it only repeat the address.
-fn cause(error: &(dyn Error + 'static)) -> String {
+pub(crate) fn cause(error: &(dyn Error + 'static)) -> String {
     let mut inner = error;
     while let Some(source) = inner.source() {
         inner = source;
@@ -567,7 +619,7 @@ mod tests {
 
     async fn connect(connection: &Connection) -> Result<Server, McpError> {
         let cancel = CancellationToken::new();
-        Server::connect(connection, Path::new("."), Limits::default(), &cancel).await
+        Server::connect(connection, Path::new("."), Limits::default(), None, &cancel).await
     }
 
     #[tokio::test]

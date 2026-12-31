@@ -94,6 +94,7 @@ async fn connect(kind: &str, env: &[(&str, &str)], start: u64) -> Result<Server,
         &connection,
         Path::new("."),
         limits,
+        None,
         &CancellationToken::new(),
     )
     .await
@@ -142,7 +143,7 @@ async fn its_last_words_say_why_it_stopped() {
         cwd: None,
     };
     let cancel = CancellationToken::new();
-    let opened = Server::connect(&missing, Path::new("."), Limits::default(), &cancel).await;
+    let opened = Server::connect(&missing, Path::new("."), Limits::default(), None, &cancel).await;
     assert_eq!(
         opened.err(),
         Some(McpError::NotFound("no-such-program-here".into()))

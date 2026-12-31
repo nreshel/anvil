@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anvil_agent::{
-    Choice, Connection, Found, HookRequest, Lifted, Origin, Plugin, ServerSpec, Standing, Store,
-    ToolInfo, ToolServer, catalog, lift_keys, look_in_folder, look_in_git, servers_in,
+    Choice, Connection, Found, HookRequest, Lifted, McpError, Origin, Plugin, ServerSpec, Standing,
+    Store, ToolInfo, ToolServer, catalog, lift_keys, look_in_folder, look_in_git, servers_in,
 };
 use eframe::egui::{
     self, Align, Button, Frame, Key, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui,
@@ -21,6 +21,7 @@ use crate::{
     widgets::{self, Icon, Tone},
 };
 use install::Setup;
+use sign_in::SignIn;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -117,6 +118,8 @@ pub(super) struct Manager {
     /// "Try it" on a tool server, by its key.
     trying: Option<(String, oneshot::Receiver<Tried>)>,
     tried: Option<(String, Tried)>,
+    /// Signing in to a tool server on a plugin's page, by its key.
+    signing_in: Option<(String, SignIn)>,
     notice: Option<(Tone, String)>,
     /// The tool servers to suggest.
     catalog: Arc<Vec<catalog::Entry>>,
@@ -127,7 +130,7 @@ pub(super) struct Manager {
 }
 
 /// A tool server's tools, or why it doesn't work.
-type Tried = Result<Vec<ToolInfo>, String>;
+type Tried = Result<Vec<ToolInfo>, McpError>;
 
 impl Manager {
     pub fn new(store: Option<Store>) -> Self {
@@ -144,6 +147,7 @@ impl Manager {
             job: None,
             trying: None,
             tried: None,
+            signing_in: None,
             notice: None,
             catalog: Arc::new(catalog::entries()),
             example: None,
@@ -238,8 +242,9 @@ impl App {
         });
     }
 
-    pub(super) fn poll_plugins(&mut self) {
+    pub(super) fn poll_plugins(&mut self, ctx: &egui::Context) {
         self.poll_registry();
+        self.poll_sign_in(ctx);
         if let Some((key, job)) = &mut self.plugins.trying {
             match job.try_recv() {
                 Ok(tried) => {
@@ -840,6 +845,14 @@ impl App {
                 Some((_, Ok(_))) => {
                     ui.label(RichText::new("It works.").color(t.good));
                 }
+                Some((_, Err(McpError::SignIn))) => {
+                    let text = if server.signed_in {
+                        "Your sign-in has ended. Sign in again."
+                    } else {
+                        "It wants you to sign in."
+                    };
+                    ui.add(Label::new(RichText::new(text).color(t.warn)).wrap());
+                }
                 Some((_, Err(why))) => {
                     let text = RichText::new(format!("It doesn't work: {why}."));
                     let text = text.size(13.0).color(t.bad);
@@ -847,11 +860,100 @@ impl App {
                 }
                 None => {}
             }
+            self.account(ui, plugin, server);
             ui.add_space(4.0);
             self.tool_switches(ui, plugin, server);
             ui.add_space(6.0);
             self.keep_switch(ui, plugin, server);
         });
+    }
+
+    /// Signing in to it and out, for one on the web without a key.
+    fn account(&mut self, ui: &mut Ui, plugin: &Plugin, server: &ToolServer) {
+        let connection = &server.spec.connection;
+        if !matches!(connection, Connection::Http { .. }) || connection.has_key() {
+            return;
+        }
+        let key = plugin.server_key(server);
+        let ours = |known: &String| *known == key;
+        let ended = match &self.plugins.tried {
+            Some((tried, Err(McpError::SignIn))) => ours(tried),
+            _ => false,
+        };
+        let signing_in = self.plugins.signing_in.as_ref();
+        let signing_in = signing_in.is_some_and(|(signing, _)| ours(signing));
+        ui.add_space(4.0);
+        if server.signed_in {
+            let out = ui.horizontal(|ui| {
+                ui.label("You're signed in.");
+                ui.button("Sign out").clicked()
+            });
+            if out.inner {
+                self.signed_in(plugin, server, false);
+                self.plugins.tried = None;
+                self.plugins.signing_in = None;
+                return;
+            }
+            if !ended && !signing_in {
+                return;
+            }
+        }
+        let mut current = match self.plugins.signing_in.take() {
+            Some((signing, current)) if ours(&signing) => current,
+            other => {
+                self.plugins.signing_in = other;
+                SignIn::default()
+            }
+        };
+        let start = current.show(ui);
+        if start {
+            let (its, of) = (plugin.clone(), server.clone());
+            let folder = self
+                .prefs
+                .project
+                .clone()
+                .unwrap_or_else(std::env::temp_dir);
+            let connection = move || its.connection(&of, &folder);
+            let keeper = plugin.sign_in(server);
+            current.start(&self.handle, ui.ctx(), connection, keeper);
+        }
+        if start || signing_in {
+            self.plugins.signing_in = Some((key, current));
+        }
+    }
+
+    /// Remembers that you signed in to a plugin's server, or signs you out.
+    /// One that kept running has to start again with that.
+    fn signed_in(&mut self, plugin: &Plugin, server: &ToolServer, signed_in: bool) {
+        let Some(store) = &self.plugins.store else {
+            return;
+        };
+        match store.signed_in(&plugin.name, &server.spec.name, signed_in) {
+            Ok(_) => self.plugins.refresh(),
+            Err(error) => self.plugins.notice = Some((Tone::Bad, error.to_string())),
+        }
+        self.stop_servers(&plugin.name);
+    }
+
+    /// Hears from the browser, and tries the server you signed in to.
+    fn poll_sign_in(&mut self, ctx: &egui::Context) {
+        let Some((key, current)) = &mut self.plugins.signing_in else {
+            return;
+        };
+        if !current.poll() {
+            return;
+        }
+        let key = std::mem::take(key);
+        self.plugins.signing_in = None;
+        let installed = self.plugins.installed.clone();
+        let mut servers = installed
+            .iter()
+            .flat_map(|plugin| plugin.servers.iter().map(move |server| (plugin, server)));
+        let found = servers.find(|(plugin, server)| plugin.server_key(server) == key);
+        if let Some((plugin, server)) = found {
+            self.signed_in(plugin, server, true);
+            self.try_server(ctx, plugin, server);
+        }
     }
 
     /// Whether it keeps running between messages, or starts for each one.
@@ -899,13 +1001,12 @@ impl App {
         let (ctx, plugin, server) = (ctx.clone(), plugin.clone(), server.clone());
         let store = self.plugins.store.clone();
         self.handle.spawn(async move {
-            let tried = plugin.try_server(&server, &project).await;
-            let mut tried = tried.map_err(|error| error.to_string());
+            let mut tried = plugin.try_server(&server, &project).await;
             // Remembered, for its switches and the meter.
             if let (Ok(tools), Some(store)) = (&tried, store)
                 && let Err(error) = store.saw_tools(&plugin.name, &server.spec.name, tools)
             {
-                tried = Err(error.to_string());
+                tried = Err(McpError::Start(error.to_string()));
             }
             let _ = done.send(tried);
             ctx.request_repaint();
@@ -1383,6 +1484,7 @@ fn connect_form(ui: &mut Ui, given: &mut String, name: &mut String) -> Option<Li
 
 mod install;
 mod registry;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 mod tools;
