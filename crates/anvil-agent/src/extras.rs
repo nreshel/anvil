@@ -289,6 +289,17 @@ fn asks_for_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool 
     has(asked, CHANGE) && about || has(asked, MAKE) && (about || has(conversation, ABOUT))
 }
 
+/// What went wrong with a server, and for a sign-in where you do that: the
+/// iPhone app has none yet.
+fn explained(error: &McpError) -> String {
+    match error {
+        McpError::SignIn if !cfg!(target_os = "ios") => {
+            format!("{error}. You can on its plugin's page, under Plugins")
+        }
+        error => error.to_string(),
+    }
+}
+
 impl Extras {
     /// Starts the plugins' servers, all at once, and takes their tools. One
     /// that's waiting in `kept` from an earlier run is taken back instead.
@@ -362,13 +373,7 @@ impl Extras {
                 Err(McpError::Cancelled) => {}
                 Err(error) => send(AgentEvent::Server(ServerNews::Failed {
                     server,
-                    why: match error {
-                        // Where, for you: the iPhone app has no sign-in yet.
-                        McpError::SignIn if !cfg!(target_os = "ios") => {
-                            format!("{error}. You can on its plugin's page, under Plugins")
-                        }
-                        error => error.to_string(),
-                    },
+                    why: explained(&error),
                 })),
             }
         }
@@ -1090,7 +1095,7 @@ impl Extras {
         };
         Some(result.map_err(|error| match error {
             McpError::Cancelled => ToolError::Cancelled,
-            error => ToolError::Rejected(error.to_string()),
+            error => ToolError::Rejected(explained(&error)),
         }))
     }
 

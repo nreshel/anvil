@@ -17,6 +17,7 @@
 //! Like anvil-tools, this crate knows nothing about the agent or the window.
 
 pub mod config;
+mod known;
 pub mod registry;
 pub mod schema;
 pub mod server;
@@ -26,6 +27,7 @@ pub mod testing;
 pub mod web;
 
 pub use config::{Connection, ServerSpec};
+pub use known::{lets_anvil_in, wants_sign_in};
 pub use server::{Limits, Server, Tool, find_program};
 pub use sign_in::{App, InMemory, Keep, Keeper, sign_in};
 pub use web::{Provider, Web};

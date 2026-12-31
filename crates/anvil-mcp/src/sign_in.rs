@@ -25,6 +25,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
 use crate::McpError;
+use crate::known::known;
 use crate::server::{cause, safe};
 
 /// How long you have to finish in the browser.
@@ -173,10 +174,14 @@ pub(crate) async fn client(
         let app = app.with_client_secret(secret);
         manager.configure_client(app).map_err(lost)?;
     }
+    // Renews it now if it ran out. Some servers list their tools to anyone, so
+    // you'd only hear that your sign-in ended when a tool is used.
+    manager.get_access_token().await.map_err(lost)?;
     Ok(Some(AuthClient::new(client, manager)))
 }
 
-/// Asks the server at `url` who does its sign-ins. False: it didn't say, and
+/// Asks the server at `url` who does its sign-ins. For one we know, that has
+/// to be who we know. False: it didn't say, and
 /// the addresses are a guess.
 async fn look(url: &str) -> Result<(AuthorizationManager, bool), McpError> {
     let mut manager = AuthorizationManager::new(safe(url)?).await.map_err(lost)?;
@@ -195,6 +200,10 @@ async fn look(url: &str) -> Result<(AuthorizationManager, bool), McpError> {
         safe(address)?;
     }
     let discovered = found.source.is_discovered();
+    if known(url).is_some_and(|known| !known.is_done_by(found.metadata.issuer.as_deref())) {
+        let why = "it names another sign-in service than the one Anvil knows";
+        return Err(McpError::NotSignedIn(why.into()));
+    }
     manager.set_metadata(found.metadata);
     Ok((manager, discovered))
 }
@@ -203,7 +212,8 @@ async fn look(url: &str) -> Result<(AuthorizationManager, bool), McpError> {
 ///
 /// `browser` is given the page to open. Returns once you're done there; drop
 /// it to stop waiting. `app`: see [`App`], for a server that said
-/// [`McpError::NeedsApp`]. It's remembered for the next time.
+/// [`McpError::NeedsApp`]. It's remembered for the next time. Without one,
+/// Anvil's own registration is used where this build has it.
 pub async fn sign_in(
     url: &str,
     app: Option<App>,
@@ -221,11 +231,16 @@ pub async fn sign_in(
     if !discovered {
         return Err(McpError::NoSignIn);
     }
+    let own = app.is_some();
+    let known = known(url);
+    let app = app.or_else(|| known?.app());
     let door = Door::open(if app.is_some() { OWN_PORT } else { 0 }).await?;
     let come_back = format!("http://localhost:{}/callback", door.port);
-    let scopes = manager.select_initial_scopes(&[]).await;
+    let scopes = match known {
+        Some(known) => known.scopes.iter().map(|scope| scope.to_string()).collect(),
+        None => manager.select_initial_scopes(&[]).await,
+    };
     let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
-    let own = app.is_some();
     let secret = match app {
         Some(app) => {
             let mut config = OAuthClientConfig::new(app.id, &come_back);
@@ -486,6 +501,10 @@ mod tests {
         browse(&page).await.unwrap()
     }
 
+    /// Held by a test that signs in with an app Anvil is given: the browser
+    /// comes back to one fixed port then.
+    static OWN_DOOR: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn keeper() -> Keeper {
         Arc::new(InMemory::default())
     }
@@ -536,7 +555,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_at_once_dont_spoil_each_others_sign_in() {
-        let accounts = Accounts::default().lasting(1);
+        let accounts = Accounts::default();
         let (_fake, address) = server(&accounts);
         let keeper = keeper();
         sign_in_with(&address, None, &keeper, yes).await.0.unwrap();
@@ -582,6 +601,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_of_your_own_and_its_secret_are_remembered() {
+        let _alone = OWN_DOOR.lock().await;
         let accounts = Accounts::default().only("my-app", "my-secret").lasting(1);
         let (_fake, address) = server(&accounts);
         let keeper = keeper();
@@ -603,6 +623,99 @@ mod tests {
         assert!(accounts.given().1 > 0);
         let (done, _) = sign_in_with(&address, None, &keeper, yes).await;
         assert_eq!(done, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_knows_anvil_just_asks_you_to_sign_in() {
+        let _alone = OWN_DOOR.lock().await;
+        let accounts = Accounts::default().only("anvil", "secret").lasting(1);
+        let (fake, address) = server(&accounts);
+        let app = App {
+            id: "anvil".into(),
+            secret: Some("secret".into()),
+        };
+        let issuer = address.trim_end_matches("/mcp");
+        crate::known::testing::add(&address, issuer, "calendar.events", Some(app));
+        let keeper = keeper();
+        // It isn't even asked before you sign in: it may not say it wants that.
+        let refused = connect(&address, Some(&keeper)).await.err();
+        assert_eq!(refused, Some(McpError::SignIn));
+        assert_eq!(connect(&address, None).await.err(), Some(McpError::SignIn));
+        assert!(fake.asked().is_empty());
+
+        let browser = |page: String| async move {
+            // Only what Anvil needs, not all the server lists.
+            let scope = value(&Url::parse(&page).unwrap(), "scope");
+            assert_eq!(scope.as_deref(), Some("calendar.events"));
+            yes(page.clone()).await
+        };
+        let (done, _) = sign_in_with(&address, None, &keeper, browser).await;
+        assert_eq!(done, Ok(()));
+        // Not yours: a build with another ID uses that the next time.
+        assert!(!kept(&keeper, &address).unwrap().own);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        connect(&address, Some(&keeper)).await.unwrap();
+        assert!(accounts.given().1 > 0);
+        accounts.end_all();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let ended = connect(&address, Some(&keeper)).await.err();
+        assert_eq!(ended, Some(McpError::SignIn));
+    }
+
+    /// Another server that names the same sign-in service, or a known one
+    /// that names another, doesn't get to use Anvil's name.
+    #[tokio::test]
+    async fn anvils_own_id_is_only_for_the_server_it_was_made_for() {
+        let accounts = Accounts::default().only("anvil", "secret");
+        let app = App {
+            id: "anvil".into(),
+            secret: Some("secret".into()),
+        };
+        let (_fake, address) = server(&accounts);
+        let issuer = address.trim_end_matches("/mcp");
+        let theirs = format!("{address}/v1");
+        crate::known::testing::add(&theirs, issuer, "x", Some(app.clone()));
+        let (done, _) = sign_in_with(&address, None, &keeper(), yes).await;
+        assert_eq!(done, Err(McpError::NeedsApp));
+
+        let (_other, address) = server(&accounts);
+        crate::known::testing::add(&address, "https://accounts.example", "x", Some(app));
+        let (done, _) = sign_in_with(&address, None, &keeper(), yes).await;
+        assert!(
+            matches!(&done, Err(McpError::NotSignedIn(why)) if why.contains("another sign-in")),
+            "{done:?}"
+        );
+    }
+
+    /// As far as it goes without a client ID: finds Google, and has none.
+    #[tokio::test]
+    #[ignore = "uses the network"]
+    async fn googles_calendar_is_what_we_know_of_it() {
+        let _alone = OWN_DOOR.lock().await;
+        let address = "https://calendarmcp.googleapis.com/mcp/v1";
+        let (manager, discovered) = look(address).await.unwrap();
+        assert!(discovered);
+        let offered = manager.select_initial_scopes(&[]).await;
+        for scope in known(address).unwrap().scopes {
+            assert!(offered.iter().any(|offered| offered == scope), "{scope}");
+        }
+        let app = App {
+            id: "made-up.apps.googleusercontent.com".into(),
+            secret: None,
+        };
+        let (page, saw) = oneshot::channel();
+        let keeper = keeper();
+        let signing_in = sign_in(address, Some(app), &keeper, |address| {
+            let _ = page.send(address.to_string());
+        });
+        tokio::select! {
+            done = signing_in => panic!("{done:?}"),
+            page = saw => {
+                let page = page.unwrap();
+                assert!(page.starts_with("https://accounts.google.com/"), "{page}");
+                assert!(page.contains("access_type=offline"), "{page}");
+            }
+        }
     }
 
     #[tokio::test]

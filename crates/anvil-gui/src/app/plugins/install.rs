@@ -549,6 +549,9 @@ impl App {
         if entry.keys.iter().any(|key| !key.optional) {
             facts.push("Needs a key".into());
         }
+        if entry.signs_in() {
+            facts.push("You sign in".into());
+        }
         if entry.folders.is_some() {
             facts.push("You pick folders".into());
         }

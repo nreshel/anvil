@@ -164,6 +164,14 @@ usually ends in `/mcp`, on its help pages).
 - [ ] **Sign out** on the plugin's page, then **Try it**: it wants you to sign in again.
 - [ ] On Windows, do it with a Microsoft service if you can: its tokens are the longest.
 
+With Google, once `google.json` is in `crates/anvil-mcp/sign-in` (its README has the steps) and
+Anvil is built with it:
+
+- [ ] **Google Calendar** is under **Suggested tool servers**. **Set up**, **Try it**, **Sign in
+      with your browser**: no client ID is asked for, and Google shows Anvil's name.
+- [ ] After you say yes, 9 tools show. Ask *What's in my Google calendar this week?*
+- [ ] Ask again more than an hour later: no new sign-in.
+
 ## B. On a laptop
 
 ### B1. Thinks less on battery

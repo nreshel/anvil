@@ -163,6 +163,13 @@ fn on(system: &str) -> Vec<Entry> {
         .into_iter()
         .filter(|listed| listed.only.is_empty() || listed.only.iter().any(|os| os == system))
         .map(|listed| listed.entry)
+        // One that has to know Anvil, only in a build it knows. The iPhone
+        // app can't sign in yet.
+        .filter(|entry| match entry.address() {
+            Some(address) if system == "ios" => !anvil_mcp::wants_sign_in(address),
+            Some(address) => anvil_mcp::lets_anvil_in(address),
+            None => true,
+        })
         .collect()
 }
 
@@ -228,6 +235,15 @@ impl Entry {
     /// The program it starts. None: it's on the web.
     pub fn command(&self) -> Option<&str> {
         self.server["command"].as_str()
+    }
+
+    fn address(&self) -> Option<&str> {
+        self.server["url"].as_str()
+    }
+
+    /// You need an account there, and sign in to it.
+    pub fn signs_in(&self) -> bool {
+        self.address().is_some_and(anvil_mcp::wants_sign_in)
     }
 
     /// About how many tools it has and what they take, before it's tried.
@@ -323,6 +339,42 @@ mod tests {
         for system in ["macos", "windows", "linux"] {
             assert!(has(system, "caldav"), "{system}");
         }
+    }
+
+    /// This build has no client ID, or it has: the list goes by that.
+    #[test]
+    fn a_service_that_has_to_know_anvil_is_only_suggested_if_it_does() {
+        let all = listed();
+        let google = all.iter().find(|one| one.entry.id == "google-calendar");
+        let google = &google.unwrap().entry;
+        assert!(google.signs_in());
+        let known = anvil_mcp::lets_anvil_in(google.address().unwrap());
+        let suggested = |system| on(system).iter().any(|entry| entry.id == google.id);
+        assert_eq!(suggested("windows"), known);
+        assert!(!suggested("ios"));
+        assert!(all.iter().filter(|one| one.entry.signs_in()).count() == 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "uses the network"]
+    async fn googles_calendar_has_the_tools_the_list_says() {
+        let all = listed();
+        let google = all.iter().find(|one| one.entry.id == "google-calendar");
+        let google = &google.unwrap().entry;
+        let mut spec = google.spec("google", &[], &BTreeMap::new()).unwrap();
+        // It lists them to anyone, but Anvil asks you to sign in first.
+        // Not at the same address written another way.
+        let Connection::Http { url, .. } = &mut spec.connection else {
+            panic!("it's on the web");
+        };
+        *url = url.replace(".com/", ".com:443/");
+        let nobody: anvil_mcp::Keeper = std::sync::Arc::new(anvil_mcp::InMemory::default());
+        let folder = std::env::temp_dir();
+        let tools = super::super::servers::tools_of("google", &spec.connection, &folder, &nobody);
+        let load: Load = tools.await.unwrap().iter().collect();
+        println!("{} tools, about {} tokens", load.tools, load.tokens);
+        assert_eq!(Some(load.tools), google.tools);
+        assert!(load.tokens.abs_diff(google.tokens.unwrap()) < 500);
     }
 
     #[test]

@@ -21,6 +21,10 @@ reqwest.workspace = true
 tokio = { workspace = true, features = ["process", "time", "io-util", "macros", "rt", "sync", "net"] }
 tokio-util.workspace = true
 
+# Reads Anvil's registrations with services, see sign-in/README.md.
+[build-dependencies]
+serde_json.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 

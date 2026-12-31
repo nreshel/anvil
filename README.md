@@ -767,9 +767,11 @@ opens the service's own page. Say yes there, and Anvil goes on by itself.
   as long as the service allows; after that, the chat says you have to sign in again.
 - **Sign out** on the plugin's page deletes it, and so does removing the plugin. The service may
   still list Anvil among the apps you allowed: you can take it off there.
-- Some services only take apps that are registered with them. Anvil then shows the address to
-  give them and asks for the client ID, and the secret if there is one, that you get in the
-  service's settings for developers.
+- Some services only take apps that are registered with them. For Google Calendar, a build can
+  have Anvil's own registration: then **Google Calendar** is among the suggested servers, and
+  you only sign in. How to register it is in `crates/anvil-mcp/sign-in/README.md`.
+- For the others, Anvil shows the address to give them and asks for the client ID, and the
+  secret if there is one, that you get in the service's settings for developers.
 
 **More from the MCP Registry.** Below the suggested ones, the Plugins page can search the
 [MCP Registry](https://registry.modelcontextprotocol.io), a public list of thousands of tool

@@ -31,7 +31,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::{Connection, Keeper, McpError, schema, sign_in, start_of};
+use crate::{Connection, Keeper, McpError, schema, sign_in, start_of, wants_sign_in};
 
 /// How long to wait, and how much to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +245,10 @@ impl Way<'_> {
                     None => None,
                 };
                 match signed_in {
+                    // It lists its tools to anyone, and then refuses each call.
+                    None if wants_sign_in(url) && !self.connection.has_key() => {
+                        return Err(McpError::SignIn);
+                    }
                     Some(client) => {
                         open(
                             StreamableHttpClientTransport::with_client(client, config),

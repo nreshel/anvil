@@ -2475,10 +2475,14 @@ window.
 |---|----------|-----|
 | 170 | A sign-in is kept with the address it's for, and isn't sent to another. | A plugin's update can change its server's address. |
 | 171 | Sign-ins are kept apart from a plugin's keys. | A plugin's settings can ask for any of its keys by name, to put anywhere. |
-| 172 | It asks for what the server says it needs, not all the service offers. | A token that can do less does less harm. |
-| 173 | For a service that doesn't let apps introduce themselves, you give the client ID. | Google and others work that way. An ID in Anvil's own code would need their approval first. |
+| 172 | It asks for what the server says it needs, not all the service offers. For a server Anvil knows, a list of its own. | A token that can do less does less harm. Google's calendar server lists 12 scopes; its own guide uses 4. |
+| 173 | For a service that doesn't let apps introduce themselves, a build can have Anvil's own client ID (`anvil-mcp/sign-in`). Without one, you give yours. | Then people only sign in. The ID and its secret aren't in the repository, which is public. |
+| 174 | Anvil's own ID is only for the servers in `known.rs`, by their whole address, and only at the sign-in service named there. | Any server can say "sign in at Google". With Anvil's name on that page, it would be handed a token to your calendar. |
+| 175 | A server Anvil knows wants a sign-in before anything is asked. | Google's lists its tools to anyone and refuses each call, so trying it would say it works. |
 
 ### Still open
 
-- It was only tried with a stand-in service, in the tests: not yet with a real one.
+- It was tried with a stand-in service, in the tests, and with Google's calendar server as far as
+  its sign-in page. A whole sign-in with a real one is still to do.
+- Google has to review Anvil before more than 100 people can sign in with its ID.
 - The iPhone app has no sign-in.
