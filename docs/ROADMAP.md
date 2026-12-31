@@ -129,8 +129,9 @@ Done, in [ios/](../ios/README.md):
    kept between turns, JSON-schema grammars and tool calls.
 3. **Native UI through [UniFFI](https://github.com/mozilla/uniffi-rs)** (`anvil-mobile`):
    SwiftUI on iOS. Choose a model, download it with its checksum checked, chat.
-4. **CI**: every push builds the library, the bindings and the app, and gets a reply from a
-   small model on the simulator.
+4. **CI**: removed for now, with the Windows and Mac checks; new ones are to come. It built the
+   library, the bindings and the app on every push, and got a reply from a small model on the
+   simulator.
 5. **Thinking levels**: the engine runs the model's own chat template (Jinja, in MiniJinja,
    set up as Hugging Face runs it), so off/on and levels such as low/high reach the template
    as `enable_thinking` and `reasoning_effort`, as with llama-server. The chat offers the
@@ -194,8 +195,8 @@ model's projector file).
 1. **Finish the real-iPhone measurements**: run Measure on 6, 8 and 12 GB phones, fold the
    shared results into the phone defaults, and ship llama.cpp's Metal shaders built (`.metallib`)
    so the first launch doesn't wait.
-2. **Tests on Windows on every push** (in progress): today only the Mac job runs the whole
-   workspace, and only on one branch or by hand.
+2. **New checks on GitHub**: the old ones for Windows, Mac and iOS are removed, so for now nothing
+   is tested on a push. `git log -- .github/workflows` has them.
 3. **Remote mode's rough edges** (done, to be tried over Tailscale): the phone connects again
    when it changes network, finds the computer by its mDNS or Tailscale name (MagicDNS) when its
    address changes, and reviews a chat's changes: it applies the parts you keep, or discards

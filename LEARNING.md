@@ -2284,7 +2284,7 @@ the RAM Anvil keeps free covers it.
 The Mac branch had the build script and settings for Ollama. Merged with everything since, this is
 what a Mac needed. Most of it was found by reading Anvil's code and its libraries' code. Then one of
 GitHub's Macs (a virtual M1 with 7 GB) built Anvil, ran its tests and opened it
-(`.github/workflows/mac.yml`). That found what reading hadn't: setup had no model to offer there, and
+(`.github/workflows/mac.yml`, since removed). That found what reading hadn't: setup had no model to offer there, and
 showed an empty list without saying why. Now it downloads llama.cpp and Qwen3.5 0.8B there, and the
 model passes both tests. The virtual GPU wrote only 3.5 tokens/s, so a chat reply took too long and
 setup moved that model to the processor by itself: 40 tokens/s. A real Mac's GPU is still unmeasured.

@@ -1167,7 +1167,7 @@ final class AnvilTests: XCTestCase {
         print("The check on the simulator: \(checked)")
     }
 
-    /// With a real model: CI downloads SmolLM2 135M and passes its path as
+    /// With a real model, such as SmolLM2 135M: pass its path as
     /// TEST_RUNNER_ANVIL_TEST_MODEL.
     func testAModelReplies() throws {
         guard let path = ProcessInfo.processInfo.environment["ANVIL_TEST_MODEL"] else {
