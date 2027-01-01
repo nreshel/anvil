@@ -288,6 +288,153 @@ fn a_tool_server_is_added_by_pasting_and_can_be_tried() {
     assert_eq!(h.state().prefs.plugins.tools.len(), 1);
 }
 
+/// Plays the browser: opens the page Anvil is waiting for, and says yes.
+fn say_yes(h: &egui_kittest::Harness<'_, App>, page: &str) {
+    let seen = anvil_mcp::testing::browse(page);
+    let seen = h.state().handle.block_on(seen).unwrap();
+    assert!(seen.contains("You're signed in"), "{seen}");
+}
+
+#[test]
+fn you_sign_in_to_a_service_through_your_browser() {
+    use anvil_mcp::testing::{Accounts, FakeServer, two_tools};
+
+    anvil_agent::keys::keep_in_memory();
+    let accounts = Accounts::default();
+    let fake = FakeServer::new(two_tools(), |_, _| Ok(String::new())).behind(&accounts);
+    let address = fake.start().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let mut h = demo(project.path());
+    h.state_mut().plugins = Manager::new(Some(store.clone()));
+    h.state_mut().show_plugins();
+    let entry: catalog::Entry = serde_json::from_value(serde_json::json!({
+        "id": "tasks",
+        "name": "Tasks",
+        "about": "Your to-do lists.",
+        "example": "What's due today?",
+        "page": "https://a.example",
+        "server": {"url": address},
+    }))
+    .unwrap();
+    h.state_mut().plugins.catalog = Arc::new(vec![entry]);
+    frames(&mut h, 3);
+
+    // While you set it up: trying it says you have to sign in.
+    h.get_by_label("Set up Tasks").click();
+    frames(&mut h, 3);
+    fn setup<'a>(h: &'a egui_kittest::Harness<'_, App>) -> &'a Setup {
+        let Some(Dialog::Setup(setup)) = &h.state().plugins.dialog else {
+            panic!("the setup is open");
+        };
+        setup
+    }
+    h.get_by_label("Try it").click();
+    wait_for(&mut h, "an answer", |h| setup(h).tried.is_some());
+    h.get_by_label("It wants you to sign in. Then its tools show here.");
+    picture(&mut h, "sign-in-setup");
+    // You can change your mind.
+    h.get_by_label("Sign in with your browser").click();
+    wait_for(&mut h, "its page", |h| setup(h).sign_in.page().is_some());
+    h.get_by_label_contains("Finish signing in at 127.0.0.1");
+    picture(&mut h, "sign-in-waiting");
+    h.get_by_label("Cancel sign-in").click();
+    frames(&mut h, 3);
+    h.get_by_label("Sign in with your browser").click();
+    wait_for(&mut h, "its page", |h| setup(h).sign_in.page().is_some());
+    let page = setup(&h).sign_in.page().unwrap().to_string();
+    say_yes(&h, &page);
+    // Tried again by itself.
+    wait_for(&mut h, "its tools", |h| {
+        matches!(setup(h).tried, Some(Ok(_)))
+    });
+    h.get_by_label("It works: 2 tools.");
+    h.get_by_label("Add").click();
+    wait_for(&mut h, "the server added", |h| h.state().enabled("tasks"));
+
+    // Added, and still signed in.
+    assert!(store.list()[0].servers[0].signed_in);
+    h.get_by_label("You're signed in.");
+    h.get_by_label("Try it").click();
+    wait_for(&mut h, "answer", |h| h.state().plugins.tried.is_some());
+    h.get_by_label("It works.");
+    picture(&mut h, "sign-in-page");
+
+    // The service ended it: its page says so, and you sign in again there.
+    accounts.end_all();
+    h.get_by_label("Try it").click();
+    wait_for(&mut h, "answer", |h| {
+        matches!(h.state().plugins.tried, Some((_, Err(_))))
+    });
+    h.get_by_label("Your sign-in has ended. Sign in again.");
+    h.get_by_label("Sign in with your browser").click();
+    let page = |h: &egui_kittest::Harness<'_, App>| {
+        let signing_in = h.state().plugins.signing_in.as_ref();
+        signing_in.and_then(|(_, now)| now.page().map(str::to_string))
+    };
+    wait_for(&mut h, "its page", |h| page(h).is_some());
+    let address = page(&h).unwrap();
+    say_yes(&h, &address);
+    wait_for(&mut h, "its tools", |h| {
+        matches!(h.state().plugins.tried, Some((_, Ok(_))))
+    });
+    h.get_by_label("It works.");
+
+    h.get_by_label("Sign out").click();
+    frames(&mut h, 3);
+    assert!(!store.list()[0].servers[0].signed_in);
+    assert_eq!(anvil_agent::keys::sign_in("tasks", "tasks").load(), None);
+    h.get_by_label("Sign in with your browser");
+}
+
+#[test]
+fn a_service_that_only_takes_apps_it_knows_asks_for_a_client_id() {
+    use anvil_mcp::testing::{Accounts, FakeServer, two_tools};
+
+    anvil_agent::keys::keep_in_memory();
+    let accounts = Accounts::default().only("my-app", "my-secret");
+    let fake = FakeServer::new(two_tools(), |_, _| Ok(String::new())).behind(&accounts);
+    let words = [fake.start().unwrap()];
+    let spec = ServerSpec::typed("office", &words).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    store.connect("office", &[spec]).unwrap();
+    let mut h = demo(project.path());
+    h.state_mut().plugins = Manager::new(Some(store));
+    h.state_mut().show_plugins();
+    h.state_mut().plugins.selected = Some("office".into());
+    frames(&mut h, 3);
+    h.get_by_label("Sign in with your browser").click();
+    let failed = |h: &egui_kittest::Harness<'_, App>| {
+        let signing_in = h.state().plugins.signing_in.as_ref();
+        signing_in.is_some_and(|(_, now)| now.failed.is_some())
+    };
+    wait_for(&mut h, "what it needs", failed);
+    h.get_by_label_contains("only takes apps that are registered");
+    h.get_by_label("http://localhost:47813/callback");
+    picture(&mut h, "sign-in-client-id");
+    // Not without the ID.
+    h.get_by_label("Sign in with your browser").click();
+    frames(&mut h, 3);
+    let (_, now) = h.state_mut().plugins.signing_in.as_mut().unwrap();
+    assert!(now.page().is_none() && now.failed.is_some());
+    (now.id, now.secret) = ("my-app".into(), "my-secret".into());
+    frames(&mut h, 3);
+    h.get_by_label("Sign in with your browser").click();
+    let page = |h: &egui_kittest::Harness<'_, App>| {
+        let signing_in = h.state().plugins.signing_in.as_ref();
+        signing_in.and_then(|(_, now)| now.page().map(str::to_string))
+    };
+    wait_for(&mut h, "its page", |h| page(h).is_some());
+    let address = page(&h).unwrap();
+    say_yes(&h, &address);
+    wait_for(&mut h, "its tools", |h| h.state().plugins.tried.is_some());
+    h.get_by_label("It works.");
+    h.get_by_label("You're signed in.");
+}
+
 #[test]
 fn a_server_from_the_list_is_set_up_step_by_step() {
     anvil_agent::keys::keep_in_memory();

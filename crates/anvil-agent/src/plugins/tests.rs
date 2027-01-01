@@ -837,7 +837,7 @@ async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
 
     // Tried before it's set up: the key goes with it, and nothing stays.
     let tools = store
-        .try_new("My docs", &spec, &keys, home.path())
+        .try_new("My docs", &spec, &keys, home.path(), &nobody())
         .await
         .unwrap();
     let titles: Vec<_> = tools.iter().map(|tool| tool.title.as_str()).collect();
@@ -884,6 +884,66 @@ async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
     // Removing it takes the key with it.
     store.remove("my-docs").unwrap();
     assert_eq!(keys::get("my-docs", "DOCS_TOKEN"), None);
+}
+
+/// Not signed in anywhere.
+fn nobody() -> anvil_mcp::Keeper {
+    std::sync::Arc::new(anvil_mcp::InMemory::default())
+}
+
+#[tokio::test]
+async fn a_sign_in_stays_until_you_sign_out_or_remove_the_plugin() {
+    use anvil_mcp::testing::{Accounts, FakeServer, browse, two_tools};
+
+    let accounts = Accounts::default();
+    let fake = FakeServer::new(two_tools(), |_, _| Ok(String::new())).behind(&accounts);
+    let address = fake.start().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::at(home.path());
+    let spec = anvil_mcp::ServerSpec::typed("mail", std::slice::from_ref(&address)).unwrap();
+    let plugin = store
+        .set_up("My mail", "Mail.", &[spec], &BTreeMap::new())
+        .unwrap();
+    let server = plugin.servers[0].clone();
+    let tried = async |plugin: &Plugin| {
+        let tried = plugin.try_server(&plugin.servers[0], home.path()).await;
+        tried.map(|tools| tools.len())
+    };
+    assert_eq!(tried(&plugin).await, Err(anvil_mcp::McpError::SignIn));
+
+    let sign_in = async || {
+        let keeper = plugin.sign_in(&server);
+        let open = |page: &str| {
+            let page = page.to_string();
+            tokio::spawn(async move { browse(&page).await });
+        };
+        let done = anvil_mcp::sign_in(&address, None, &keeper, open).await;
+        done.unwrap();
+        store.signed_in("my-mail", "mail", true).unwrap()
+    };
+    let plugin = sign_in().await;
+    assert!(plugin.servers[0].signed_in);
+    assert_eq!(tried(&plugin).await, Ok(2));
+    // Neither the token nor what renews it is in the plugin's files.
+    let kept = keys::sign_in("my-mail", "mail").load().unwrap();
+    assert!(kept.contains("token-"), "{kept}");
+    for folder in ["plugins", "plugin-data"] {
+        for file in files(&home.path().join(folder)) {
+            let text = fs::read_to_string(home.path().join(folder).join(&file));
+            let text = text.unwrap_or_default();
+            assert!(
+                !text.contains("token-") && !text.contains("renews-"),
+                "{file}"
+            );
+        }
+    }
+
+    let plugin = store.signed_in("my-mail", "mail", false).unwrap();
+    assert!(!plugin.servers[0].signed_in);
+    assert_eq!(tried(&plugin).await, Err(anvil_mcp::McpError::SignIn));
+    sign_in().await;
+    store.remove("my-mail").unwrap();
+    assert_eq!(keys::sign_in("my-mail", "mail").load(), None);
 }
 
 /// Chat can't open files: the skills of the plugins that are on come whole.

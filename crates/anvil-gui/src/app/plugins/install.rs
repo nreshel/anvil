@@ -4,13 +4,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use anvil_agent::ToolInfo;
 use anvil_agent::catalog::{self, Entry};
 use anvil_agent::fit::Load;
+use anvil_agent::{InMemory, Keeper, McpError, ToolInfo, keys};
 use eframe::egui::{self, Align, Button, Frame, Label, Layout, RichText, ScrollArea, TextEdit, Ui};
 use tokio::sync::oneshot;
 
+use super::sign_in::SignIn;
 use super::tools::{meter, tool_list};
 use super::{Dialog, Finished};
 use crate::app::{App, Mode, dialogs};
@@ -30,6 +32,10 @@ pub(super) struct Setup {
     looking: Option<oneshot::Receiver<bool>>,
     trying: Option<oneshot::Receiver<Tried>>,
     pub(super) tried: Option<Tried>,
+    pub(super) sign_in: SignIn,
+    /// Your sign-in to it. It goes to the system's key store when you add
+    /// the server, and nowhere if you don't.
+    signed_in: Keeper,
     /// Its tools you switched off, by its own names for them.
     pub(super) off: BTreeSet<String>,
     /// On in every project, not only this one.
@@ -39,7 +45,7 @@ pub(super) struct Setup {
 }
 
 /// Its tools, or why it doesn't work.
-type Tried = Result<Vec<ToolInfo>, String>;
+type Tried = Result<Vec<ToolInfo>, McpError>;
 
 impl Setup {
     fn new(entry: Entry) -> Self {
@@ -53,6 +59,8 @@ impl Setup {
             looking: None,
             trying: None,
             tried: None,
+            sign_in: SignIn::default(),
+            signed_in: Arc::new(InMemory::default()),
             off: BTreeSet::new(),
             everywhere: false,
             keep: false,
@@ -126,6 +134,7 @@ enum Asked {
     Nothing,
     LookAgain,
     Try,
+    SignIn,
     Add,
     Cancel,
 }
@@ -173,7 +182,8 @@ impl App {
 
     fn try_setup(&self, ctx: &egui::Context, setup: &mut Setup) {
         let Some(store) = self.plugins.store.clone() else {
-            setup.tried = Some(Err("Anvil couldn't find your home folder".into()));
+            let why = "Anvil couldn't find your home folder";
+            setup.tried = Some(Err(McpError::Start(why.into())));
             return;
         };
         let spec = match setup
@@ -182,21 +192,44 @@ impl App {
         {
             Ok(spec) => spec,
             Err(why) => {
-                setup.tried = Some(Err(why));
+                setup.tried = Some(Err(McpError::Start(why)));
                 return;
             }
         };
-        let folder = self.prefs.project.clone();
-        let folder = folder.or_else(std::env::home_dir);
-        let folder = folder.unwrap_or_else(std::env::temp_dir);
+        let folder = self.folder_to_try_in();
+        let signed_in = setup.signed_in.clone();
         let (name, keys) = (setup.name(), setup.keys.clone());
         let (done, trying) = oneshot::channel();
         (setup.trying, setup.tried) = (Some(trying), None);
         let ctx = ctx.clone();
         self.handle.spawn(async move {
-            let _ = done.send(store.try_new(&name, &spec, &keys, &folder).await);
+            let tried = store
+                .try_new(&name, &spec, &keys, &folder, &signed_in)
+                .await;
+            let _ = done.send(tried);
             ctx.request_repaint();
         });
+    }
+
+    fn folder_to_try_in(&self) -> PathBuf {
+        let folder = self.prefs.project.clone();
+        let folder = folder.or_else(std::env::home_dir);
+        folder.unwrap_or_else(std::env::temp_dir)
+    }
+
+    fn sign_in_to_setup(&self, ctx: &egui::Context, setup: &mut Setup) {
+        let Some(store) = self.plugins.store.clone() else {
+            return;
+        };
+        let (entry, folders) = (setup.entry.clone(), setup.folders.clone());
+        let (name, keys) = (setup.name(), setup.keys.clone());
+        let folder = self.folder_to_try_in();
+        let connection = move || {
+            let spec = entry.spec(&entry.id, &folders, &keys);
+            store.connection_of(&name, &spec.map_err(McpError::Start)?, &keys, &folder)
+        };
+        let keeper = setup.signed_in.clone();
+        setup.sign_in.start(&self.handle, ctx, connection, keeper);
     }
 
     fn finish_setup(&mut self, ctx: &egui::Context, setup: &Setup) {
@@ -221,6 +254,7 @@ impl App {
         };
         let (off, keep) = (setup.off.clone(), setup.keep);
         let server = spec.name.clone();
+        let signed_in = setup.signed_in.load();
         self.plugin_job(ctx, move |store| {
             let mut plugin = store.set_up(&name, &about, &[spec], &keys)?;
             if !tools.is_empty() {
@@ -228,6 +262,13 @@ impl App {
             }
             if !off.is_empty() {
                 plugin = store.switch_off(&plugin.name, &server, &off)?;
+            }
+            if let Some(signed_in) = signed_in {
+                match keys::sign_in(&plugin.name, &server).save(&signed_in) {
+                    Ok(()) => plugin = store.signed_in(&plugin.name, &server, true)?,
+                    // It's added all the same; its page has the button.
+                    Err(error) => tracing::warn!(%error, "a sign-in couldn't be kept"),
+                }
             }
             if keep {
                 plugin = store.keep_running(&plugin.name, &server, true)?;
@@ -244,6 +285,9 @@ impl App {
     /// The setup's window. True once it's done with.
     pub(super) fn setup_dialog(&mut self, ctx: &egui::Context, setup: &mut Setup) -> bool {
         setup.poll();
+        if setup.sign_in.poll() {
+            self.try_setup(ctx, setup);
+        }
         let mut asked = Asked::Nothing;
         let modal = dialogs::modal(ctx, "set up tool server", None).show(ctx, |ui| {
             Frame::new().inner_margin(24).show(ui, |ui| {
@@ -259,6 +303,10 @@ impl App {
             }
             Asked::Try => {
                 self.try_setup(ctx, setup);
+                false
+            }
+            Asked::SignIn => {
+                self.sign_in_to_setup(ctx, setup);
                 false
             }
             Asked::Add => {
@@ -317,6 +365,9 @@ impl App {
             heading(ui, "Try it");
             if self.try_step(ui, setup) {
                 asked = Asked::Try;
+            }
+            if matches!(setup.tried, Some(Err(McpError::SignIn))) && setup.sign_in.show(ui) {
+                asked = Asked::SignIn;
             }
             if self.prefs.developer {
                 heading(ui, "Where it's on");
@@ -417,6 +468,10 @@ impl App {
                     }
                 }
             }
+            Some(Err(McpError::SignIn)) => {
+                let text = "It wants you to sign in. Then its tools show here.";
+                ui.add(Label::new(RichText::new(text).size(13.0).color(t.warn)).wrap());
+            }
             Some(Err(why)) => {
                 let text = format!("It doesn't work: {why}.");
                 let text = RichText::new(text).size(13.0).color(t.bad);
@@ -493,6 +548,9 @@ impl App {
         }];
         if entry.keys.iter().any(|key| !key.optional) {
             facts.push("Needs a key".into());
+        }
+        if entry.signs_in() {
+            facts.push("You sign in".into());
         }
         if entry.folders.is_some() {
             facts.push("You pick folders".into());

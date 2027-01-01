@@ -757,6 +757,22 @@ Ana in my calendar for Friday at 12:30*. You see what it's about to add, and say
 Another app is the same steps: search the MCP Registry for it, or paste what its page says. To
 suggest one to everyone, add a block to `crates/anvil-agent/src/plugins/catalog.json`.
 
+**Services you sign in to.** Many services have a tool server on the web that works with your
+account there. Paste its address under **Connect a tool server**, or find it in the MCP
+Registry. When you press **Try it** and it wants you to sign in, **Sign in with your browser**
+opens the service's own page. Say yes there, and Anvil goes on by itself.
+
+- Anvil doesn't see your password. It gets a token, which goes to the system's key store, not
+  the plugin's files, and only ever to the address you signed in to. It's renewed by itself for
+  as long as the service allows; after that, the chat says you have to sign in again.
+- **Sign out** on the plugin's page deletes it, and so does removing the plugin. The service may
+  still list Anvil among the apps you allowed: you can take it off there.
+- Some services only take apps that are registered with them. For Google Calendar, a build can
+  have Anvil's own registration: then **Google Calendar** is among the suggested servers, and
+  you only sign in. How to register it is in `crates/anvil-mcp/sign-in/README.md`.
+- For the others, Anvil shows the address to give them and asks for the client ID, and the
+  secret if there is one, that you get in the service's settings for developers.
+
 **More from the MCP Registry.** Below the suggested ones, the Plugins page can search the
 [MCP Registry](https://registry.modelcontextprotocol.io), a public list of thousands of tool
 servers. Type what you're looking for in **Search plugins** and press **Search the MCP Registry
@@ -816,7 +832,7 @@ task would use now:
 - Tool descriptions take up the model's context. They get at most a quarter of the budget;
   what doesn't fit is left out, and the chat says so.
 
-Not there yet: servers that need you to sign in through a browser, and plugins in `anvil run`.
+Not there yet: signing in to a server on the iPhone, and plugins in `anvil run`.
 
 The window brings its own fonts, [Inter](https://rsms.me/inter/) and
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both under the SIL Open Font License

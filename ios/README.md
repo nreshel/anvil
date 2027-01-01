@@ -190,12 +190,11 @@ xcodebuild test -project Anvil.xcodeproj -scheme Anvil \
 
 `TEST_RUNNER_ANVIL_TEST_MODEL=/path/to/small.gguf` before it also runs a reply from a real
 model. In the simulator llama.cpp runs on the processor: its Metal lacks what llama.cpp's GPU
-code needs. The [iOS workflow](../.github/workflows/ios.yml) does all of this on every push
-that touches the app or the crates it uses.
+code needs.
 
 ## Not yet
 
-- llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the CI's
+- llama.cpp compiles its Metal shaders when the engine first starts: about 30 s in the
   simulator, and the system keeps the result for later launches. Building them into the app
   (a `.metallib`) would remove the wait.
 - Commands, the terminal, git, checks, and plugins' hooks and servers that start a program,

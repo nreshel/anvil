@@ -2284,7 +2284,7 @@ the RAM Anvil keeps free covers it.
 The Mac branch had the build script and settings for Ollama. Merged with everything since, this is
 what a Mac needed. Most of it was found by reading Anvil's code and its libraries' code. Then one of
 GitHub's Macs (a virtual M1 with 7 GB) built Anvil, ran its tests and opened it
-(`.github/workflows/mac.yml`). That found what reading hadn't: setup had no model to offer there, and
+(`.github/workflows/mac.yml`, since removed). That found what reading hadn't: setup had no model to offer there, and
 showed an empty list without saying why. Now it downloads llama.cpp and Qwen3.5 0.8B there, and the
 model passes both tests. The virtual GPU wrote only 3.5 tokens/s, so a chat reply took too long and
 setup moved that model to the processor by itself: 40 tokens/s. A real Mac's GPU is still unmeasured.
@@ -2365,7 +2365,8 @@ my tools" and to run them.
 
 ### Still open
 
-- Servers that need a sign-in through the browser (OAuth), and the old kind of connection (SSE).
+- ~~Servers that need a sign-in through the browser (OAuth)~~ (done since, see the last section),
+  and the old kind of connection (SSE).
 - A project's own `.mcp.json`, and plugins in `anvil run`.
 - ~~Servers start again for each message.~~ Done since: **Keep running between messages**, a
   switch on each server's card, keeps that server up between tasks in the same folder (off by
@@ -2442,3 +2443,46 @@ phone with a 4096 context, a long Ask or Agent task would end the same way.
 | 167 | Whatever is sent with the history counts against its budget. | The model reads all of it; a budget that leaves something out is a wish. |
 | 168 | In a small context, the last steps go too rather than send a prompt that doesn't fit. | A step the model sees in short is better than an error that ends the task. |
 | 169 | The earlier chat is cut from its start, by lines. | The latest messages are the ones the task follows on from. |
+
+## Signing in to outside services (2026-12-31)
+
+Anvil has no calendar or task list of its own: it uses services you have, as tools. Most of those
+want to know who you are, so a tool server on the web can now send you to its sign-in page.
+
+### How it works (OAuth)
+
+1. The server answers 401 and says who does its sign-ins. rmcp finds that service's addresses.
+2. Anvil introduces itself there ("dynamic client registration") and opens its page in your browser.
+3. You say yes. The browser goes to `http://localhost:<port>/callback`, where Anvil listens, with
+   a code. Anvil trades the code for a token, and for something that renews the token.
+
+rmcp knows the protocol. Ours (`anvil-mcp/src/sign_in.rs`) is the listening, the keeping and the
+window.
+
+### What to watch for
+
+- **Any page in your browser can knock on that port.** Only an answer with this sign-in's own secret
+  (`state`) counts; others get a 404.
+- **What renews a token often works once.** Two tasks renewing at the same moment would end your
+  sign-in, so only one does at a time, and it reads what's kept first.
+- **rmcp forgets the app's secret** when it reads a sign-in back, and some services don't renew
+  without it. It's kept next to the token.
+- **Windows' key store takes 2560 bytes**, and tokens can be longer: they're kept in pieces there.
+
+### Decisions
+
+| # | Decision | Why |
+|---|----------|-----|
+| 170 | A sign-in is kept with the address it's for, and isn't sent to another. | A plugin's update can change its server's address. |
+| 171 | Sign-ins are kept apart from a plugin's keys. | A plugin's settings can ask for any of its keys by name, to put anywhere. |
+| 172 | It asks for what the server says it needs, not all the service offers. For a server Anvil knows, a list of its own. | A token that can do less does less harm. Google's calendar server lists 12 scopes; its own guide uses 4. |
+| 173 | For a service that doesn't let apps introduce themselves, a build can have Anvil's own client ID (`anvil-mcp/sign-in`). Without one, you give yours. | Then people only sign in. The ID and its secret aren't in the repository, which is public. |
+| 174 | Anvil's own ID is only for the servers in `known.rs`, by their whole address, and only at the sign-in service named there. | Any server can say "sign in at Google". With Anvil's name on that page, it would be handed a token to your calendar. |
+| 175 | A server Anvil knows wants a sign-in before anything is asked. | Google's lists its tools to anyone and refuses each call, so trying it would say it works. |
+
+### Still open
+
+- It was tried with a stand-in service, in the tests, and with Google's calendar server as far as
+  its sign-in page. A whole sign-in with a real one is still to do.
+- Google has to review Anvil before more than 100 people can sign in with its ID.
+- The iPhone app has no sign-in.

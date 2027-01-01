@@ -20,7 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use anvil_mcp::ServerSpec;
+use anvil_mcp::{Connection, Keeper, McpError, ServerSpec};
 
 use super::servers::{self, ToolInfo};
 use super::{MANIFESTS, MAX_BYTES, MAX_FILES, Plugin, files, keys, part, text};
@@ -71,6 +71,9 @@ struct Notes {
     /// Kept running between messages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep: bool,
+    /// You signed in to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    signed_in: bool,
 }
 
 /// What went wrong, in words for you.
@@ -455,6 +458,7 @@ impl Store {
                     server.tools.clone_from(&notes.tools);
                     server.off.clone_from(&notes.off);
                     server.keep = notes.keep;
+                    server.signed_in = notes.signed_in;
                 }
             }
         }
@@ -549,6 +553,16 @@ impl Store {
         self.note(name, server, |notes| notes.keep = keep)
     }
 
+    /// Remembers that you signed in to a plugin's server, or, with `false`,
+    /// signs you out: what was kept of the sign-in is deleted.
+    pub fn signed_in(&self, name: &str, server: &str, signed_in: bool) -> Result<Plugin> {
+        let plugin = self.note(name, server, |notes| notes.signed_in = signed_in)?;
+        if !signed_in {
+            keys::sign_in(name, server).clear();
+        }
+        Ok(plugin)
+    }
+
     fn note(&self, name: &str, server: &str, change: impl FnOnce(&mut Notes)) -> Result<Plugin> {
         self.check(name)?;
         let mut record = self.recorded(name).unwrap_or_else(|| Record {
@@ -559,7 +573,8 @@ impl Store {
         });
         let notes = record.servers.entry(server.to_string()).or_default();
         change(notes);
-        if notes.tools.is_empty() && notes.off.is_empty() && !notes.keep {
+        let tried = !notes.tools.is_empty() || !notes.off.is_empty();
+        if !tried && !notes.keep && !notes.signed_in {
             record.servers.remove(server);
         }
         self.save_record(name, &record)?;
@@ -607,12 +622,16 @@ impl Store {
         Ok(changed)
     }
 
-    /// Deletes a plugin, what its hooks kept and its servers' keys.
+    /// Deletes a plugin, what its hooks kept, and its servers' keys and
+    /// sign-ins.
     pub fn remove(&self, name: &str) -> Result<()> {
         self.check(name)?;
         let servers = self.read(name).servers;
         let places = servers.iter().flat_map(|s| s.spec.connection.places());
         keys::forget(name, &places.collect::<Vec<_>>());
+        for server in servers.iter().filter(|server| server.signed_in) {
+            keys::sign_in(name, &server.spec.name).clear();
+        }
         let place = self.folder().join(name);
         fs::remove_dir_all(&place).map_err(failed("delete", &place))?;
         for (path, folder) in [(self.record(name), false), (self.data(name), true)] {
@@ -715,33 +734,46 @@ impl Store {
 
     /// Starts a tool server that isn't set up yet, the way it will start once
     /// it is (as plugin `name`, in `folder`), with these keys. Asks for its
-    /// tools, and ends it again.
+    /// tools, and ends it again. `signed_in` has your sign-in to it, if it
+    /// wants one.
     pub async fn try_new(
         &self,
         name: &str,
         server: &ServerSpec,
         keys: &BTreeMap<String, String>,
         folder: &Path,
-    ) -> std::result::Result<Vec<ToolInfo>, String> {
-        let slug = text::slug(name).ok_or_else(|| PluginError::Name.to_string())?;
+        signed_in: &Keeper,
+    ) -> std::result::Result<Vec<ToolInfo>, McpError> {
+        let connection = self.connection_of(name, server, keys, folder)?;
+        let slug = text::slug(name).unwrap_or_default();
         let data = self.data(&slug);
         // Some write there when they start.
         let _ = fs::create_dir_all(&data);
-        let key = |place: &str| {
-            let key = keys.get(place).map(|key| key.trim().to_string());
-            key.filter(|key| !key.is_empty())
-        };
-        let dir = self.folder().join(&slug);
-        let connection = servers::filled(server, [&dir, &data, folder], &key);
-        let tools = match connection {
-            Ok(connection) => servers::tools_of(&server.name, &connection, folder).await,
-            Err(error) => Err(error),
-        };
+        let tools = servers::tools_of(&server.name, &connection, folder, signed_in).await;
         if !self.has(&slug) {
             // Only if it's still empty.
             let _ = fs::remove_dir(&data);
         }
-        tools.map_err(|error| error.to_string())
+        tools
+    }
+
+    /// The connection of a tool server that isn't set up yet, see
+    /// [`Self::try_new`].
+    pub fn connection_of(
+        &self,
+        name: &str,
+        server: &ServerSpec,
+        keys: &BTreeMap<String, String>,
+        folder: &Path,
+    ) -> std::result::Result<Connection, McpError> {
+        let slug = text::slug(name);
+        let slug = slug.ok_or_else(|| McpError::Address(PluginError::Name.to_string()))?;
+        let key = |place: &str| {
+            let key = keys.get(place).map(|key| key.trim().to_string());
+            key.filter(|key| !key.is_empty())
+        };
+        let (dir, data) = (self.folder().join(&slug), self.data(&slug));
+        servers::filled(server, [&dir, &data, folder], &key)
     }
 
     fn make(&self, slug: &str, about: &str, files: &[(String, String)]) -> Result<Plugin> {

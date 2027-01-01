@@ -78,13 +78,16 @@ minijinja = "3.1"
 minijinja-contrib = { version = "3.1", default-features = false }
 # The Model Context Protocol, from its makers: talks to tool servers (plugins' and web
 # search), both the 2026 protocol and the older one most servers still speak. `reqwest`
-# brings TLS (rustls), for servers on the web.
+# brings TLS (rustls), for servers on the web; `auth` signs in to them (OAuth).
 rmcp = { version = "3.13.0", default-features = false, features = [
+    "auth",
     "client",
     "transport-child-process",
     "transport-streamable-http-client-reqwest",
     "reqwest",
 ] }
+# rmcp's trait for keeping a sign-in is written with it.
+async-trait = "0.1"
 # Stops a tool server together with everything it started: `npx` is only the first of
 # three programs. rmcp already uses it.
 process-wrap = { version = "11", default-features = false, features = [

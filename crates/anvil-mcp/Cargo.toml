@@ -6,6 +6,7 @@ edition.workspace = true
 
 [dependencies]
 rmcp.workspace = true
+async-trait.workspace = true
 process-wrap.workspace = true
 which.workspace = true
 # The choice of search service is kept between runs.
@@ -15,9 +16,14 @@ thiserror.workspace = true
 tracing.workspace = true
 # The client rmcp uses, to say how it connects: time limit, redirects.
 reqwest.workspace = true
-# The time limits, and reading what a server writes as errors.
-tokio = { workspace = true, features = ["process", "time", "io-util", "macros", "rt", "sync"] }
+# The time limits, reading what a server writes as errors, and hearing back from the
+# browser after a sign-in.
+tokio = { workspace = true, features = ["process", "time", "io-util", "macros", "rt", "sync", "net"] }
 tokio-util.workspace = true
+
+# Reads Anvil's registrations with services, see sign-in/README.md.
+[build-dependencies]
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }

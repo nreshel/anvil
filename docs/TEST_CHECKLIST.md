@@ -150,6 +150,28 @@ On Windows, or for a calendar on the web:
       **You should see** it say it can't by itself, and that you can connect something under
       **Plugins**; not that it will remind you.
 
+### A9. Signing in to a service
+
+Use a service you have an account with that offers a tool server on the web (an address that
+usually ends in `/mcp`, on its help pages).
+
+- [ ] **Plugins**, **Add plugin**, **Connect a tool server…**: paste the address, press **Next**
+      and **Try it**. It says it wants you to sign in.
+- [ ] **Sign in with your browser** opens the service's own page. Say yes: the page says you're
+      signed in, and Anvil shows the tools by itself.
+- [ ] **Add** it and ask for something of yours there. It works.
+- [ ] Quit Anvil, open it again and ask again: no new sign-in. The same the next day.
+- [ ] **Sign out** on the plugin's page, then **Try it**: it wants you to sign in again.
+- [ ] On Windows, do it with a Microsoft service if you can: its tokens are the longest.
+
+With Google, once `google.json` is in `crates/anvil-mcp/sign-in` (its README has the steps) and
+Anvil is built with it:
+
+- [ ] **Google Calendar** is under **Suggested tool servers**. **Set up**, **Try it**, **Sign in
+      with your browser**: no client ID is asked for, and Google shows Anvil's name.
+- [ ] After you say yes, 9 tools show. Ask *What's in my Google calendar this week?*
+- [ ] Ask again more than an hour later: no new sign-in.
+
 ## B. On a laptop
 
 ### B1. Thinks less on battery

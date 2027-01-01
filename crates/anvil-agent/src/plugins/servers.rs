@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
-use anvil_mcp::{Connection, Limits, McpError, Server, ServerSpec, config};
+use anvil_mcp::{Connection, Keeper, Limits, McpError, Server, ServerSpec, config};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,6 +27,8 @@ pub struct ToolServer {
     /// You want it kept running between messages, instead of started for
     /// each one ([`crate::RunningServers`]).
     pub keep: bool,
+    /// You signed in to it. Whether that still works, only it can say.
+    pub signed_in: bool,
 }
 
 impl ToolServer {
@@ -69,6 +71,7 @@ impl Plugin {
                         tools: Vec::new(),
                         off: BTreeSet::new(),
                         keep: false,
+                        signed_in: false,
                     });
                 }
             }
@@ -103,6 +106,11 @@ impl Plugin {
         filled(&server.spec, [&self.dir, &self.data, project], &keys)
     }
 
+    /// Where your sign-in to a server is kept, if you signed in.
+    pub fn sign_in(&self, server: &ToolServer) -> Keeper {
+        keys::sign_in(&self.name, &server.spec.name)
+    }
+
     /// Starts a server, asks what tools it has, and ends it again.
     pub async fn try_server(
         &self,
@@ -110,7 +118,8 @@ impl Plugin {
         project: &Path,
     ) -> Result<Vec<ToolInfo>, McpError> {
         let connection = self.connection(server, project)?;
-        tools_of(&server.spec.name, &connection, project).await
+        let signed_in = self.sign_in(server);
+        tools_of(&server.spec.name, &connection, project, &signed_in).await
     }
 }
 
@@ -177,6 +186,7 @@ pub(super) async fn tools_of(
     name: &str,
     connection: &Connection,
     folder: &Path,
+    signed_in: &Keeper,
 ) -> Result<Vec<ToolInfo>, McpError> {
     let limits = Limits {
         start: Duration::from_secs(90),
@@ -184,7 +194,7 @@ pub(super) async fn tools_of(
         result: 1000,
     };
     let cancel = anvil_llm::CancellationToken::new();
-    let running = Server::connect(connection, folder, limits, &cancel).await?;
+    let running = Server::connect(connection, folder, limits, Some(signed_in), &cancel).await?;
     let tools = running.tools().iter().map(|tool| ToolInfo::of(name, tool));
     let tools = tools.collect();
     running.close().await;

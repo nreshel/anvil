@@ -76,12 +76,15 @@ pub(crate) struct Plan {
     file: String,
 }
 
-/// The suggested servers a chat can set up: nothing to type or choose first.
+/// The suggested servers a chat can set up: nothing to type, choose or sign
+/// in to first.
 /// The others are set up under Plugins, which asks for their keys and folders.
 fn simple(entry: &Entry) -> bool {
     // A phone can't start a program.
     let runs = entry.command().is_none() || !cfg!(target_os = "ios");
-    runs && entry.folders.is_none() && entry.missing(&BTreeMap::new()).is_empty()
+    runs && !entry.signs_in()
+        && entry.folders.is_none()
+        && entry.missing(&BTreeMap::new()).is_empty()
 }
 
 /// Those servers by name, for the model: "deepwiki, time".

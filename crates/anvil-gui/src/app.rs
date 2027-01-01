@@ -1573,7 +1573,7 @@ impl eframe::App for App {
         if self.after.is_some() || self.tasks.iter().any(soon) {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
-        self.poll_plugins();
+        self.poll_plugins(&ctx);
         self.poll_flashcards(&ctx);
         if self.model_setup.is_none() && !self.on_page() && !self.plugins.modal_open() {
             self.accept_drops(&ctx);

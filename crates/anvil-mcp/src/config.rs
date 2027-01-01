@@ -212,6 +212,13 @@ impl Connection {
         given.keys().map(String::as_str).collect()
     }
 
+    /// It says who you are by itself, with a key in its settings.
+    pub fn has_key(&self) -> bool {
+        self.given()
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("authorization"))
+    }
+
     /// The names of its open places, each once: `KEY` for `${KEY}`.
     pub fn places(&self) -> Vec<String> {
         let texts: Vec<&String> = match self {
