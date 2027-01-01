@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "built": "2026-12-31",
+ "built": "2027-01-01",
  "sources": [
   {
    "name": "Arena, with style control",
@@ -11438,7 +11438,7 @@
   ],
   "canaryqwen25b": [
    1174,
-   1232
+   1233
   ],
   "caninec": [
    857,
@@ -11450,7 +11450,7 @@
   ],
   "cellgemmae4b": [
    1293,
-   1364
+   1365
   ],
   "chatglm36b": [
    1057,
@@ -11658,7 +11658,7 @@
   ],
   "contextpilote4b": [
    1288,
-   1358
+   1359
   ],
   "cosineverifiertool4b": [
    1184,
@@ -11679,10 +11679,6 @@
   "cosmos3nanolibero10sdgexportd2s43": [
    1317,
    1389
-  ],
-  "cosmos3nanolibero10sdgexportd5": [
-   1316,
-   1387
   ],
   "cosmos3nanolibero10sdgexports2s43": [
    1317,
@@ -11827,6 +11823,10 @@
   "datadecidec4300m": [
    1100,
    1159
+  ],
+  "datadecidec44m": [
+   979,
+   1044
   ],
   "datadecidec460m": [
    1052,
@@ -11995,10 +11995,6 @@
   "dayhoff170mur90hl8000": [
    1144,
    1216
-  ],
-  "dayhoff3bgrhmc": [
-   1180,
-   1239
   ],
   "dayhoff3bur9010": [
    1233,
@@ -12250,7 +12246,7 @@
   ],
   "deepseekv4flash0731": [
    1393,
-   1499
+   1500
   ],
   "deepseekv4flash0731singprobe": [
    1083,
@@ -12660,10 +12656,6 @@
    1092,
    1139
   ],
-  "eurux8x22bkto": [
-   1185,
-   1228
-  ],
   "eurux8x22bnca": [
    1185,
    1228
@@ -12671,6 +12663,10 @@
   "evie45b": [
    1272,
    1344
+  ],
+  "evie8b": [
+   1291,
+   1362
   ],
   "evisrag7b": [
    1199,
@@ -13613,7 +13609,7 @@
    1303
   ],
   "granite413bbase": [
-   1235,
+   1236,
    1303
   ],
   "granite413bfp8": [
@@ -13813,7 +13809,7 @@
    1261
   ],
   "graniteguardian403btoxicityja": [
-   1235,
+   1236,
    1303
   ],
   "graniteguardian418b": [
@@ -14169,7 +14165,7 @@
    1342
   ],
   "hyembodiedvlm10": [
-   1320,
+   1321,
    1388
   ],
   "hymemory30ba3b": [
@@ -14189,7 +14185,7 @@
    1305
   ],
   "hymt218b": [
-   1226,
+   1227,
    1296
   ],
   "hymt218bfp8": [
@@ -14214,11 +14210,11 @@
   ],
   "hymt318b": [
    1258,
-   1333
+   1334
   ],
   "hymt318bfp8": [
    1258,
-   1333
+   1334
   ],
   "hymt330ba3b": [
    1344,
@@ -14345,7 +14341,7 @@
    1345
   ],
   "jais3mova36ba4bfp8": [
-   1312,
+   1313,
    1386
   ],
   "jais3mova36ba4bmlx": [
@@ -14418,7 +14414,7 @@
   ],
   "k2horizon7b": [
    1264,
-   1338
+   1339
   ],
   "k2horizon7bfp8": [
    1264,
@@ -14637,7 +14633,7 @@
    1166
   ],
   "lfm2350mmath": [
-   1096,
+   1097,
    1164
   ],
   "lfm2350mpiiextractjp": [
@@ -14663,10 +14659,6 @@
   "lfm2512bjp202606": [
    1184,
    1258
-  ],
-  "lfm2512bjpmlx4bit": [
-   1158,
-   1228
   ],
   "lfm2512bmlx4bit": [
    1158,
@@ -14700,10 +14692,6 @@
    1138,
    1216
   ],
-  "lfm25230mmlx8bit": [
-   1138,
-   1216
-  ],
   "lfm2524ba2b": [
    1328,
    1371
@@ -14714,7 +14702,7 @@
   ],
   "lfm2524ba2bdspark": [
    1173,
-   1253
+   1254
   ],
   "lfm2524ba2bfp8": [
    1301,
@@ -14813,6 +14801,14 @@
    1316
   ],
   "lfm258ba1bmlx4bit": [
+   1244,
+   1316
+  ],
+  "lfm258ba1bmlx5bit": [
+   1244,
+   1316
+  ],
+  "lfm258ba1bmlx6bit": [
    1244,
    1316
   ],
@@ -14957,23 +14953,23 @@
    1303
   ],
   "lfm317bmlx": [
-   1224,
+   1225,
    1303
   ],
   "lfm317bmlx4bit": [
-   1224,
+   1225,
    1303
   ],
   "lfm317bmlx5bit": [
-   1224,
+   1225,
    1303
   ],
   "lfm317bmlx6bit": [
-   1224,
+   1225,
    1303
   ],
   "lfm317bmlx8bit": [
-   1224,
+   1225,
    1303
   ],
   "lfm3audio2b": [
@@ -15188,6 +15184,10 @@
    1432,
    1507
   ],
+  "ling33flashmxfp4": [
+   1412,
+   1488
+  ],
   "lingcoderlite": [
    1210,
    1263
@@ -15211,10 +15211,6 @@
   "linglite152507": [
    1239,
    1296
-  ],
-  "linglitebase": [
-   1209,
-   1261
   ],
   "linglitebase15": [
    1222,
@@ -15282,14 +15278,14 @@
   ],
   "llada20minipreview": [
    1251,
-   1310
+   1311
   ],
   "llada20uni": [
    1286,
-   1351
+   1352
   ],
   "llada21flash": [
-   1348,
+   1349,
    1389
   ],
   "llada21mini": [
@@ -15306,7 +15302,7 @@
   ],
   "llada30airpreview": [
    1387,
-   1463
+   1464
   ],
   "lladaimage": [
    1282,
@@ -15327,10 +15323,6 @@
   "lladamoe7ba1bbase": [
    1220,
    1280
-  ],
-  "lladaui": [
-   1313,
-   1382
   ],
   "llama213bhf": [
    1090,
@@ -15415,10 +15407,6 @@
   "llama321bqwen3827bdraft": [
    1251,
    1327
-  ],
-  "llama321bsingprobe": [
-   1063,
-   1145
   ],
   "llama323b": [
    1166,
@@ -15802,7 +15790,7 @@
   ],
   "maidsr1": [
    1329,
-   1377
+   1378
   ],
   "maira2": [
    1142,
@@ -15973,7 +15961,7 @@
    1459
   ],
   "mimov2flashbase": [
-   1351,
+   1352,
    1409
   ],
   "mimovl7brl": [
@@ -16009,7 +15997,7 @@
    1316
   ],
   "ming30ttstiny": [
-   1296,
+   1297,
    1368
   ],
   "mingflashomni20": [
@@ -16047,10 +16035,6 @@
   "mingomnitts168ba3b": [
    1276,
    1339
-  ],
-  "minguniaudio16ba3b": [
-   1251,
-   1310
   ],
   "mingunivision16ba3b": [
    1252,
@@ -16100,10 +16084,6 @@
    1194,
    1257
   ],
-  "minicpm418bmlx": [
-   1193,
-   1256
-  ],
   "minicpm48b": [
    1177,
    1237
@@ -16117,10 +16097,6 @@
    1160
   ],
   "minicpm48bmarlinvllm": [
-   1177,
-   1237
-  ],
-  "minicpm48bmlx": [
    1177,
    1237
   ],
@@ -16273,7 +16249,7 @@
    1294
   ],
   "minicpmocr10awq": [
-   1215,
+   1216,
    1295
   ],
   "minicpmocr10dspark": [
@@ -16281,7 +16257,7 @@
    1252
   ],
   "minicpmocr10gptq": [
-   1215,
+   1216,
    1295
   ],
   "minicpmocrjev": [
@@ -16741,7 +16717,7 @@
    1152
   ],
   "molmoweb22b": [
-   1264,
+   1265,
    1345
   ],
   "molmoweb22bstage1": [
@@ -17164,10 +17140,6 @@
    1426,
    1472
   ],
-  "nvidianemotronlabs3puzzle75ba9b": [
-   1328,
-   1394
-  ],
   "nvidianemotronlabsdory104b": [
    1276,
    1349
@@ -17205,7 +17177,7 @@
    1283
   ],
   "nvidianemotronparsev11": [
-   1170,
+   1171,
    1235
   ],
   "nvidianemotronparsev12": [
@@ -17616,6 +17588,10 @@
    951,
    986
   ],
+  "pix2structtextcapsbase": [
+   949,
+   984
+  ],
   "pointsguig": [
    1253,
    1317
@@ -17677,7 +17653,7 @@
    1177
   ],
   "qwen205b": [
-   1065,
+   1066,
    1100
   ],
   "qwen215b": [
@@ -17710,7 +17686,7 @@
   ],
   "qwen2532bdialoguereason": [
    1242,
-   1295
+   1296
   ],
   "qwen2532bgptqint8": [
    1198,
@@ -17772,10 +17748,6 @@
    1208,
    1256
   ],
-  "qwen25coder32bgptqint8": [
-   1208,
-   1256
-  ],
   "qwen25coder3b": [
    1136,
    1187
@@ -17791,6 +17763,10 @@
   "qwen25math15b": [
    1106,
    1156
+  ],
+  "qwen25math7b": [
+   1155,
+   1203
   ],
   "qwen25mathprm7b": [
    1176,
@@ -17863,10 +17839,6 @@
   "qwen306bfp8": [
    1126,
    1184
-  ],
-  "qwen306bsingprobe": [
-   1043,
-   1127
   ],
   "qwen314b": [
    1216,
@@ -17951,10 +17923,6 @@
   "qwen34b2507fp8": [
    1198,
    1257
-  ],
-  "qwen34b2507singprobe": [
-   1069,
-   1151
   ],
   "qwen34bawq": [
    1178,
@@ -18270,7 +18238,7 @@
   ],
   "qwen3embedding4b": [
    1183,
-   1240
+   1241
   ],
   "qwen3embedding8b": [
    1202,
@@ -18310,7 +18278,7 @@
   ],
   "qwen3reranker4b": [
    1183,
-   1240
+   1241
   ],
   "qwen3reranker8b": [
    1204,
@@ -18406,7 +18374,7 @@
   ],
   "qwen3vlembedding8b": [
    1245,
-   1308
+   1309
   ],
   "qwen3vlreranker2b": [
    1205,
@@ -18504,6 +18472,10 @@
    1009,
    1062
   ],
+  "realtimevenusomni15": [
+   1309,
+   1390
+  ],
   "resnet18": [
    787,
    815
@@ -18549,7 +18521,7 @@
    1346
   ],
   "ring1t": [
-   1374,
+   1375,
    1428
   ],
   "ring251t": [
@@ -18573,7 +18545,7 @@
    1285
   ],
   "ringlite2506": [
-   1238,
+   1239,
    1296
   ],
   "ringlite2507": [
@@ -18701,7 +18673,7 @@
    1246
   ],
   "seedxrm7b": [
-   1180,
+   1181,
    1242
   ],
   "segformerb0finetunedade512512": [
@@ -18733,7 +18705,7 @@
    1316
   ],
   "sicogui2b": [
-   1264,
+   1265,
    1343
   ],
   "sicogui4b": [
@@ -18994,7 +18966,7 @@
   ],
   "specter3base": [
    1225,
-   1305
+   1306
   ],
   "specter3large": [
    1283,
@@ -19581,7 +19553,7 @@
    1208
   ],
   "uitars7bsft": [
-   1151,
+   1152,
    1207
   ],
   "uivenus152b": [
@@ -19647,6 +19619,10 @@
   "unimergeqwen359bgeneral10in1": [
    1309,
    1390
+  ],
+  "unimergeqwen3827bgeneral10in1": [
+   1341,
+   1420
   ],
   "unimergeqwen435ba3bgeneral10in1": [
    1363,
@@ -19838,7 +19814,7 @@
   ],
   "wemmdecision35ba3b": [
    1348,
-   1419
+   1420
   ],
   "wemmdecision4b": [
    1286,
@@ -19861,15 +19837,15 @@
    1313
   ],
   "wemmecom2b": [
-   1264,
+   1265,
    1340
   ],
   "wemmecom2bfp8": [
-   1264,
+   1265,
    1340
   ],
   "wemmecom2bgptq": [
-   1264,
+   1265,
    1341
   ],
   "wemmecom35ba3b": [
@@ -19881,7 +19857,7 @@
    1419
   ],
   "wemmecom35ba3bgptq": [
-   1294,
+   1295,
    1369
   ],
   "wemmecom4b": [
@@ -20013,7 +19989,7 @@
    1339
   ],
   "wepocketmodel102bmlx": [
-   1264,
+   1265,
    1341
   ],
   "wepocketmodel102bmlx4bit": [
@@ -20186,7 +20162,7 @@
   ],
   "zwz8b": [
    1254,
-   1318
+   1319
   ]
  }
 }
