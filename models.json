@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "built": "2027-01-01",
+ "built": "2027-01-02",
  "sources": [
   {
    "name": "Arena, with style control",
@@ -11248,6 +11248,10 @@
    1286,
    1363
   ],
+  "aster": [
+   1322,
+   1397
+  ],
   "audioflamingo3hf": [
    1232,
    1293
@@ -11703,6 +11707,10 @@
   "cosmos3super": [
    1320,
    1382
+  ],
+  "cosmos3superimage2video": [
+   1333,
+   1397
   ],
   "cosmosembed1224p": [
    1145,
@@ -12383,6 +12391,10 @@
   "dogr": [
    1216,
    1274
+  ],
+  "domainclassifier": [
+   1018,
+   1068
   ],
   "drtulu24b": [
    1286,
@@ -13368,9 +13380,9 @@
    1253,
    1311
   ],
-  "gr00tn163b": [
-   1211,
-   1274
+  "gr00t2robodojo": [
+   1314,
+   1394
   ],
   "gr00tn173b": [
    1226,
@@ -14692,6 +14704,10 @@
    1138,
    1216
   ],
+  "lfm25230mmlx8bit": [
+   1138,
+   1216
+  ],
   "lfm2524ba2b": [
    1328,
    1371
@@ -15504,14 +15520,6 @@
    1130,
    1175
   ],
-  "llm2clipllama38bccfinetuned": [
-   1165,
-   1215
-  ],
-  "llm2clipopenail14336": [
-   1086,
-   1139
-  ],
   "llmlingua2bertbasemultilingualcasedmeetingbank": [
    1006,
    1054
@@ -16036,6 +16044,10 @@
    1276,
    1339
   ],
+  "minguniaudio16ba3b": [
+   1251,
+   1310
+  ],
   "mingunivision16ba3b": [
    1252,
    1311
@@ -16097,6 +16109,10 @@
    1160
   ],
   "minicpm48bmarlinvllm": [
+   1177,
+   1237
+  ],
+  "minicpm48bmlx": [
    1177,
    1237
   ],
@@ -17428,10 +17444,6 @@
    1138,
    1190
   ],
-  "paligemma23bpt224": [
-   1138,
-   1190
-  ],
   "paligemma23bpt448": [
    1138,
    1190
@@ -17607,10 +17619,6 @@
   "promptguard86m": [
    1043,
    1094
-  ],
-  "prompttaskandcomplexityclassifier": [
-   1057,
-   1114
   ],
   "prophetnetlargeuncased": [
    890,
@@ -17824,10 +17832,6 @@
    1153,
    1200
   ],
-  "qwen2vl7bawq": [
-   1153,
-   1201
-  ],
   "qwen306b": [
    1125,
    1184
@@ -17892,6 +17896,10 @@
    1269,
    1291
   ],
+  "qwen330ba3bfp8": [
+   1238,
+   1291
+  ],
   "qwen330ba3bthinking2507": [
    1317,
    1311
@@ -17951,10 +17959,6 @@
   "qwen3508bqwen3827bdraft": [
    1231,
    1307
-  ],
-  "qwen3508bsingprobe": [
-   1043,
-   1127
   ],
   "qwen35122ba10b": [
    1416,
@@ -18168,10 +18172,6 @@
    1198,
    1253
   ],
-  "qwen38bsingprobe": [
-   1083,
-   1164
-  ],
   "qwen38flashnext": [
    1412,
    1516
@@ -18215,10 +18215,6 @@
   "qwen3coder480ba35b": [
    1387,
    1459
-  ],
-  "qwen3coder480ba35bfp8": [
-   1337,
-   1389
   ],
   "qwen3codernext": [
    1352,
@@ -18567,10 +18563,6 @@
   "ringminisparse20exp": [
    1250,
    1310
-  ],
-  "rlaifv12b": [
-   1116,
-   1164
   ],
   "rlaifv7b": [
    1101,
@@ -19268,6 +19260,10 @@
    928,
    975
   ],
+  "tapexlargefinetunedwtq": [
+   893,
+   916
+  ],
   "tar15b": [
    1146,
    1209
@@ -19585,6 +19581,14 @@
    1340
   ],
   "unimergeqwen3508bdomainmix16in1": [
+   1236,
+   1320
+  ],
+  "unimergeqwen3508bdomainmix24in1": [
+   1236,
+   1320
+  ],
+  "unimergeqwen3508bdomainmix32in1": [
    1236,
    1320
   ],
