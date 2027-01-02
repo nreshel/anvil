@@ -263,6 +263,10 @@ pub enum LlmError {
     #[error("the server reported an error mid-reply: {0}")]
     Server(String),
 
+    /// A model in the app itself: what stopped it, in words for you.
+    #[error("{0}")]
+    Device(String),
+
     #[error("the reply stopped before the server said it was finished")]
     EndedEarly,
 
