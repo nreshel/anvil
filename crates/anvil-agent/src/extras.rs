@@ -289,13 +289,14 @@ fn asks_for_a_plugin(asked: &str, conversation: &str, names: &[String]) -> bool 
     has(asked, CHANGE) && about || has(asked, MAKE) && (about || has(conversation, ABOUT))
 }
 
-/// What went wrong with a server, and for a sign-in where you do that: the
-/// iPhone app has none yet.
+/// What went wrong with a server, and for a sign-in where you do that.
 fn explained(error: &McpError) -> String {
     match error {
-        McpError::SignIn if !cfg!(target_os = "ios") => {
-            format!("{error}. You can on its plugin's page, under Plugins")
+        // On an iPhone each plugin is a card there.
+        McpError::SignIn if cfg!(target_os = "ios") => {
+            format!("{error}. You can under Plugins")
         }
+        McpError::SignIn => format!("{error}. You can on its plugin's page, under Plugins"),
         error => error.to_string(),
     }
 }

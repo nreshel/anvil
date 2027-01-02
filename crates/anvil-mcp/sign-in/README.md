@@ -3,7 +3,7 @@
 Some services only let you sign in from an app they know. Register Anvil with one once, put the
 file you get here, and build: everyone who uses that build just signs in.
 
-The files hold a client ID and a secret, so git ignores them. Don't commit them: this repository
+The files hold a client ID, and the computer's a secret too, so git ignores them. Don't commit them: this repository
 is public. Anyone with a build can take them out of it, though. Google expects that of desktop
 apps, and Anvil only ever uses them with the service's own server (`../src/known.rs`).
 
@@ -50,11 +50,26 @@ While the audience says **Testing**, only test users can sign in (at most 100), 
 it again every 7 days. **Publish app** ends the 7 days, but until Google has reviewed Anvil, people
 see the warning and only 100 can use it.
 
+## Google Calendar on the iPhone: `google-ios.plist`
+
+Google wants a client of its own for the iPhone app, in the same project: steps 1 to 5 are done.
+
+1. Under **Clients**, press **Create client** and choose **iOS** as its type. Select **Use this
+   client for an AI-powered agent** here too.
+2. The bundle ID is `dev.anvil.Anvil.` and your Apple team ID: `ios/install-on-iphone.sh` prints
+   it. Leave the App Store ID and the team ID empty.
+3. Download its plist, save it as `google-ios.plist` in this folder, and run
+   `ios/install-on-iphone.sh`. **Google Calendar** is now under **Plugins**, **Suggested tool
+   servers**.
+
+It has no secret. The page comes back to Anvil at an address made of the client ID, which iOS only
+gives to the app that opened the page. An iPhone build never has `google.json` in it.
+
 Google's own guide: [Configure the Google Calendar MCP
 server](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server).
 
 ## Without the file
 
-For builds on another machine, the environment variable `ANVIL_SIGN_IN_GOOGLE` can hold what's in
-the file. With neither, Anvil builds as usual: Google Calendar isn't suggested, and someone who
+For builds on another machine, the environment variable `ANVIL_SIGN_IN_GOOGLE` (for the iPhone,
+`ANVIL_SIGN_IN_GOOGLE_IOS`) can hold what's in the file. With neither, Anvil builds as usual: Google Calendar isn't suggested, and someone who
 connects it by its address is asked for a client ID of their own.

@@ -37,7 +37,7 @@ What the app does, as Anvil does on a computer:
   asks first.
 - **Plugins** (the plug by the message box, or the sidebar): their skills, the commands you type
   as `/name`, and the tools of their servers on the web. Add one from a folder in Files, make
-  your own, add a suggested tool server (Context7, DeepWiki, GitHub) or connect one by its
+  your own, add a suggested tool server (Context7, DeepWiki, GitHub, Google Calendar) or connect one by its
   address. Or ask in the chat: the model makes one, with more skills, `/commands` and
   instructions for every message if you want them, or changes one you have. You see each part
   first, or the lines that change, and it's done only if you agree. If it stopped halfway, say
@@ -45,6 +45,11 @@ What the app does, as Anvil does on a computer:
   Flashcards Anvil keeps itself.
   It asks before it connects
   to a site and before each use of a tool, unless you said Always; keys go to the keychain.
+  A site that knows you by your account opens its own sign-in page (**Sign in** on the plugin's
+  card, or in its ••• menu). Anvil never sees your password, and what it gets back goes to the
+  keychain too. Google Calendar is suggested in a build that Google knows
+  (`crates/anvil-mcp/sign-in/README.md`). **Tools…** in the ••• menu has a switch for each tool,
+  with about what it takes of every message; of Google Calendar's nine, three are on at first.
   Hooks, and servers that are programs, need a computer.
 - **Flashcards** (`crates/anvil-cards`): ask for them in a chat, in Chat, Agent or Auto ("Make 5
   flashcards with Japanese food words"). You see the cards before they're saved. **Flashcards** in

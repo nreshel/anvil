@@ -8,3 +8,4 @@
 __pycache__/
 # Anvil's client IDs and secrets with services: only in builds, never here.
 /crates/anvil-mcp/sign-in/*.json
+/crates/anvil-mcp/sign-in/*.plist

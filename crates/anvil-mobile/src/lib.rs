@@ -57,9 +57,10 @@ pub use github::{
 };
 pub use measure::{ModelMeasurement, measure};
 pub use plugins::{
-    FoundServers, PluginCommand, PluginInfo, PluginsOn, ServerKey, ServerSuggestion,
-    add_found_server, add_server, connect_server, install_plugins, make_plugin, plugins,
-    remove_plugin, search_servers, suggested_servers,
+    FoundServers, PluginCommand, PluginInfo, PluginSite, PluginsOn, ServerKey, ServerSuggestion,
+    SignIn, SiteTool, add_found_server, add_server, connect_server, install_plugins, make_plugin,
+    plugins, read_tools, remove_plugin, search_servers, set_tool, sign_out, start_sign_in,
+    suggested_servers,
 };
 pub use review::{DiffLine, Hunk, LineKind, diff, merge};
 pub use voice::{NaturalSpeaker, NaturalVoiceInfo, natural_voice_info, natural_voice_speaks};

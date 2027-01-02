@@ -19,6 +19,7 @@
       "about": "Reads, adds and changes events in your Google calendars. Google's own server: you sign in with your Google account.",
       "tools": 9,
       "tokens": 5100,
+      "phone": ["list_events", "search_events", "create_event"],
       "note": "Until Google has reviewed Anvil, its sign-in page may warn you that the app isn't verified.",
       "example": "What's in my Google calendar this week?",
       "page": "https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server",

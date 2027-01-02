@@ -44,6 +44,10 @@ pub struct Entry {
     pub tools: Option<usize>,
     #[serde(default)]
     pub tokens: Option<usize>,
+    /// The tools that are on at first on a phone, whose models take longer to
+    /// read them all. Empty: every one.
+    #[serde(default)]
+    pub phone: Vec<String>,
     /// Something worth knowing before you add it.
     #[serde(default)]
     pub note: Option<String>,
@@ -163,13 +167,8 @@ fn on(system: &str) -> Vec<Entry> {
         .into_iter()
         .filter(|listed| listed.only.is_empty() || listed.only.iter().any(|os| os == system))
         .map(|listed| listed.entry)
-        // One that has to know Anvil, only in a build it knows. The iPhone
-        // app can't sign in yet.
-        .filter(|entry| match entry.address() {
-            Some(address) if system == "ios" => !anvil_mcp::wants_sign_in(address),
-            Some(address) => anvil_mcp::lets_anvil_in(address),
-            None => true,
-        })
+        // One that has to know Anvil, only in a build it knows.
+        .filter(|entry| entry.address().is_none_or(anvil_mcp::lets_anvil_in))
         .collect()
 }
 
@@ -351,7 +350,8 @@ mod tests {
         let known = anvil_mcp::lets_anvil_in(google.address().unwrap());
         let suggested = |system| on(system).iter().any(|entry| entry.id == google.id);
         assert_eq!(suggested("windows"), known);
-        assert!(!suggested("ios"));
+        // An iPhone's build takes its own.
+        assert_eq!(suggested("ios"), known);
         assert!(all.iter().filter(|one| one.entry.signs_in()).count() == 1);
     }
 
@@ -371,7 +371,11 @@ mod tests {
         let nobody: anvil_mcp::Keeper = std::sync::Arc::new(anvil_mcp::InMemory::default());
         let folder = std::env::temp_dir();
         let tools = super::super::servers::tools_of("google", &spec.connection, &folder, &nobody);
-        let load: Load = tools.await.unwrap().iter().collect();
+        let tools = tools.await.unwrap();
+        for name in &google.phone {
+            assert!(tools.iter().any(|tool| tool.name == *name), "{name}");
+        }
+        let load: Load = tools.iter().collect();
         println!("{} tools, about {} tokens", load.tools, load.tokens);
         assert_eq!(Some(load.tools), google.tools);
         assert!(load.tokens.abs_diff(google.tokens.unwrap()) < 500);

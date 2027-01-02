@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -65,6 +66,8 @@ final class PluginShelf {
 struct PluginsView: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
+    /// iOS's own browser page for signing in: it tells only Anvil where it ends.
+    @Environment(\.webAuthenticationSession) private var browser
     @State private var picking = false
     @State private var making = false
     @State private var connecting = false
@@ -76,6 +79,8 @@ struct PluginsView: View {
     @State private var query = ""
     @State private var searching = false
     @State private var found: FoundServers?
+    /// The plugin you're signing in for.
+    @State private var signingIn: String?
 
     private var shelf: PluginShelf { library.chat.plugins }
 
@@ -130,7 +135,9 @@ struct PluginsView: View {
                         SectionLabel(text: "On this \(UIDevice.current.model)")
                             .padding(.top, 6)
                         ForEach(shelf.all, id: \.name) { plugin in
-                            PluginCard(plugin: plugin)
+                            PluginCard(plugin: plugin, signingIn: signingIn == plugin.name) { site in
+                                signIn(plugin.name, site)
+                            }
                         }
                     }
                     if !suggested.isEmpty {
@@ -167,7 +174,8 @@ struct PluginsView: View {
             .sheet(isPresented: $connecting) {
                 ConnectServer { name in
                     shelf.refresh()
-                    added = "Added \(name). Ask what its tools can do."
+                    added = "Added \(name). Ask what its tools can do. If it wants you to sign in, "
+                        + "that's in the ••• menu of its card."
                 }
             }
             .sheet(item: $adding) { server in
@@ -271,11 +279,49 @@ struct PluginsView: View {
             return
         }
         do {
-            _ = try ServerCard.add(server, keys: [:])
+            let plugin = try ServerCard.add(server, keys: [:])
             shelf.refresh()
-            added = "Added \(server.name). Try: \(server.example)"
+            if server.signsIn, let site = plugin.servers.first {
+                signIn(plugin.name, site, then: "Try: \(server.example)")
+            } else {
+                added = "Added \(server.name). Try: \(server.example)"
+            }
         } catch {
             problem = message(error)
+        }
+    }
+
+    /// Shows the site's sign-in page, and keeps what it gives in the keychain.
+    private func signIn(_ plugin: String, _ site: PluginSite, then next: String? = nil) {
+        guard signingIn == nil else {
+            return
+        }
+        signingIn = plugin
+        added = nil
+        let folder = Folders.anvil.path
+        let name = site.name
+        Task {
+            do {
+                let asking = try await Task.detached(priority: .userInitiated) {
+                    try startSignIn(folder: folder, plugin: plugin, server: name)
+                }.value
+                if let page = URL(string: asking.page()) {
+                    let end = try await browser.authenticate(
+                        using: page, callbackURLScheme: asking.scheme()
+                    )
+                    _ = try await Task.detached(priority: .userInitiated) {
+                        try asking.finish(answer: end.absoluteString)
+                    }.value
+                    added = ["You're signed in to \(plugin).", next].compactMap { $0 }
+                        .joined(separator: " ")
+                }
+            } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+                // You closed the page: its card still has Sign in.
+            } catch {
+                problem = message(error)
+            }
+            shelf.refresh()
+            signingIn = nil
         }
     }
 
@@ -302,7 +348,11 @@ struct PluginsView: View {
 struct PluginCard: View {
     @Environment(Library.self) private var library
     let plugin: PluginInfo
+    let signingIn: Bool
+    let signIn: (PluginSite) -> Void
     @State private var removing = false
+    @State private var choosing = false
+    @State private var problem: String?
 
     private var shelf: PluginShelf { library.chat.plugins }
 
@@ -335,6 +385,23 @@ struct PluginCard: View {
                 Spacer()
                 Menu {
                     Text(plugin.origin)
+                    if !plugin.servers.isEmpty {
+                        Button("Tools…", systemImage: "slider.horizontal.3") { choosing = true }
+                    }
+                    ForEach(plugin.servers.filter(\.signsIn), id: \.name) { site in
+                        if site.signedIn {
+                            Button("Sign in to \(site.host) again…", systemImage: "person.badge.key") {
+                                signIn(site)
+                            }
+                            Button("Sign out of \(site.host)", systemImage: "person.slash") {
+                                leave(site)
+                            }
+                        } else {
+                            Button("Sign in to \(site.host)…", systemImage: "person.badge.key") {
+                                signIn(site)
+                            }
+                        }
+                    }
                     Button("Remove", systemImage: "trash", role: .destructive) { removing = true }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -356,6 +423,29 @@ struct PluginCard: View {
             ForEach(plugin.unused, id: \.self) { part in
                 Text(part).font(.inter(13)).foregroundStyle(Anvil.text3)
             }
+            if signingIn {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Signing in…").font(.inter(14)).foregroundStyle(Anvil.text2)
+                }
+            } else {
+                // Those that do nothing before you sign in. Others may not
+                // even have accounts: they're in the menu.
+                ForEach(plugin.servers.filter { $0.wantsSignIn && !$0.signedIn }, id: \.name) { site in
+                    HStack {
+                        Label("It works once you sign in.", systemImage: "person.badge.key")
+                            .font(.inter(14))
+                            .foregroundStyle(Anvil.warn)
+                        Spacer()
+                        Button("Sign in") { signIn(site) }
+                            .buttonStyle(SecondaryButton())
+                            .accessibilityLabel("Sign in to \(plugin.name)")
+                    }
+                }
+            }
+            if let problem {
+                Text(problem).font(.inter(13)).foregroundStyle(Anvil.bad)
+            }
             HStack(spacing: 10) {
                 Toggle("On", isOn: on)
                     .labelsHidden()
@@ -369,6 +459,9 @@ struct PluginCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card(padding: 14, radius: 10)
+        .sheet(isPresented: $choosing, onDismiss: { shelf.refresh() }) {
+            SiteTools(plugin: plugin)
+        }
         .confirmationDialog("Remove \(plugin.name)?", isPresented: $removing, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
                 try? removePlugin(folder: Folders.anvil.path, name: plugin.name)
@@ -378,6 +471,129 @@ struct PluginCard: View {
             Text("Its files go from this device. Anything you made with it stays, your flashcards too: "
                 + "you delete a deck under Flashcards.")
         }
+    }
+
+    private func leave(_ site: PluginSite) {
+        do {
+            _ = try signOut(folder: Folders.anvil.path, plugin: plugin.name, server: site.name)
+            problem = nil
+        } catch {
+            problem = message(error)
+        }
+        shelf.refresh()
+    }
+}
+
+extension PluginSite {
+    /// "calendarmcp.googleapis.com", to name it by.
+    var host: String { URLComponents(string: address)?.host ?? name }
+}
+
+/// The tools of a plugin's sites, each with its switch, as on a computer:
+/// every one that's on goes into every message.
+struct SiteTools: View {
+    @Environment(\.dismiss) private var dismiss
+    let plugin: PluginInfo
+    /// The same plugin, once something here changed it.
+    @State private var changed: PluginInfo?
+    /// The sites that are being asked.
+    @State private var asking: Set<String> = []
+    @State private var problem: String?
+
+    private var sites: [PluginSite] { (changed ?? plugin).servers }
+
+    private var total: Int {
+        sites.flatMap(\.tools).filter(\.on).reduce(0) { $0 + Int($1.tokens) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Every tool that's on goes into every message. Switch off the ones you "
+                        + "don't need: answers start sooner, and the model picks the right one more often.")
+                    if total > 0 {
+                        Text("On now: about \(total) tokens of each message.")
+                            .foregroundStyle(Anvil.text2)
+                    }
+                }
+                .listRowBackground(Anvil.surface)
+                ForEach(sites, id: \.name) { site in
+                    Section {
+                        if asking.contains(site.name) {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("Asking which tools it has…")
+                            }
+                        }
+                        ForEach(site.tools, id: \.name) { tool in
+                            Toggle(isOn: isOn(tool, of: site)) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(tool.title)
+                                    if !tool.description.isEmpty {
+                                        Text(tool.description)
+                                            .font(.inter(13))
+                                            .foregroundStyle(Anvil.text2)
+                                            .lineLimit(3)
+                                    }
+                                    Text("about \(tool.tokens) tokens")
+                                        .font(.inter(12))
+                                        .foregroundStyle(Anvil.text3)
+                                }
+                            }
+                            .tint(Anvil.accentFill)
+                        }
+                    } header: {
+                        SectionLabel(text: site.host)
+                    }
+                    .listRowBackground(Anvil.surface)
+                }
+                if let problem {
+                    Text(problem).foregroundStyle(Anvil.bad)
+                        .listRowBackground(Anvil.surface)
+                }
+            }
+            .anvilForm()
+            .navigationTitle("Tools")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .task {
+            for site in sites where site.tools.isEmpty {
+                await ask(site.name)
+            }
+        }
+    }
+
+    private func isOn(_ tool: SiteTool, of site: PluginSite) -> Binding<Bool> {
+        Binding(get: { tool.on }, set: { wanted in
+            do {
+                changed = try setTool(
+                    folder: Folders.anvil.path, plugin: plugin.name, server: site.name,
+                    tool: tool.name, on: wanted
+                )
+            } catch {
+                problem = message(error)
+            }
+        })
+    }
+
+    private func ask(_ site: String) async {
+        let folder = Folders.anvil.path
+        let name = plugin.name
+        asking.insert(site)
+        do {
+            changed = try await Task.detached(priority: .userInitiated) {
+                try readTools(folder: folder, plugin: name, server: site)
+            }.value
+        } catch {
+            problem = message(error)
+        }
+        asking.remove(site)
     }
 }
 
@@ -427,6 +643,9 @@ struct ServerCard: View {
             }
             if let needs {
                 Text(needs).font(.inter(13)).foregroundStyle(Anvil.text3)
+            }
+            if server.signsIn {
+                Text("You sign in on its own page.").font(.inter(13)).foregroundStyle(Anvil.text3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -6,6 +6,9 @@
 //! browser to come back with a code, which it trades for a token. Anvil never
 //! sees your password. rmcp knows the protocol; this is what's around it.
 //!
+//! On a phone the app shows the page, and iOS hands it the address the page
+//! ends at: [`on_a_phone`].
+//!
 //! What's kept is a text: the token, what renews it, and the server it's
 //! for. Where it's kept is up to whoever uses this crate ([`Keep`]). It's
 //! never sent to another address than the one you signed in to.
@@ -25,7 +28,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
 use crate::McpError;
-use crate::known::known;
+use crate::known::{Known, known};
 use crate::server::{cause, safe};
 
 /// How long you have to finish in the browser.
@@ -35,6 +38,10 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 const OWN_PORT: u16 = 47_813;
 /// The same, as you give it to the service.
 pub const COME_BACK: &str = "http://localhost:47813/callback";
+
+/// Where a phone's page ends, for a service Anvil introduced itself to. Only
+/// the app that opened the page is told.
+const PHONE: &str = "dev.anvil.anvil:/signed-in";
 
 /// Where one sign-in is kept: a text that's as secret as a password.
 pub trait Keep: Send + Sync {
@@ -220,80 +227,184 @@ pub async fn sign_in(
     keeper: &Keeper,
     browser: impl FnOnce(&str),
 ) -> Result<(), McpError> {
-    let app = app.or_else(|| {
-        let kept = kept(keeper, url).filter(|kept| kept.own)?;
-        Some(App {
-            id: kept.credentials.client_id,
-            secret: kept.secret,
-        })
-    });
-    let (mut manager, discovered) = look(url).await?;
-    if !discovered {
-        return Err(McpError::NoSignIn);
-    }
-    let own = app.is_some();
-    let known = known(url);
-    let app = app.or_else(|| known?.app());
-    let door = Door::open(if app.is_some() { OWN_PORT } else { 0 }).await?;
+    let found = Found::at(url, app, keeper).await?;
+    let door = Door::open(if found.app.is_some() { OWN_PORT } else { 0 }).await?;
     let come_back = format!("http://localhost:{}/callback", door.port);
-    let scopes = match known {
-        Some(known) => known.scopes.iter().map(|scope| scope.to_string()).collect(),
-        None => manager.select_initial_scopes(&[]).await,
-    };
-    let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
-    let secret = match app {
-        Some(app) => {
-            let mut config = OAuthClientConfig::new(app.id, &come_back);
-            if let Some(secret) = &app.secret {
-                config = config.with_client_secret(secret);
-            }
-            manager.configure_client(config).map_err(not_signed_in)?;
-            app.secret
-        }
-        None => match manager.register_client("Anvil", &come_back, &scopes).await {
-            Ok(config) => config.client_secret,
-            Err(AuthError::RegistrationFailed(why)) => {
-                tracing::info!(%why, "a tool server doesn't let Anvil introduce itself");
-                return Err(McpError::NeedsApp);
-            }
-            Err(error) => return Err(not_signed_in(error)),
-        },
-    };
-    manager.set_credential_store(Tokens {
-        keeper: keeper.clone(),
-        server: url.to_string(),
-        secret,
-        own,
-    });
-    let page = manager.get_authorization_url(&scopes).await;
-    let mut page = safe(&page.map_err(not_signed_in)?)?;
-    let state = value(&page, "state").unwrap_or_default();
-    if page.host_str() == Some("accounts.google.com") {
-        // Google's own way to ask for something that renews the token.
-        page.query_pairs_mut()
-            .append_pair("access_type", "offline")
-            .append_pair("prompt", "consent");
-    }
-    browser(page.as_str());
+    let asking = found.ask(url, &come_back, keeper).await?;
+    browser(asking.page.as_str());
 
-    let waited = tokio::time::timeout(PATIENCE, door.wait(&state)).await;
+    let waited = tokio::time::timeout(PATIENCE, door.wait(&asking.state)).await;
     let (visitor, answer) = waited.map_err(|_| {
         let minutes = PATIENCE.as_secs() / 60;
         McpError::NotSignedIn(format!(
             "it wasn't finished in the browser within {minutes} minutes"
         ))
     })?;
-    let done = match value(&answer, "code") {
-        Some(code) => manager
-            .exchange_code_for_token_with_issuer(&code, &state, value(&answer, "iss").as_deref())
-            .await
-            .map(|_| ())
-            .map_err(not_signed_in),
-        None => Err(refused(&answer)),
-    };
+    let done = asking.settle(&answer).await;
     // Only now does the browser hear how it went.
     say(visitor, done.is_ok()).await;
     done
+}
+
+/// Starts signing in to the server at `url` on a phone, to keep that in
+/// `keeper`: the app shows the page and gives back where it ends. A service
+/// that has to know Anvil needs its registration in this build.
+pub async fn on_a_phone(url: &str, keeper: &Keeper) -> Result<OnAPhone, McpError> {
+    let found = Found::at(url, None, keeper).await?;
+    let come_back = match &found.app {
+        Some(app) => own_address(&app.id),
+        None => PHONE.to_string(),
+    };
+    let asking = found.ask(url, &come_back, keeper).await?;
+    Ok(OnAPhone { asking, come_back })
+}
+
+/// The address Google gives an iPhone app: its client ID, back to front.
+fn own_address(id: &str) -> String {
+    let parts: Vec<&str> = id.rsplit('.').collect();
+    format!("{}:/oauth2redirect", parts.join("."))
+}
+
+/// A sign-in on a phone, while you're at the page.
+pub struct OnAPhone {
+    asking: Asking,
+    come_back: String,
+}
+
+impl OnAPhone {
+    /// The page to show.
+    pub fn page(&self) -> &str {
+        self.asking.page.as_str()
+    }
+
+    /// What the address the page ends at starts with, without the colon.
+    pub fn scheme(&self) -> &str {
+        let scheme = self.come_back.split_once(':');
+        scheme.map_or(self.come_back.as_str(), |(scheme, _)| scheme)
+    }
+
+    /// The page ended at `answer`: keeps the sign-in, if you said yes.
+    pub async fn finish(&self, answer: &str) -> Result<(), McpError> {
+        let odd = || McpError::NotSignedIn("the page ended somewhere else".into());
+        let answer = Url::parse(answer).map_err(|_| odd())?;
+        let ours = Url::parse(&self.come_back).map_err(|_| odd())?;
+        let same = answer.scheme() == ours.scheme() && answer.path() == ours.path();
+        let state = value(&answer, "state");
+        if !same || self.asking.state.is_empty() || state.as_ref() != Some(&self.asking.state) {
+            return Err(odd());
+        }
+        self.asking.settle(&answer).await
+    }
+}
+
+/// Who does a server's sign-ins, and who Anvil is there.
+struct Found {
+    manager: AuthorizationManager,
+    known: Option<Known>,
+    /// None: it has to introduce itself.
+    app: Option<App>,
+    /// `app` is one you registered yourself.
+    own: bool,
+}
+
+impl Found {
+    async fn at(url: &str, app: Option<App>, keeper: &Keeper) -> Result<Self, McpError> {
+        let app = app.or_else(|| {
+            let kept = kept(keeper, url).filter(|kept| kept.own)?;
+            Some(App {
+                id: kept.credentials.client_id,
+                secret: kept.secret,
+            })
+        });
+        let (manager, discovered) = look(url).await?;
+        if !discovered {
+            return Err(McpError::NoSignIn);
+        }
+        let own = app.is_some();
+        let known = known(url);
+        Ok(Self {
+            manager,
+            known,
+            app: app.or_else(|| known?.app()),
+            own,
+        })
+    }
+
+    /// The page to sign in at, which ends at `come_back`.
+    async fn ask(self, url: &str, come_back: &str, keeper: &Keeper) -> Result<Asking, McpError> {
+        let Self {
+            mut manager,
+            known,
+            app,
+            own,
+        } = self;
+        let scopes = match known {
+            Some(known) => known.scopes.iter().map(|scope| scope.to_string()).collect(),
+            None => manager.select_initial_scopes(&[]).await,
+        };
+        let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
+        let secret = match app {
+            Some(app) => {
+                let mut config = OAuthClientConfig::new(app.id, come_back);
+                if let Some(secret) = &app.secret {
+                    config = config.with_client_secret(secret);
+                }
+                manager.configure_client(config).map_err(not_signed_in)?;
+                app.secret
+            }
+            None => match manager.register_client("Anvil", come_back, &scopes).await {
+                Ok(config) => config.client_secret,
+                Err(AuthError::RegistrationFailed(why)) => {
+                    tracing::info!(%why, "a tool server doesn't let Anvil introduce itself");
+                    return Err(McpError::NeedsApp);
+                }
+                Err(error) => return Err(not_signed_in(error)),
+            },
+        };
+        manager.set_credential_store(Tokens {
+            keeper: keeper.clone(),
+            server: url.to_string(),
+            secret,
+            own,
+        });
+        let page = manager.get_authorization_url(&scopes).await;
+        let mut page = safe(&page.map_err(not_signed_in)?)?;
+        let state = value(&page, "state").unwrap_or_default();
+        if page.host_str() == Some("accounts.google.com") {
+            // Google's own way to ask for something that renews the token.
+            page.query_pairs_mut()
+                .append_pair("access_type", "offline")
+                .append_pair("prompt", "consent");
+        }
+        Ok(Asking {
+            manager,
+            page,
+            state,
+        })
+    }
+}
+
+/// A sign-in that waits for what you say at `page`.
+struct Asking {
+    manager: AuthorizationManager,
+    page: Url,
+    /// A secret only the page and Anvil know: the answer brings it back.
+    state: String,
+}
+
+impl Asking {
+    /// Trades the code in the page's answer for what's kept.
+    async fn settle(&self, answer: &Url) -> Result<(), McpError> {
+        let Some(code) = value(answer, "code") else {
+            return Err(refused(answer));
+        };
+        let issuer = value(answer, "iss");
+        let traded = self
+            .manager
+            .exchange_code_for_token_with_issuer(&code, &self.state, issuer.as_deref())
+            .await;
+        traded.map(|_| ()).map_err(not_signed_in)
+    }
 }
 
 /// What the service said in place of a code.
@@ -716,6 +827,81 @@ mod tests {
                 assert!(page.contains("access_type=offline"), "{page}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn on_a_phone_the_app_hears_where_the_page_ends() {
+        // Google's iPhone apps have no secret.
+        let accounts = Accounts::default().only("12-ab.apps.example.com", "");
+        let accounts = accounts.lasting(1);
+        let (fake, address) = server(&accounts);
+        let app = App {
+            id: "12-ab.apps.example.com".into(),
+            secret: None,
+        };
+        let issuer = address.trim_end_matches("/mcp");
+        crate::known::testing::add(&address, issuer, "calendar.events", Some(app));
+        let keeper = keeper();
+        let asking = on_a_phone(&address, &keeper).await.unwrap();
+        assert_eq!(asking.scheme(), "com.example.apps.12-ab");
+        let answer = ends_at(asking.page()).await;
+        assert!(
+            answer.starts_with("com.example.apps.12-ab:/oauth2redirect?code="),
+            "{answer}"
+        );
+        // Another app's link, another sign-in's answer, something else.
+        for other in [
+            answer.replace("com.example", "com.other"),
+            answer.replace("state=", "state=x"),
+            answer.replace("/oauth2redirect", "/elsewhere"),
+            "nothing".into(),
+        ] {
+            let done = asking.finish(&other).await;
+            assert!(matches!(done, Err(McpError::NotSignedIn(_))), "{other}");
+            assert!(keeper.load().is_none());
+        }
+        asking.finish(&answer).await.unwrap();
+        // Once: the code is used up.
+        assert!(asking.finish(&answer).await.is_err());
+
+        // It stays signed in, without a secret to renew it with.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let running = connect(&address, Some(&keeper)).await.unwrap();
+        assert!(accounts.given().1 > 0);
+        assert_eq!(running.tools().len(), 2);
+        assert!(!fake.asked().is_empty());
+    }
+
+    #[tokio::test]
+    async fn on_a_phone_anvil_introduces_itself_too() {
+        let accounts = Accounts::default();
+        let (_fake, address) = server(&accounts);
+        let keeper = keeper();
+        let asking = on_a_phone(&address, &keeper).await.unwrap();
+        assert_eq!(asking.scheme(), "dev.anvil.anvil");
+        let answer = ends_at(asking.page()).await;
+        asking.finish(&answer).await.unwrap();
+        connect(&address, Some(&keeper)).await.unwrap();
+
+        // You said no.
+        accounts.says_no("Not today.");
+        let asking = on_a_phone(&address, &keeper).await.unwrap();
+        let answer = ends_at(asking.page()).await;
+        let why = McpError::NotSignedIn("Not today".into());
+        assert_eq!(asking.finish(&answer).await, Err(why));
+        // One that has to know Anvil, and doesn't.
+        let (_fake, address) = server(&Accounts::default().only("other", "x"));
+        let refused = on_a_phone(&address, &keeper).await.err();
+        assert_eq!(refused, Some(McpError::NeedsApp));
+    }
+
+    /// Says yes at `page`. Where that sends a browser.
+    async fn ends_at(page: &str) -> String {
+        let stay = reqwest::redirect::Policy::none();
+        let client = reqwest::Client::builder().redirect(stay).build().unwrap();
+        let answer = client.get(page).send().await.unwrap();
+        let to = answer.headers().get("location").expect("it sends you back");
+        to.to_str().unwrap().to_string()
     }
 
     #[tokio::test]
