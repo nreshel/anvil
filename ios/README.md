@@ -96,7 +96,7 @@ What the app does, as Anvil does on a computer:
   sentences, and says so when it needs a tap. It ends with **End**, "goodbye" or "stop" and
   nothing else, typing, a call, 30 seconds without a word, or when you leave Anvil. The screen
   stays on meanwhile: iOS lets no app use the GPU behind a locked screen.
-- If the graphics chip fails at an answer (no memory left, most often), Anvil starts it afresh and
+- If the graphics chip fails at an answer (no memory left, for example), Anvil starts it afresh and
   tries once more, reading in smaller steps. If that fails too it says why, and the next message
   works.
 - **Thinking**: off, on, or levels, for models that think; their thinking folds away above the answer.
