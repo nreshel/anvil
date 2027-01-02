@@ -6,16 +6,19 @@
 //! Plugins screen says so.
 //!
 //! Your answers about their sites are kept in `plugin-choices.json`, as the
-//! desktop keeps them in its settings, and their keys in the keychain.
+//! desktop keeps them in its settings, and their keys and your sign-ins in the
+//! keychain.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anvil_agent::{
-    Choice, HookRequest, Origin, Plugin, Store, Wants, catalog, lift_keys, look_in_folder,
-    registry, servers_in,
+    Choice, HookRequest, Origin, Plugin, Store, ToolInfo, ToolServer, Wants, catalog, lift_keys,
+    look_in_folder, registry, servers_in,
 };
-use anvil_mcp::Connection;
+use anvil_mcp::sign_in::{OnAPhone, on_a_phone};
+use anvil_mcp::{Connection, McpError, wants_sign_in};
 
 use crate::{MobileError, failed};
 
@@ -31,6 +34,9 @@ pub struct PluginInfo {
     /// The sites its tools come from: "https://mcp.deepwiki.com/mcp".
     #[uniffi(default = [])]
     pub sites: Vec<String>,
+    /// The same sites: signing in to them, and their tools.
+    #[uniffi(default = [])]
+    pub servers: Vec<PluginSite>,
     /// What you can type, as `/name`.
     pub commands: Vec<PluginCommand>,
     /// It adds its own text to every message.
@@ -41,6 +47,34 @@ pub struct PluginInfo {
     pub problem: Option<String>,
     /// Where it came from: "Made here", or the folder's name.
     pub origin: String,
+}
+
+/// A site a plugin's tools come from.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PluginSite {
+    /// Its name in the plugin: what `start_sign_in` and the others take.
+    pub name: String,
+    pub address: String,
+    /// You can sign in to it: it has no key of its own.
+    pub signs_in: bool,
+    /// It does nothing until you do.
+    pub wants_sign_in: bool,
+    /// You did. Whether that still works, only the site can say.
+    pub signed_in: bool,
+    /// Those it had when it was last asked. Empty: it wasn't yet.
+    pub tools: Vec<SiteTool>,
+}
+
+/// A tool of a site, and its switch.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SiteTool {
+    /// What `set_tool` takes.
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    /// About what it takes of every prompt while it's on.
+    pub tokens: u32,
+    pub on: bool,
 }
 
 /// Something you type, like `/quiz lifetimes`.
@@ -136,6 +170,9 @@ pub struct ServerSuggestion {
     /// Its own page, with the details.
     pub page: String,
     pub keys: Vec<ServerKey>,
+    /// You have to sign in to it: `start_sign_in`, once it's added.
+    #[uniffi(default = false)]
+    pub signs_in: bool,
     /// It's on the phone already.
     pub added: bool,
     /// Where its tools come from: "https://mcp.deepwiki.com/mcp".
@@ -212,6 +249,7 @@ pub fn search_servers(folder: String, text: String) -> Result<FoundServers, Mobi
 fn suggestion(store: &Store, entry: catalog::Entry, by: Option<String>) -> ServerSuggestion {
     ServerSuggestion {
         added: store.has(&entry.id),
+        signs_in: entry.signs_in(),
         keys: entry
             .keys
             .iter()
@@ -287,6 +325,7 @@ pub fn add_found_server(
         folders: None,
         tools: None,
         tokens: None,
+        phone: Vec::new(),
         note: server.note,
         example: server.example,
         page: server.page,
@@ -376,6 +415,171 @@ pub fn connect_server(
     Ok(info(&plugin))
 }
 
+/// A sign-in to a site, while you're at its page. The app shows `page` in a
+/// browser of iOS's, which gives back the address it ends at.
+#[derive(uniffi::Object)]
+pub struct SignIn {
+    folder: String,
+    plugin: String,
+    server: String,
+    asking: OnAPhone,
+}
+
+/// Starts signing in to a plugin's site. It reaches the site, and the service
+/// that does its sign-ins.
+#[uniffi::export]
+pub fn start_sign_in(
+    folder: String,
+    plugin: String,
+    server: String,
+) -> Result<Arc<SignIn>, MobileError> {
+    let (its, of) = site(&folder, &plugin, &server)?;
+    let Connection::Http { url, .. } = its.connection(&of, &its.dir).map_err(no_sign_in)? else {
+        return Err(MobileError::Failed(format!("{server} isn't a site.")));
+    };
+    let asking = crate::runtime()?
+        .block_on(on_a_phone(&url, &its.sign_in(&of)))
+        .map_err(no_sign_in)?;
+    Ok(Arc::new(SignIn {
+        folder,
+        plugin,
+        server,
+        asking,
+    }))
+}
+
+#[uniffi::export]
+impl SignIn {
+    /// What to show: "https://accounts.google.com/…".
+    pub fn page(&self) -> String {
+        self.asking.page().to_owned()
+    }
+
+    /// How the address it ends at starts, before the colon.
+    pub fn scheme(&self) -> String {
+        self.asking.scheme().to_owned()
+    }
+
+    /// The page ended at `answer`. Keeps the sign-in in the keychain, and asks
+    /// the site for its tools.
+    pub fn finish(&self, answer: String) -> Result<PluginInfo, MobileError> {
+        crate::runtime()?
+            .block_on(self.asking.finish(&answer))
+            .map_err(no_sign_in)?;
+        store(&self.folder)
+            .signed_in(&self.plugin, &self.server, true)
+            .map_err(failed)?;
+        ask_for_tools(&self.folder, &self.plugin, &self.server).map_err(|error| {
+            MobileError::Failed(format!("You're signed in, but {}", lower(&error)))
+        })
+    }
+}
+
+/// Signs you out of a plugin's site: what was kept of it is deleted.
+#[uniffi::export]
+pub fn sign_out(folder: String, plugin: String, server: String) -> Result<PluginInfo, MobileError> {
+    site(&folder, &plugin, &server)?;
+    let plugin = store(&folder)
+        .signed_in(&plugin, &server, false)
+        .map_err(failed)?;
+    Ok(info(&plugin))
+}
+
+/// Asks a plugin's site what tools it has: for their switches.
+#[uniffi::export]
+pub fn read_tools(
+    folder: String,
+    plugin: String,
+    server: String,
+) -> Result<PluginInfo, MobileError> {
+    ask_for_tools(&folder, &plugin, &server)
+}
+
+/// Switches a tool of a plugin's site on or off: one that's off isn't given
+/// to the model.
+#[uniffi::export]
+pub fn set_tool(
+    folder: String,
+    plugin: String,
+    server: String,
+    tool: String,
+    on: bool,
+) -> Result<PluginInfo, MobileError> {
+    let (_, of) = site(&folder, &plugin, &server)?;
+    let mut off = of.off;
+    if on {
+        off.remove(&tool);
+    } else {
+        off.insert(tool);
+    }
+    let plugin = store(&folder)
+        .switch_off(&plugin, &server, &off)
+        .map_err(failed)?;
+    Ok(info(&plugin))
+}
+
+/// A plugin and its site called `server`.
+fn site(folder: &str, plugin: &str, server: &str) -> Result<(Plugin, ToolServer), MobileError> {
+    let found = store(folder)
+        .list()
+        .into_iter()
+        .find(|known| known.name == plugin);
+    let found = found.and_then(|plugin| {
+        let mut sites = plugin.servers.iter().filter(|one| on_the_web(one));
+        let site = sites.find(|one| one.spec.name == server)?.clone();
+        Some((plugin, site))
+    });
+    found.ok_or_else(|| MobileError::Failed(format!("{plugin} has no site called {server}.")))
+}
+
+fn ask_for_tools(folder: &str, plugin: &str, server: &str) -> Result<PluginInfo, MobileError> {
+    let (its, of) = site(folder, plugin, server)?;
+    let tools = crate::runtime()?
+        .block_on(its.try_server(&of, &its.dir))
+        .map_err(|error| MobileError::Failed(format!("Its tools can't be read: {error}.")))?;
+    let store = store(folder);
+    let mut now = store.saw_tools(plugin, server, &tools).map_err(failed)?;
+    // The first time, only those a phone starts with. Your switches stay.
+    let first = of.tools.is_empty() && of.off.is_empty();
+    let address = of.spec.connection.shown();
+    let entry = catalog::entries()
+        .into_iter()
+        .find(|entry| entry.server["url"].as_str() == Some(address.as_str()));
+    if let Some(entry) = entry.filter(|_| first) {
+        let off = too_many(&entry.phone, &tools);
+        now = store.switch_off(plugin, server, &off).map_err(failed)?;
+    }
+    Ok(info(&now))
+}
+
+/// The tools to leave off at first: all but `few`, if it names some.
+fn too_many(few: &[String], tools: &[ToolInfo]) -> BTreeSet<String> {
+    tools
+        .iter()
+        .filter(|tool| !few.is_empty() && !few.contains(&tool.name))
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
+fn no_sign_in(error: McpError) -> MobileError {
+    MobileError::Failed(match error {
+        McpError::NeedsApp => "This service only takes apps it knows, and it doesn't know Anvil \
+                               for iPhone. Its key may work, if it has one."
+            .into(),
+        McpError::NoSignIn => "This site has no sign-in. It may want a key in its settings.".into(),
+        McpError::NotSignedIn(why) => format!("The sign-in didn't work: {why}."),
+        error => format!("The sign-in can't start: {error}."),
+    })
+}
+
+/// What `error` says, to go on a sentence with.
+fn lower(error: &MobileError) -> String {
+    let text = error.to_string();
+    let mut letters = text.chars();
+    let first = letters.next().map(char::to_lowercase);
+    first.into_iter().flatten().chain(letters).collect()
+}
+
 /// A plugin's site asks to give the model its tools, the first time (or
 /// since it changed): `ask` says yes or no, and the answer is kept. Hooks
 /// and programs aren't for a phone: no.
@@ -453,8 +657,32 @@ pub(crate) fn chosen(
 }
 
 /// A tool server the phone can reach: a site, not a program.
-fn on_the_web(server: &anvil_agent::ToolServer) -> bool {
+fn on_the_web(server: &ToolServer) -> bool {
     matches!(server.spec.connection, Connection::Http { .. })
+}
+
+fn site_info(server: &ToolServer) -> PluginSite {
+    let connection = &server.spec.connection;
+    let address = connection.shown();
+    let signs_in = !connection.has_key();
+    PluginSite {
+        name: server.spec.name.clone(),
+        signs_in,
+        wants_sign_in: signs_in && wants_sign_in(&address),
+        signed_in: server.signed_in,
+        address,
+        tools: server
+            .tools
+            .iter()
+            .map(|tool| SiteTool {
+                name: tool.name.clone(),
+                title: tool.title.clone(),
+                description: tool.description.clone(),
+                tokens: u32::try_from(tool.tokens).unwrap_or(u32::MAX),
+                on: !server.off.contains(&tool.name),
+            })
+            .collect(),
+    }
 }
 
 fn info(plugin: &Plugin) -> PluginInfo {
@@ -504,6 +732,12 @@ fn info(plugin: &Plugin) -> PluginInfo {
             .filter(|server| on_the_web(server))
             .map(|server| server.spec.connection.shown())
             .collect(),
+        servers: plugin
+            .servers
+            .iter()
+            .filter(|server| on_the_web(server))
+            .map(site_info)
+            .collect(),
         commands,
         always: plugin.always.is_some(),
         unused,
@@ -521,6 +755,10 @@ fn info(plugin: &Plugin) -> PluginInfo {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
+    use anvil_mcp::testing::{Accounts, FakeServer, two_tools};
+
     use super::*;
 
     fn a_plugin(at: &Path) {
@@ -759,6 +997,119 @@ mod tests {
             choices(&folder).get(&plugin.server_key(server)),
             Some(&Choice::Allowed(server.fingerprint.clone()))
         );
+    }
+
+    /// What iOS does with the page: you say yes, and it stops at the address
+    /// that's for the app.
+    fn say_yes(page: &str, scheme: &str) -> String {
+        let (host, path) = page
+            .strip_prefix("http://")
+            .and_then(|rest| rest.split_once('/'))
+            .unwrap();
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let to = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("Location: "));
+        let to = to.expect("it sends you back").to_string();
+        assert!(to.starts_with(&format!("{scheme}:")), "{to}");
+        to
+    }
+
+    #[test]
+    fn you_sign_in_to_a_site_and_pick_its_tools() {
+        anvil_agent::keys::keep_in_memory();
+        let accounts = Accounts::default();
+        let fake = FakeServer::new(two_tools(), |_, _| Ok("Done.".into())).behind(&accounts);
+        let address = fake.start().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().to_string_lossy().into_owned();
+        let added = connect_server(folder.clone(), "My things".into(), address.clone()).unwrap();
+        let (plugin, server) = (added.name.clone(), added.servers[0].name.clone());
+        assert!(added.servers[0].signs_in && !added.servers[0].signed_in);
+        let here = || (folder.clone(), plugin.clone(), server.clone());
+        let read = || {
+            let (folder, plugin, server) = here();
+            read_tools(folder, plugin, server)
+        };
+        let refused = read();
+        assert!(
+            matches!(&refused, Err(MobileError::Failed(why)) if why.contains("sign in")),
+            "{refused:?}"
+        );
+
+        let start = || {
+            let (folder, plugin, server) = here();
+            start_sign_in(folder, plugin, server)
+        };
+        // You close the page: nothing changed.
+        drop(start().unwrap());
+        assert!(!plugins(folder.clone())[0].servers[0].signed_in);
+
+        let asking = start().unwrap();
+        let answer = say_yes(&asking.page(), &asking.scheme());
+        let now = asking.finish(answer).unwrap();
+        let site = &now.servers[0];
+        assert!(site.signed_in);
+        assert_eq!(site.tools.len(), 2);
+        assert!(site.tools.iter().all(|tool| tool.on && tool.tokens > 0));
+        assert_eq!(read().unwrap(), now);
+
+        // A switch stays as you put it, also when they're read again.
+        let tool = site.tools[0].name.clone();
+        let (f, p, s) = here();
+        let now = set_tool(f, p, s, tool.clone(), false).unwrap();
+        assert!(!now.servers[0].tools[0].on && now.servers[0].tools[1].on);
+        assert_eq!(read().unwrap(), now);
+        let (f, p, s) = here();
+        assert!(set_tool(f, p, s, tool, true).unwrap().servers[0].tools[0].on);
+
+        let (f, p, s) = here();
+        let out = sign_out(f, p, s).unwrap();
+        assert!(!out.servers[0].signed_in);
+        assert!(read().is_err());
+
+        // It says no.
+        accounts.says_no("Not today.");
+        let asking = start().unwrap();
+        let answer = say_yes(&asking.page(), &asking.scheme());
+        let refused = asking.finish(answer);
+        assert!(
+            matches!(&refused, Err(MobileError::Failed(why))
+                if why == "The sign-in didn't work: Not today."),
+            "{refused:?}"
+        );
+        assert!(start_sign_in(folder.clone(), plugin.clone(), "other".into()).is_err());
+    }
+
+    #[test]
+    fn a_service_that_has_to_know_anvil_says_so() {
+        let accounts = Accounts::default().only("other", "x");
+        let fake = FakeServer::new(two_tools(), |_, _| Ok(String::new())).behind(&accounts);
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().to_string_lossy().into_owned();
+        let added = connect_server(folder.clone(), "x".into(), fake.start().unwrap()).unwrap();
+        let refused = start_sign_in(folder, added.name, added.servers[0].name.clone()).err();
+        let Some(MobileError::Failed(why)) = refused else {
+            panic!("it let Anvil in");
+        };
+        assert!(why.contains("doesn't know Anvil"), "{why}");
+    }
+
+    #[test]
+    fn a_phone_starts_with_the_few_tools_it_names() {
+        let tool = |name: &str| ToolInfo {
+            name: name.into(),
+            title: name.into(),
+            description: String::new(),
+            tokens: 1,
+        };
+        let tools = ["look", "add", "change"].map(tool);
+        let off = too_many(&["look".into(), "add".into()], &tools);
+        assert_eq!(off, BTreeSet::from(["change".to_string()]));
+        assert!(too_many(&[], &tools).is_empty());
     }
 
     #[test]

@@ -11,6 +11,7 @@ use anvil_llm::{
     ChatRequest, ChatResponse, ENOUGH_THINKING, FinishReason, LlmError, Output, Role, Sampling,
     Stats, StreamEvent, thinking_budget,
 };
+use llama_cpp_2::DecodeError;
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -18,13 +19,15 @@ use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::{LlamaChatMessage, LlamaChatTemplate, LlamaModel};
 use llama_cpp_2::mtmd::{
-    MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputChunks, MtmdInputText, mtmd_default_marker,
+    MtmdBitmap, MtmdContext, MtmdContextParams, MtmdEvalError, MtmdInputChunks, MtmdInputText,
+    mtmd_default_marker,
 };
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
 use crate::template::{Said, Template};
 use crate::think::{self, ThinkSplitter};
+use crate::trouble::{self, Trouble};
 use crate::{AnswerNow, Cache, EngineError, Job, Settings, Update, tools};
 
 /// llama.cpp's `llama_flash_attn_type`. A cache in fewer than 16 bits needs
@@ -32,12 +35,19 @@ use crate::{AnswerNow, Cache, EngineError, Job, Settings, Update, tools};
 const FLASH_ATTENTION_AUTO: c_int = -1;
 const FLASH_ATTENTION_ON: c_int = 1;
 
+/// `llama_decode`'s answer when the graph didn't run to its end.
+const CHIP_FAILED: c_int = -3;
+
 /// What llama-server samples with when it isn't told: the same here, so a model
 /// answers alike on a computer and on a phone.
 const TEMPERATURE: f32 = 0.8;
 const TOP_P: f32 = 0.95;
 const TOP_K: i32 = 40;
 const MIN_P: f32 = 0.05;
+
+/// The most tokens read at once after the graphics chip failed: less memory,
+/// and shorter turns at the chip.
+const CAREFUL_BATCH: u32 = 128;
 
 pub(crate) fn load_model(
     backend: &LlamaBackend,
@@ -57,7 +67,7 @@ pub(crate) fn load_model(
     })
 }
 
-fn context_params(settings: &Settings) -> LlamaContextParams {
+fn context_params(settings: &Settings, batch: u32) -> LlamaContextParams {
     let kind = match settings.cache {
         Cache::Full => KvCacheType::F16,
         Cache::Q8 => KvCacheType::Q8_0,
@@ -70,8 +80,8 @@ fn context_params(settings: &Settings) -> LlamaContextParams {
     };
     let mut params = LlamaContextParams::default()
         .with_n_ctx(NonZeroU32::new(settings.ctx))
-        .with_n_batch(settings.batch)
-        .with_n_ubatch(settings.batch)
+        .with_n_batch(batch)
+        .with_n_ubatch(batch)
         .with_type_k(kind)
         .with_type_v(kind)
         .with_flash_attention_policy(flash);
@@ -113,6 +123,7 @@ pub(crate) fn run(
     inbox: &Receiver<Job>,
     ready: &Sender<Result<u32, EngineError>>,
     answer_now: &AnswerNow,
+    trouble: &Trouble,
 ) {
     let template = match model.chat_template(None) {
         Ok(template) => template,
@@ -122,14 +133,16 @@ pub(crate) fn run(
         }
     };
     let jinja = jinja(model, &template);
-    let mut ctx = match model.new_context(backend, context_params(settings)) {
-        Ok(ctx) => ctx,
+    let new_context = |batch| model.new_context(backend, context_params(settings, batch));
+    let mut batch = settings.batch;
+    let mut ctx = match new_context(batch) {
+        Ok(ctx) => Some(ctx),
         Err(error) => {
             let _ = ready.send(Err(EngineError::Backend(error.to_string())));
             return;
         }
     };
-    let _ = ready.send(Ok(ctx.n_ctx()));
+    let _ = ready.send(Ok(ctx.as_ref().map_or(0, LlamaContext::n_ctx)));
     let mut turn = Turn {
         model,
         settings,
@@ -138,15 +151,52 @@ pub(crate) fn run(
         cached: Vec::new(),
         answer_now,
         sight: None,
+        trouble: trouble.clone(),
+        broke: false,
+        sent: false,
     };
     while let Ok(job) = inbox.recv() {
         answer_now.reset();
-        let result = turn.answer(&mut ctx, &job);
-        if result.is_err() {
-            // Whatever the model remembers may be half of something now.
-            ctx.clear_kv_cache();
+        turn.sent = false;
+        let mut again = true;
+        let result = loop {
+            let ready = match ctx.take() {
+                Some(ready) => Ok(ready),
+                None => new_context(batch),
+            };
+            let mut now = match ready {
+                Ok(now) => now,
+                Err(error) => {
+                    tracing::warn!(%error, "no new context after the graphics chip failed");
+                    break Err(LlmError::Device(trouble::explained(None)));
+                }
+            };
+            let result = turn.answer(&mut now, &job);
+            if !turn.broke {
+                if result.is_err() {
+                    // Whatever the model remembers may be half of something now.
+                    now.clear_kv_cache();
+                    turn.cached.clear();
+                }
+                ctx = Some(now);
+                break result;
+            }
+            // llama.cpp refuses everything in a context whose chip failed
+            // once, so that one goes, before there's another: both may not
+            // fit. The projector has one of its own.
+            drop(now);
+            turn.broke = false;
             turn.cached.clear();
-        }
+            turn.sight = None;
+            let why = trouble.take();
+            tracing::warn!(?why, batch, "the graphics chip failed");
+            batch = batch.min(CAREFUL_BATCH);
+            // Once more, if you saw nothing of it yet.
+            if result.is_ok() || !again || turn.sent || job.cancel.is_cancelled() {
+                break result.map_err(|_| LlmError::Device(trouble::explained(why.as_deref())));
+            }
+            again = false;
+        };
         let _ = job.updates.send(Update::Done(result));
     }
 }
@@ -188,6 +238,12 @@ struct Turn<'a> {
     answer_now: &'a AnswerNow,
     /// The projector, once a picture came.
     sight: Option<MtmdContext>,
+    /// What the graphics chip said, if it failed.
+    trouble: Trouble,
+    /// It failed: this context does nothing any more.
+    broke: bool,
+    /// Something of the reply was sent.
+    sent: bool,
 }
 
 /// A picture in the prompt: the places it takes there, and what llama.cpp
@@ -308,10 +364,26 @@ impl Turn<'_> {
                 .sight
                 .as_mut()
                 .ok_or_else(|| failed("a picture", "no projector"))?;
-            let after = picture
-                .chunks
-                .eval_chunks(sight, ctx, position_of(at)?, 0, position_of(size)?, false)
-                .map_err(|error| failed("looking at a picture failed", error))?;
+            let after = picture.chunks.eval_chunks(
+                sight,
+                ctx,
+                position_of(at)?,
+                0,
+                position_of(size)?,
+                false,
+            );
+            let after = match after {
+                Ok(after) => after,
+                Err(error) => {
+                    self.broke = self.trouble.any()
+                        || matches!(error, MtmdEvalError::EvalFailure(CHIP_FAILED));
+                    if job.cancel.is_cancelled() {
+                        read = false;
+                        break;
+                    }
+                    return Err(failed("looking at a picture failed", error));
+                }
+            };
             if usize::try_from(after).ok() != Some(picture.end) {
                 return Err(failed(
                     "looking at a picture",
@@ -371,6 +443,14 @@ impl Turn<'_> {
                 break FinishReason::Length;
             }
             let token = sampler.sample(ctx, batch.n_tokens() - 1);
+            // Sampling waits for the chip: if it failed, the token is made up.
+            if self.trouble.any() {
+                self.broke = true;
+                if job.cancel.is_cancelled() {
+                    break FinishReason::Cancelled;
+                }
+                return Err(failed("writing the reply failed", "the graphics chip"));
+            }
             if vocab.is_eog(token) {
                 break FinishReason::Stop;
             }
@@ -379,14 +459,19 @@ impl Turn<'_> {
             let text = whole_characters(&mut pending);
             if !text.is_empty() {
                 first.get_or_insert_with(|| started.elapsed());
+                self.sent = true;
                 reply.take(splitter.push(&text), job);
             }
             batch.clear();
             batch
                 .add(token, position_of(position)?, &[0], true)
                 .map_err(|error| failed("a token doesn't fit a batch", error))?;
-            ctx.decode(&mut batch)
-                .map_err(|error| failed("writing the reply failed", error))?;
+            if let Err(error) = self.decode(ctx, &mut batch, "writing the reply failed") {
+                if job.cancel.is_cancelled() {
+                    break FinishReason::Cancelled;
+                }
+                return Err(error);
+            }
             self.cached.push(token);
             position += 1;
             // A reply held to a grammar never thinks (see above).
@@ -482,6 +567,23 @@ impl Turn<'_> {
         Ok((tokens, seen))
     }
 
+    /// Hands a batch to the model, and remembers if the chip failed at it.
+    fn decode(
+        &mut self,
+        ctx: &mut LlamaContext<'_>,
+        batch: &mut LlamaBatch,
+        what: &str,
+    ) -> Result<(), LlmError> {
+        #[cfg(test)]
+        tests::break_if_asked(&self.trouble);
+        let result = ctx.decode(batch);
+        if self.trouble.any() || result == Err(DecodeError::Unknown(CHIP_FAILED)) {
+            self.broke = true;
+            return Err(failed(what, "the graphics chip"));
+        }
+        result.map_err(|error| failed(what, error))
+    }
+
     /// Reads `tokens[range]` into the model's memory, a batch at a time. The
     /// last token of all gets its logits. False if it was stopped first.
     fn read(
@@ -506,8 +608,14 @@ impl Turn<'_> {
                     .add(*token, position_of(position)?, &[0], last)
                     .map_err(|error| failed("the prompt doesn't fit a batch", error))?;
             }
-            ctx.decode(batch)
-                .map_err(|error| failed("reading the prompt failed", error))?;
+            if let Err(error) = self.decode(ctx, batch, "reading the prompt failed") {
+                // You left Anvil, where iOS lets no app use the chip: that's
+                // a stop, to go on from later.
+                if job.cancel.is_cancelled() {
+                    return Ok(false);
+                }
+                return Err(error);
+            }
             self.cached.extend_from_slice(chunk);
         }
         Ok(!job.cancel.is_cancelled())
@@ -538,8 +646,7 @@ impl Turn<'_> {
                 .add(token, position_of(position + index)?, &[0], last)
                 .map_err(|error| failed("a token doesn't fit a batch", error))?;
         }
-        ctx.decode(batch)
-            .map_err(|error| failed("ending the thinking failed", error))?;
+        self.decode(ctx, batch, "ending the thinking failed")?;
         sampler.accept_many(&forced);
         self.cached.extend_from_slice(&forced);
         Ok(position + forced.len())
@@ -687,8 +794,115 @@ pub(crate) fn whole_characters(bytes: &mut Vec<u8>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use anvil_llm::{Backend, CancellationToken, Message, ToolSpec};
+
     use super::*;
-    use anvil_llm::{Message, ToolSpec};
+    use crate::LocalEngine;
+
+    type Step = Box<dyn FnOnce() -> Option<&'static str> + Send>;
+
+    /// What the chip does at the next batches: there's none here to fail.
+    static PLAN: Mutex<VecDeque<Step>> = Mutex::new(VecDeque::new());
+
+    pub(super) fn break_if_asked(trouble: &Trouble) {
+        let step = PLAN.lock().unwrap().pop_front();
+        if let Some(why) = step.and_then(|step| step()) {
+            trouble.note(why.into());
+        }
+    }
+
+    const MEMORY: &str =
+        "Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)";
+
+    fn plan(steps: Vec<Step>) {
+        *PLAN.lock().unwrap() = steps.into();
+    }
+
+    fn fine() -> Step {
+        Box::new(|| None)
+    }
+
+    fn breaks() -> Step {
+        Box::new(|| Some(MEMORY))
+    }
+
+    /// What it streamed, and how it ended.
+    async fn ask(
+        engine: &LocalEngine,
+        cancel: &CancellationToken,
+    ) -> (String, Result<ChatResponse, LlmError>) {
+        let request = ChatRequest {
+            messages: vec![Message::user("Count from one to ten, in words.")],
+            max_tokens: Some(24),
+            sampling: Sampling {
+                temperature: Some(0.0),
+                ..Default::default()
+            },
+            output: Output::Text,
+        };
+        let mut streamed = String::new();
+        let result = engine
+            .chat(&request, cancel, &mut |event| {
+                if let StreamEvent::Content(text) = event {
+                    streamed.push_str(&text);
+                }
+            })
+            .await;
+        (streamed, result)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs ANVIL_TEST_MODEL"]
+    async fn a_graphics_chip_that_failed_isnt_the_end() {
+        let path = std::env::var("ANVIL_TEST_MODEL").expect("set ANVIL_TEST_MODEL");
+        let settings = Settings {
+            ctx: 1024,
+            ..Settings::default()
+        };
+        let engine = LocalEngine::load(Path::new(&path), &settings).unwrap();
+        let go = CancellationToken::new();
+        let (right, _) = ask(&engine, &go).await;
+        assert!(!right.is_empty());
+
+        // Once: you don't notice.
+        plan(vec![breaks()]);
+        let (text, result) = ask(&engine, &go).await;
+        assert_eq!((text.as_str(), result.is_ok()), (right.as_str(), true));
+
+        // Twice: it says why, and the next message works.
+        plan(vec![breaks(), breaks()]);
+        let (text, result) = ask(&engine, &go).await;
+        let why = result.unwrap_err().to_string();
+        assert!(
+            text.is_empty() && why.contains("ran out of memory"),
+            "{why}"
+        );
+        assert_eq!(ask(&engine, &go).await.0, right);
+
+        // Halfway: what you've read isn't written again.
+        plan(vec![fine(), fine(), fine(), fine(), fine(), breaks()]);
+        let (text, result) = ask(&engine, &go).await;
+        assert!(result.is_err() && !text.is_empty() && right.starts_with(&text));
+        assert_eq!(ask(&engine, &go).await.0, right);
+
+        // As you leave Anvil: it stopped, to go on from later.
+        let leave = CancellationToken::new();
+        let left = leave.clone();
+        // From the start, so that there's something to read.
+        plan(vec![breaks(), breaks()]);
+        let _ = ask(&engine, &go).await;
+        plan(vec![Box::new(move || {
+            left.cancel();
+            Some("(00000006:kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted)")
+        })]);
+        let (_, result) = ask(&engine, &leave).await;
+        assert_eq!(result.unwrap().finish, FinishReason::Cancelled);
+        assert_eq!(ask(&engine, &go).await.0, right);
+        assert!(PLAN.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn a_character_split_between_tokens_waits_for_its_end() {

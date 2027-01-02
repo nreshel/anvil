@@ -2479,6 +2479,9 @@ window.
 | 173 | For a service that doesn't let apps introduce themselves, a build can have Anvil's own client ID (`anvil-mcp/sign-in`). Without one, you give yours. | Then people only sign in. The ID and its secret aren't in the repository, which is public. |
 | 174 | Anvil's own ID is only for the servers in `known.rs`, by their whole address, and only at the sign-in service named there. | Any server can say "sign in at Google". With Anvil's name on that page, it would be handed a token to your calendar. |
 | 175 | A server Anvil knows wants a sign-in before anything is asked. | Google's lists its tools to anyone and refuses each call, so trying it would say it works. |
+| 176 | On an iPhone, the sign-in page comes back at an address of Anvil's own, not at a port. | iOS shows the page (`ASWebAuthenticationSession`) and tells only the app that opened it where it ended. It's what Google asks of iPhone apps, and they need no secret. |
+| 177 | The iPhone build has its own registration, and never the computer's. | Google wants one for each kind of app, and the computer's has a secret. |
+| 178 | A suggested server can name the few tools that are on at first on a phone. | Google Calendar's nine take about 5,100 tokens of every message, and adding and changing events 3,200 of those. Seeing, searching and adding take 2,500. |
 
 ### Still open
 
@@ -2486,4 +2489,6 @@ window.
   after an hour, Windows, and a service where Anvil introduces itself.
 - Google ends a sign-in after 7 days until Anvil is published there, and has to review it before
   more than 100 people can sign in with its ID.
-- The iPhone app has no sign-in.
+- On the iPhone it was only tried with the stand-in, from Rust: the app's own part (iOS's sign-in page,
+  the screens) and Google's iPhone client still have to be. Services that don't know Anvil can't be
+  given a client ID of your own there.

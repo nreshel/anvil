@@ -63,7 +63,8 @@ impl Accounts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Only this app may sign in: it can't introduce itself.
+    /// Only this app may sign in: it can't introduce itself. An empty
+    /// `secret`: it has none, like a phone's.
     pub fn only(self, id: &str, secret: &str) -> Self {
         self.books().closed = true;
         self.books().apps.push((id.into(), secret.into()));
@@ -216,11 +217,20 @@ impl Accounts {
         })
     }
 
-    /// Whether an app's request brings a secret: every app here has one.
-    fn proven(lines: &[String]) -> bool {
-        lines
-            .iter()
-            .any(|line| line.to_lowercase().starts_with("authorization: basic "))
+    /// Whether an app's request brings its secret, if it has one.
+    fn proven(&self, lines: &[String], body: &[u8]) -> bool {
+        let form = format!("http://form/?{}", String::from_utf8_lossy(body));
+        let form = Url::parse(&form).ok();
+        let id = form.and_then(|form| {
+            let mut pairs = form.query_pairs().into_owned();
+            pairs.find(|(key, _)| key == "client_id").map(|(_, id)| id)
+        });
+        let open =
+            |(known, secret): &(String, String)| Some(known) == id.as_ref() && secret.is_empty();
+        self.books().apps.iter().any(open)
+            || lines
+                .iter()
+                .any(|line| line.to_lowercase().starts_with("authorization: basic "))
     }
 }
 
@@ -369,7 +379,7 @@ impl FakeServer {
                 let place = format!("{here}/.well-known/oauth-protected-resource/mcp");
                 let header = format!("WWW-Authenticate: Bearer resource_metadata=\"{place}\"\r\n");
                 Some(("401 Unauthorized".into(), header, String::new()))
-            } else if first.contains(" /token ") && !Accounts::proven(&lines) {
+            } else if first.contains(" /token ") && !accounts.proven(&lines, &body) {
                 Some((
                     "401 Unauthorized".into(),
                     String::new(),

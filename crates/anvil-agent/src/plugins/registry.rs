@@ -140,6 +140,7 @@ pub fn listed(server: &Value) -> Result<Listed, String> {
         folders: asks.folders,
         tools: None,
         tokens: None,
+        phone: Vec::new(),
         note: Some(format!(
             "Published by {by} in the MCP Registry, which anyone can add to. Anvil hasn't \
              checked it: read its page before you add it."

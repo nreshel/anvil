@@ -17,6 +17,7 @@ mod architectures;
 mod template;
 mod think;
 mod tools;
+mod trouble;
 mod worker;
 
 use std::path::{Path, PathBuf};
@@ -187,7 +188,14 @@ impl LocalEngine {
         let asked = answer_now.clone();
         std::thread::Builder::new()
             .name("anvil-engine".into())
-            .spawn(move || worker::run(backend, &shared, &settings, &inbox, &ready, &asked))
+            .spawn(move || {
+                let trouble = trouble::Trouble::default();
+                trouble.hear(|| {
+                    worker::run(
+                        backend, &shared, &settings, &inbox, &ready, &asked, &trouble,
+                    );
+                });
+            })
             .map_err(|error| EngineError::Backend(error.to_string()))?;
         let context = started.recv().map_err(|_| EngineError::Stopped)??;
         let info = ModelInfo {

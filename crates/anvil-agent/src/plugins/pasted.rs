@@ -203,6 +203,7 @@ impl Lifted {
             folders: None,
             tools: None,
             tokens: None,
+            phone: Vec::new(),
             note: None,
             example: format!("What can you do with your {} tools?", server.name),
             page: String::new(),

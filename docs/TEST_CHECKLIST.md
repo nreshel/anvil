@@ -301,6 +301,24 @@ Pair first (C3). On the computer, update Anvil and choose a model that says **Se
       these chats there.
       **You should see** a folder for each chat you sent something to, and that chat's folder go.
 
+### C7. Signing in to Google Calendar
+
+With `google-ios.plist` in `crates/anvil-mcp/sign-in` (its README has the steps) when you install:
+
+- [ ] **Plugins**, **Suggested tool servers**, **Google Calendar**, **Add**.
+      **You should see** iOS ask whether Anvil may use google.com to sign in, then Google's page.
+- [ ] Close that page without signing in.
+      **You should see** the plugin's card with *It works once you sign in* and **Sign in**.
+- [ ] **Sign in** and say yes.
+      **You should see** *You're signed in*.
+- [ ] Card's ••• menu, **Tools…**.
+      **You should see** 9 tools, 3 of them on, and about how many tokens they take.
+- [ ] Ask *What's in my Google calendar this week?*, then *Put lunch with Ana in my calendar for
+      Friday at 12:30*.
+      **You should see** it ask before each, and the lunch in your calendar.
+- [ ] Ask again more than an hour later, and after closing the app.
+      **You should see** an answer, with no new sign-in.
+
 ## When something is off
 
 Copy this, fill it in, and paste it to Claude. A screenshot helps too.

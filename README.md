@@ -838,7 +838,7 @@ task would use now:
 - Tool descriptions take up the model's context. They get at most a quarter of the budget;
   what doesn't fit is left out, and the chat says so.
 
-Not there yet: signing in to a server on the iPhone, and plugins in `anvil run`.
+Not there yet: plugins in `anvil run`.
 
 The window brings its own fonts, [Inter](https://rsms.me/inter/) and
 [JetBrains Mono](https://www.jetbrains.com/lp/mono/), both under the SIL Open Font License

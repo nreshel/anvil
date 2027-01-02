@@ -824,6 +824,7 @@ async fn a_server_from_the_list_keeps_its_key_out_of_its_files() {
         folders: None,
         tools: None,
         tokens: None,
+        phone: Vec::new(),
         note: None,
         example: "What's new?".into(),
         page: "https://a.example".into(),

@@ -79,6 +79,7 @@ others=$(teams | grep -vx "$team" | tr '\n' ' ' || true)
 echo "Team $team${others:+ (also: $others- set ANVIL_TEAM to use another)}"
 # Unique to your team: another team may have registered dev.anvil.Anvil.
 bundle="dev.anvil.Anvil.$team"
+echo "The app's bundle ID: $bundle"
 
 say "Finding your iPhone or iPad"
 devices=$(mktemp)
