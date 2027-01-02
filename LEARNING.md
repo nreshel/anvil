@@ -2482,7 +2482,8 @@ window.
 
 ### Still open
 
-- It was tried with a stand-in service, in the tests, and with Google's calendar server as far as
-  its sign-in page. A whole sign-in with a real one is still to do.
-- Google has to review Anvil before more than 100 people can sign in with its ID.
+- Google Calendar works with a real account on a Mac (January 2027). Not tried yet: renewing the token
+  after an hour, Windows, and a service where Anvil introduces itself.
+- Google ends a sign-in after 7 days until Anvil is published there, and has to review it before
+  more than 100 people can sign in with its ID.
 - The iPhone app has no sign-in.

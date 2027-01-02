@@ -165,7 +165,8 @@ usually ends in `/mcp`, on its help pages).
 - [ ] On Windows, do it with a Microsoft service if you can: its tokens are the longest.
 
 With Google, once `google.json` is in `crates/anvil-mcp/sign-in` (its README has the steps) and
-Anvil is built with it:
+Anvil is built with it. Signing in and asking about a real calendar worked on a Mac in January
+2027; the rest hasn't been tried:
 
 - [ ] **Google Calendar** is under **Suggested tool servers**. **Set up**, **Try it**, **Sign in
       with your browser**: no client ID is asked for, and Google shows Anvil's name.

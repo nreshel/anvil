@@ -60,6 +60,10 @@ open "dist/Anvil-$(uname -m).dmg"
 
 It's built for the processor of the Mac running the script.
 
+Keep your copy of this repository out of **Documents** and **Desktop** if iCloud syncs them, for
+example in `~/Developer`. iCloud makes copies of files such as `main 2`, and inside `.git` one of
+those stops `git fetch` with *bad object*.
+
 Under **Project**, choose **Open a folder…** to work on your own files.
 Anvil remembers your recent projects.
 
@@ -753,6 +757,8 @@ Ana in my calendar for Friday at 12:30*. You see what it's about to add, and say
   **Reminders**.
 - **Online calendar (CalDAV)**, on any system: iCloud, Nextcloud, Fastmail and others, with an
   app password. iCloud's reminders and Google Calendar don't work this way.
+- **Google Calendar**, on any system, in a build that Google knows: you sign in with your Google
+  account (see below).
 
 Another app is the same steps: search the MCP Registry for it, or paste what its page says. To
 suggest one to everyone, add a block to `crates/anvil-agent/src/plugins/catalog.json`.
